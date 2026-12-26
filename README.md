@@ -16,25 +16,22 @@ An unofficial fan remake of **Capture the Flag** (1993, Carr Software) in Rust, 
 
 ## Running
 
-1. **Make the game folder.** You need the commercial DOS version of Capture the Flag (the one with `CAPFLAG2.EXE`). Put a folder named `game` right next to the program and copy these files from the original into it (copying the whole original folder also works):
+1. **Make the game folder.** You need the commercial DOS version of Capture the Flag (the one with `CAPFLAG2.EXE`). Put a folder named `game` right next to the program and copy files from the original into it (copying the whole original folder also works). I tested which files the program really needs by starting it from folders with files taken away:
 
    ```
    ctf-client(.exe)          <- this program
    game/
-     CAPFLAG2.EXE            menus, help and message text, sounds
-     CAPFLAG.BIN             graphics (sprites, title picture, fonts)
-     CAPFLAG2.SCE            the numbered scenarios
-     BADLAND1.MAP  BADLAND2.MAP  BADLAND3.MAP  BARREN1.MAP  BIGVIEW1.MAP  BIGVIEW2.MAP
-     CABBAGE1.MAP  CHKRBRD1.MAP  CHKRBRD2.MAP  CHKRBRD3.MAP  CLUMBS1.MAP  CLUMBS2.MAP
-     CLUMBS3.MAP   DIAGON1.MAP   HEDGE1.MAP    HEDGE2.MAP    HEDGE3.MAP   HEDGE4.MAP
-     HHW1.MAP      HHW2.MAP      HOLLAND1.MAP  HW1.MAP       HW2.MAP      HW3.MAP
-     HWMT1.MAP     HWMT2.MAP     MAINE1.MAP    MERCED1.MAP   MERCED2.MAP  MW1.MAP
-     MWMC1.MAP     MWMC2.MAP     MWMC3.MAP     ORCHARD1.MAP  ORCHARD2.MAP ORCHARD3.MAP
-     SOLIDWDS.MAP  WOODRDS1.MAP  WOODRDS2.MAP  WOODRDS3.MAP
+     CAPFLAG2.EXE            REQUIRED  menus, help and message text, sounds
+     CAPFLAG.BIN             REQUIRED  graphics (sprites, title picture, fonts)
+     BADLAND1.MAP            REQUIRED  the map it starts on when you give no map name
+     CAPFLAG2.SCE            optional  the numbered scenarios; without it the Scenarios setting says "None"
+     the other .MAP files    optional  every .MAP file in the folder shows up in the map list
    ```
 
-   Nothing else from the original is used (not `MAPBUILD.EXE`, the `.TXT`, `.BAT`, `.ICO` and `.DIZ` files). The game adds `FLAG.SCO` (high scores) and your saves (`.SV2`) and turn files (`.MD2`) to this folder. The folder can be anywhere if you pass its path as the first argument.
-2. **Start it:** `ctf-client` (double-click on Windows), or `ctf-client path/to/game [MAPFILE-or-save] [seed]`. If `CAPFLAG2.EXE` or `CAPFLAG.BIN` is missing it shows a message saying so.
+   The 40 maps of the original are `BADLAND1-3`, `BARREN1`, `BIGVIEW1-2`, `CABBAGE1`, `CHKRBRD1-3`, `CLUMBS1-3`, `DIAGON1`, `HEDGE1-4`, `HHW1-2`, `HOLLAND1`, `HW1-3`, `HWMT1-2`, `MAINE1`, `MERCED1-2`, `MW1`, `MWMC1-3`, `ORCHARD1-3`, `SOLIDWDS` and `WOODRDS1-3` (all `.MAP`).
+
+   Nothing else from the original is used (not `MAPBUILD.EXE`, `FLAG.SCO`, the `.TXT`, `.BAT`, `.ICO` and `.DIZ` files). The game creates `FLAG.SCO` (high scores) and your saves (`.SV2`) and turn files (`.MD2`) in this folder. The folder can be anywhere if you pass its path as the first argument.
+2. **Start it:** `ctf-client` (double-click on Windows), or `ctf-client path/to/game [MAPFILE-or-save] [seed]`. If `CAPFLAG2.EXE`, `CAPFLAG.BIN` or the start map is missing it shows a message saying so.
 
 Handy keys while playing: `Esc` / `F10` File menu, `F2` online games, `F12` the client's own settings (filter, scaling, fullscreen, volume). The in-game Help menu explains the rest. Set `CTF_NOSOUND=1` to run silently.
 
