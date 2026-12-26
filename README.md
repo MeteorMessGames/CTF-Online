@@ -16,12 +16,25 @@ An unofficial fan remake of **Capture the Flag** (1993, Carr Software) in Rust, 
 
 ## Running
 
-1. **Get the game folder ready.** You need the commercial DOS version of Capture the Flag (the one with `CAPFLAG2.EXE`). Make a folder named `game` right next to the program and copy the original game's files into it, or just copy the whole original folder. The program needs at least these files:
-   - `CAPFLAG2.EXE` and `CAPFLAG.BIN` (the graphics, menu text and help text are read from them),
-   - the `.MAP` files for the maps (`BADLAND1.MAP`, `ORCHARD1.MAP`, ...), and `CAPFLAG2.SCE` for the numbered scenarios.
+1. **Make the game folder.** You need the commercial DOS version of Capture the Flag (the one with `CAPFLAG2.EXE`). Put a folder named `game` right next to the program and copy these files from the original into it (copying the whole original folder also works):
 
-   It also keeps your high scores (`FLAG.SCO`) and any games you save (`.SV2` saves, `.MD2` turn files) in that folder. The folder can live anywhere: pass its path as the first argument instead.
-2. **Start it:** `ctf-client` (double-click on Windows), or `ctf-client path/to/game [MAPFILE-or-save] [seed]`. If the main files are missing, it shows a message saying so.
+   ```
+   ctf-client(.exe)          <- this program
+   game/
+     CAPFLAG2.EXE            menus, help and message text, sounds
+     CAPFLAG.BIN             graphics (sprites, title picture, fonts)
+     CAPFLAG2.SCE            the numbered scenarios
+     BADLAND1.MAP  BADLAND2.MAP  BADLAND3.MAP  BARREN1.MAP  BIGVIEW1.MAP  BIGVIEW2.MAP
+     CABBAGE1.MAP  CHKRBRD1.MAP  CHKRBRD2.MAP  CHKRBRD3.MAP  CLUMBS1.MAP  CLUMBS2.MAP
+     CLUMBS3.MAP   DIAGON1.MAP   HEDGE1.MAP    HEDGE2.MAP    HEDGE3.MAP   HEDGE4.MAP
+     HHW1.MAP      HHW2.MAP      HOLLAND1.MAP  HW1.MAP       HW2.MAP      HW3.MAP
+     HWMT1.MAP     HWMT2.MAP     MAINE1.MAP    MERCED1.MAP   MERCED2.MAP  MW1.MAP
+     MWMC1.MAP     MWMC2.MAP     MWMC3.MAP     ORCHARD1.MAP  ORCHARD2.MAP ORCHARD3.MAP
+     SOLIDWDS.MAP  WOODRDS1.MAP  WOODRDS2.MAP  WOODRDS3.MAP
+   ```
+
+   Nothing else from the original is used (not `MAPBUILD.EXE`, the `.TXT`, `.BAT`, `.ICO` and `.DIZ` files). The game adds `FLAG.SCO` (high scores) and your saves (`.SV2`) and turn files (`.MD2`) to this folder. The folder can be anywhere if you pass its path as the first argument.
+2. **Start it:** `ctf-client` (double-click on Windows), or `ctf-client path/to/game [MAPFILE-or-save] [seed]`. If `CAPFLAG2.EXE` or `CAPFLAG.BIN` is missing it shows a message saying so.
 
 Handy keys while playing: `Esc` / `F10` File menu, `F2` online games, `F12` the client's own settings (filter, scaling, fullscreen, volume). The in-game Help menu explains the rest. Set `CTF_NOSOUND=1` to run silently.
 
