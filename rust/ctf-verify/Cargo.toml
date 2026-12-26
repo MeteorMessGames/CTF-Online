@@ -1,0 +1,9 @@
+[package]
+name = "ctf-verify"
+version = "0.1.0"
+edition = "2021"
+description = "Loads turn files into the rules engine and replays a player's actions, so the server (and the client) agree on what a legal turn is. No game data inside."
+
+[dependencies]
+ctf-formats = { path = "../ctf-formats" }
+ctf-rules = { path = "../ctf-rules" }

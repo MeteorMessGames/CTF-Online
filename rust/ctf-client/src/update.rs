@@ -1,0 +1,254 @@
+//! The update screen (OTA): "Update Available" with the patch notes in the game's own Help-window look, then a progress box and a restart box.
+use super::*;
+
+const WIN: (i32, i32, i32, i32) = (30, 33, 426, 438);
+const BOX: (i32, i32, i32, i32) = (45, 73, 380, 330);
+const LINES: usize = 20;
+// the same buttons and places as the Help window: OK 69x42, a 71x23 text button, Cancel 71x44
+pub const B_UPDATE: (i32, i32, i32, i32) = (96, 421, 69, 42);
+pub const B_SKIP: (i32, i32, i32, i32) = (206, 430, 71, 23);
+pub const B_LATER: (i32, i32, i32, i32) = (306, 419, 71, 44);
+
+#[derive(Clone, PartialEq)]
+pub enum Phase { Ask, Downloading(u32), Ready }
+/// `notes`: raw lines; '<' = red heading, '~' = blue sub-heading, anything else black text (as in the Help window).
+#[derive(Clone)]
+pub struct UpdateUi { pub version: String, pub build: u32, pub size_kb: u32, pub notes: Vec<String>, pub top: usize, pub phase: Phase, pub sha: String, pub sig: String, pub size: u64,
+    /// opened because the player tried to start or join an online game with an old build: Skip is not offered and Cancel leaves the game unstarted
+    pub required: bool }
+
+/// Word-wrap one note line to the text box width.
+fn wrap(app: &App, l: &str, out: &mut Vec<String>) {
+    let (mark, body) = match l.chars().next() { Some(c @ ('<' | '~')) => (Some(c), &l[1..]), _ => (None, l) };
+    let lead = if mark.is_none() && body.starts_with("- ") { "" } else { "" };
+    let mut cur = String::new();
+    for w in body.split(' ') {
+        let t = if cur.is_empty() { w.to_string() } else { format!("{cur} {w}") };
+        if !cur.is_empty() && app.atlas.text_width(&format!("{lead}{t}")) > BOX.2 - 46 { out.push(format!("{}{cur}", mark.map(String::from).unwrap_or_default())); cur = format!("  {w}"); } else { cur = t; }
+    }
+    out.push(format!("{}{cur}", mark.map(String::from).unwrap_or_default()));
+}
+
+fn layout(app: &App, u: &UpdateUi) -> Vec<String> {
+    let mut lines: Vec<String> = vec![format!("<VERSION {} (build {}, {} KB)", u.version, u.build, u.size_kb)];
+    let help: [&str; 2] = if u.required { ["Your version is out of date. Online games", "need the newest version: OK installs it."] } else { ["OK installs it now. Cancel asks again", "next time. Skip ignores this version."] };
+    for l in help { lines.push(l.to_string()); }
+    lines.push(String::new());
+    for n in &u.notes { wrap(app, n, &mut lines); }
+    lines
+}
+
+pub fn draw(app: &App, cv: &mut Canvas) {
+    let Some(u) = &app.update else { return };
+    match u.phase {
+        Phase::Ask => draw_ask(app, cv, u),
+        Phase::Downloading(pct) => {
+            let lines = [format!("Capture The Flag {}", u.version), format!("{} KB", u.size_kb), String::new()];
+            online::message_box(app, cv, "Downloading Update", &lines, &[]);
+            let (bx, by, bw, bh) = online::box_geometry(3, 1).4[0];
+            let (x, y, w, h) = (152, 213, 236, 18);
+            cv.rect(x, y, w, h, online::PINK); online::bevel(cv, x, y, w, h, false);
+            let fill = ((w - 4) as u32 * pct.min(100) / 100) as i32;
+            cv.rect(x + 2, y + 2, fill, h - 4, online::MAROON);
+            let t = format!("{pct}%"); app.atlas.gtext(cv, x + (w - app.atlas.text_width(&t)) / 2, y + 1, &t, if pct >= 50 { online::PINK } else { online::MAROON });
+            let _ = (bw, bh);
+            online::button_ex(app, cv, (bx - 1, by, 71, 44), "Cancel", 2, false, Some((31, 14)));
+        }
+        Phase::Ready => { online::message_box(app, cv, "Update Installed", &["Capture The Flag was updated".to_string(), format!("to {}.", u.version), "OK restarts. Cancel keeps playing.".to_string()], &[("OK", 1), ("Cancel", 2)]); }
+    }
+}
+
+fn draw_ask(app: &App, cv: &mut Canvas, u: &UpdateUi) {
+    online::dialog_ex(app, cv, WIN.0, WIN.1, WIN.2, WIN.3, "Update Available", (0, 1));
+    cv.rect(BOX.0, BOX.1, BOX.2, BOX.3, online::PINK); online::bevel(cv, BOX.0, BOX.1, BOX.2, BOX.3, false);
+    let (red, blue, black) = (0xFF_FF_00_00u32, 0xFF_00_00_FFu32, 0xFF_00_00_00u32);
+    let lines = layout(app, u);
+    for (k, l) in lines.iter().skip(u.top).take(LINES).enumerate() {
+        let (txt, col) = match l.chars().next() { Some('<') => (&l[1..], red), Some('~') => (&l[1..], blue), _ => (&l[..], black) };
+        app.atlas.gtext(cv, 56, 83 + 15 * k as i32, txt, col);
+    }
+    // scroll bar on the right of the text panel (the file dialogs' look)
+    let (sx, sy, sh) = (BOX.0 + BOX.2 - 17, BOX.1 + 1, BOX.3 - 2);
+    cv.rect(sx, sy, 16, sh, online::PINK); cv.rect(sx - 1, sy, 1, sh, black);
+    online::bevel(cv, sx, sy, 16, 16, true); newgame::arrow(cv, sx, sy, true);
+    online::bevel(cv, sx, sy + sh - 16, 16, 16, true); newgame::arrow(cv, sx, sy + sh - 16, false);
+    let span = (sh - 48).max(1); let maxt = lines.len().saturating_sub(LINES).max(1);
+    online::bevel(cv, sx, sy + 16 + span * u.top.min(maxt) as i32 / maxt as i32, 16, 16, true);
+    online::button_ex(app, cv, B_UPDATE, "OK", 1, true, None);
+    if !u.required { online::button(app, cv, B_SKIP, "Skip", 0, false); }
+    online::button_ex(app, cv, B_LATER, "Cancel", 2, false, Some((31, 14)));
+}
+
+/// Sample notes for the mockup (the real ones come from the server's manifest).
+pub fn sample() -> UpdateUi {
+    let n = |s: &str| s.to_string();
+    UpdateUi { version: n("0.9.13"), build: 87, size_kb: 8248, top: 0, phase: Phase::Ask, sha: String::new(), sig: String::new(), size: 0, required: false, notes: vec![
+        n("~NEW"), n("Online games: a won game now ends properly. The winner is told, the loser sees it as finished."),
+        n("Captured flags are announced to the other side when they open the turn."),
+        n("~FIXED"), n("The computer's route choices now follow the original more closely."),
+        n("The warning beep rings once per enemy who comes into view, and again when one is seen anew."),
+        n("The Save dialog offers the name of the game you loaded."),
+        n("The menu bar greys out while New Game, Vision and the Help pages are open, as in the original."),
+        n("~LOOK"), n("The menus and dialogs now match the original down to the pixel."),
+        n("~NOTES"), n("Updates are checked when the game starts. Nothing is installed without your OK."),
+    ] }
+}
+
+// ---------------------------------------------------------------- the update system itself
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{mpsc, Arc};
+
+/// The build number this program was compiled as (`CTF_BUILD=n cargo build`); 0 for a development build, which never checks.
+pub fn build() -> u32 { option_env!("CTF_BUILD").and_then(|s| s.parse().ok()).unwrap_or(0) }
+fn platform() -> &'static str { if cfg!(windows) { "windows" } else { "linux" } }
+/// The public half of the key that signs every published build (the private half never leaves the author's computer).
+const PUBKEY: [u8; 32] = [0xe8, 0x74, 0x4a, 0x58, 0xdf, 0xfe, 0x78, 0x9b, 0xd4, 0x6d, 0x73, 0xb7, 0x79, 0xbc, 0x49, 0xe0, 0x75, 0x69, 0x84, 0x96, 0x77, 0x89, 0x42, 0xc1, 0x89, 0xe0, 0x9f, 0x1e, 0x3c, 0xdd, 0xe4, 0xf9];
+
+fn skip_path() -> String { format!("{}/.config/ctf-remake-update-skip.txt", home_dir()) }
+fn skipped() -> u32 { std::fs::read_to_string(skip_path()).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0) }
+fn agent() -> ureq::Agent { ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(120))).http_status_as_error(false).build().into() }
+fn sign_message(platform: &str, build: u32, sha: &str) -> String { format!("ctf-update|{platform}|{build}|{sha}") }
+fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
+fn unhex(s: &str) -> Option<Vec<u8>> { if s.len() % 2 != 0 { return None; } (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()).collect() }
+
+/// What the player was doing when the version gate stopped them.
+#[derive(Clone, Copy)]
+pub enum Gate { New, Join(i64) }
+
+pub enum Msg { Found(UpdateUi), Current, Gate(Gate, Option<UpdateUi>), Installed, Failed(String), Cancelled }
+pub struct UpdNet { pub rx: mpsc::Receiver<Msg>, pub tx: mpsc::Sender<Msg>, pub progress: Arc<AtomicU32>, pub cancel: Arc<AtomicBool> }
+impl UpdNet { pub fn new() -> UpdNet { let (tx, rx) = mpsc::channel(); UpdNet { rx, tx, progress: Arc::new(AtomicU32::new(0)), cancel: Arc::new(AtomicBool::new(false)) } } }
+
+/// Ask the server for the newest build. `Ok(None)`: this one is current (or the server has nothing for this platform).
+fn fetch_offer(base: &str) -> Result<Option<UpdateUi>, String> {
+    let mut r = agent().get(&format!("{base}/api/update")).call().map_err(|e| e.to_string())?;
+    if r.status().as_u16() == 404 { return Ok(None); }
+    let text = r.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let b = v["build"].as_u64().unwrap_or(0) as u32;
+    let me = v[platform()].clone();
+    if b <= build() || me.is_null() { return Ok(None); }
+    let size = me["size"].as_u64().unwrap_or(0);
+    Ok(Some(UpdateUi { version: v["version"].as_str().unwrap_or("?").to_string(), build: b, size_kb: (size / 1024) as u32, top: 0, phase: Phase::Ask, size, required: false,
+        notes: v["notes"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
+        sha: me["sha256"].as_str().unwrap_or("").to_string(), sig: me["sig"].as_str().unwrap_or("").to_string() }))
+}
+
+/// Download, check the checksum and the signature, then swap the new file in. The old program stays as `.old`.
+fn download(base: &str, u: &UpdateUi, progress: &AtomicU32, cancel: &AtomicBool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let new = exe.with_file_name(format!("{}.new", exe.file_name().unwrap().to_string_lossy()));
+    let old = exe.with_file_name(format!("{}.old", exe.file_name().unwrap().to_string_lossy()));
+    let mut r = agent().get(&format!("{base}/api/update/file/{}", platform())).call().map_err(|e| e.to_string())?;
+    if r.status().as_u16() != 200 { return Err(format!("server said {}", r.status().as_u16())); }
+    let mut body = r.body_mut().as_reader();
+    let mut data: Vec<u8> = Vec::with_capacity(u.size as usize);
+    let mut buf = [0u8; 32768];
+    loop {
+        if cancel.load(Ordering::Relaxed) { return Err("cancelled".into()); }
+        let n = body.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 { break; }
+        data.extend_from_slice(&buf[..n]);
+        if u.size > 0 { progress.store((data.len() as u64 * 100 / u.size).min(100) as u32, Ordering::Relaxed); }
+    }
+    if data.len() as u64 != u.size { return Err("the download is incomplete".into()); }
+    let sha = hex(ring::digest::digest(&ring::digest::SHA256, &data).as_ref());
+    let sig = unhex(&u.sig).ok_or("bad signature")?;
+    let ok = sha == u.sha && ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &PUBKEY).verify(sign_message(platform(), u.build, &sha).as_bytes(), &sig).is_ok();
+    if !ok { return Err("the update could not be verified and was not installed".into()); }
+    { let mut f = std::fs::File::create(&new).map_err(|e| e.to_string())?; f.write_all(&data).map_err(|e| e.to_string())?; }
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)); }
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(&exe, &old).map_err(|e| format!("cannot replace the program: {e}"))?;
+    if let Err(e) = std::fs::rename(&new, &exe) { let _ = std::fs::rename(&old, &exe); return Err(format!("cannot replace the program: {e}")); }
+    Ok(())
+}
+
+impl App {
+    /// At start-up: look for a newer build in the background (only with a build number and a server address).
+    pub fn update_check_start(&mut self) {
+        let base = self.ui.client.base.clone();
+        if build() == 0 || base.is_empty() { return; }
+        let tx = self.upd.tx.clone();
+        std::thread::spawn(move || { let _ = tx.send(match fetch_offer(&base) { Ok(Some(u)) if u.build != skipped() => Msg::Found(u), _ => Msg::Current }); });
+    }
+    /// Before starting or joining an online game: the version must be current, else the update screen comes up and the game is not started.
+    pub fn gated(&mut self, g: Gate) {
+        let base = self.ui.client.base.clone();
+        if build() == 0 || base.is_empty() { self.run_gate(g); return; }
+        self.ui.status = "Checking the version...".into();
+        let tx = self.upd.tx.clone();
+        std::thread::spawn(move || { let _ = tx.send(Msg::Gate(g, fetch_offer(&base).ok().flatten())); });
+    }
+    pub fn update_poll(&mut self) {
+        while let Ok(m) = self.upd.rx.try_recv() {
+            match m {
+                Msg::Found(u) => if self.update.is_none() { self.update = Some(u); },
+                Msg::Current => {}
+                Msg::Gate(g, None) => self.run_gate(g),
+                Msg::Gate(_, Some(mut u)) => { self.ui.status.clear(); u.required = true; self.update = Some(u); }
+                Msg::Installed => { if let Some(u) = self.update.as_mut() { u.phase = Phase::Ready; } }
+                Msg::Failed(e) => { self.update = None; self.pop("Update failed", &[&e]); }
+                Msg::Cancelled => { self.update = None; }
+            }
+        }
+        if let Some(UpdateUi { phase: Phase::Downloading(p), .. }) = self.update.as_mut() { *p = self.upd.progress.load(Ordering::Relaxed); }
+    }
+    fn update_start_download(&mut self) {
+        let Some(u) = self.update.as_mut() else { return };
+        u.phase = Phase::Downloading(0);
+        let u2 = u.clone(); let base = self.ui.client.base.clone();
+        self.upd.progress.store(0, Ordering::Relaxed); self.upd.cancel.store(false, Ordering::Relaxed);
+        let (tx, pr, ca) = (self.upd.tx.clone(), self.upd.progress.clone(), self.upd.cancel.clone());
+        std::thread::spawn(move || { let _ = tx.send(match download(&base, &u2, &pr, &ca) { Ok(()) => Msg::Installed, Err(e) if e == "cancelled" => Msg::Cancelled, Err(e) => Msg::Failed(e) }); });
+    }
+    fn update_restart(&mut self) {
+        if let Ok(exe) = std::env::current_exe() { let _ = std::process::Command::new(exe).args(std::env::args().skip(1)).spawn(); }
+        std::process::exit(0);
+    }
+    pub fn update_wheel(&mut self, dy: i32) {
+        let n = self.update.as_ref().map_or(0, |u| layout(self, u).len());
+        if let Some(u) = self.update.as_mut() { u.top = (u.top as i32 - 3 * dy).clamp(0, n.saturating_sub(LINES) as i32) as usize; }
+    }
+    /// Keys and one left click (if any) while the update window is open.
+    pub fn update_input(&mut self, keys: &[Key], click: Option<(i32, i32)>) {
+        let Some(u) = self.update.as_ref() else { return };
+        let (phase, required, n) = (u.phase.clone(), u.required, layout(self, u).len());
+        let scroll = |app: &mut App, d: i32| { if let Some(u) = app.update.as_mut() { u.top = (u.top as i32 + d).clamp(0, n.saturating_sub(LINES) as i32) as usize; } };
+        let (ok, cancel, skip) = match phase {
+            Phase::Ask => (keys.iter().any(|k| matches!(k, Key::Enter | Key::O)) || click.map_or(false, |p| online::in_rect(B_UPDATE, p)),
+                keys.iter().any(|k| matches!(k, Key::Escape | Key::C)) || click.map_or(false, |p| online::in_rect(B_LATER, p)),
+                !required && (keys.contains(&Key::S) || click.map_or(false, |p| online::in_rect(B_SKIP, p)))),
+            Phase::Downloading(_) => (false, keys.contains(&Key::Escape) || click.map_or(false, |p| online::in_rect((235, 257, 71, 44), p)), false),
+            Phase::Ready => { let b = online::box_geometry(3, 2).4; (keys.contains(&Key::Enter) || click.map_or(false, |p| online::in_rect(b[0], p)), keys.contains(&Key::Escape) || click.map_or(false, |p| online::in_rect(b[1], p)), false) }
+        };
+        if phase == Phase::Ask {
+            for k in keys { match k { Key::Up => scroll(self, -1), Key::Down => scroll(self, 1), Key::PageUp => scroll(self, -(LINES as i32 - 1)), Key::PageDown => scroll(self, LINES as i32 - 1), _ => {} } }
+            if let Some(p) = click { let (sx, sy, sh) = (BOX.0 + BOX.2 - 17, BOX.1 + 1, BOX.3 - 2); if online::in_rect((sx, sy, 16, 16), p) { scroll(self, -1); } if online::in_rect((sx, sy + sh - 16, 16, 16), p) { scroll(self, 1); } }
+        }
+        match phase {
+            Phase::Ask => {
+                if ok { self.update_start_download(); }
+                else if cancel { self.update = None; }
+                else if skip { let b = self.update.as_ref().map_or(0, |u| u.build); let _ = std::fs::write(skip_path(), b.to_string()); self.update = None; }
+            }
+            Phase::Downloading(_) => if cancel { self.upd.cancel.store(true, Ordering::Relaxed); },
+            Phase::Ready => { if ok { self.update_restart(); } else if cancel { self.update = None; } }
+        }
+    }
+}
+
+/// `CTF_UPDATETEST=1 CTF_SERVER=... ctf-client <dir> <map>`: look for an update, download it over this very program and report (no window).
+pub fn selftest(base: &str) {
+    println!("this build: {}", build());
+    match fetch_offer(base) {
+        Ok(None) => println!("up to date"),
+        Err(e) => println!("check failed: {e}"),
+        Ok(Some(u)) => {
+            println!("offer: version {} build {} {} KB, notes {}", u.version, u.build, u.size_kb, u.notes.len());
+            let (p, c) = (AtomicU32::new(0), AtomicBool::new(false));
+            match download(base, &u, &p, &c) { Ok(()) => println!("installed ok (progress {}%)", p.load(Ordering::Relaxed)), Err(e) => println!("download refused: {e}") }
+        }
+    }
+}

@@ -1,0 +1,3 @@
+[workspace]
+members = ["ctf-verify", "ctf-formats", "ctf-cli", "ctf-crt", "ctf-rules", "ctf-client"]
+resolver = "2"

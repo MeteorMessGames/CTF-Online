@@ -1,0 +1,119 @@
+//! Online play: a small blocking HTTP client for `ctf-server` (see notes/04). Calls are meant to run on a worker
+//! thread (`spawn`) so the window keeps drawing. The server stores opaque turn files; this module only moves them.
+
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
+
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct GameSummary {
+    pub id: i64,
+    pub blue: String,
+    pub red: String,
+    pub map: String,
+    pub turn_no: i64,
+    pub your_turn: bool,
+    pub status: String,
+    /// game uses the Placement option: turn 1 is the opponent's placement, turn 2 starts with the creator's
+    #[serde(default)]
+    pub placement: bool,
+    /// game options as `Options::encode` text (empty for games made before options were carried online)
+    #[serde(default)]
+    pub options: String,
+}
+
+/// What the server needs to replay a turn: the encoded actions and, when the turn began from a board the player arranged
+/// (a new game, or the Placement option), that board as a turn file.
+#[derive(Clone, Default, Debug)]
+pub struct Proof { pub actions: Vec<u8>, pub start: Vec<u8> }
+
+/// An opened game: the current turn file, the game's terrain and the seed for this turn's random events.
+pub struct GameData { pub turn_file: Vec<u8>, pub terrain: Vec<u8>, pub seed: u32 }
+
+#[derive(Clone)]
+pub struct Client {
+    /// e.g. `https://host/ctf` (no trailing slash); `/api/...` is appended
+    pub base: String,
+    pub token: Option<String>,
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(20)))
+        .http_status_as_error(false)
+        .build()
+        .into()
+}
+
+impl Client {
+    pub fn new(base: &str) -> Client { Client { base: base.trim().trim_end_matches('/').to_string(), token: None } }
+
+    fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+        if self.base.is_empty() { return Err("no server address set".into()); }
+        let url = format!("{}/api{}", self.base, path);
+        let a = agent();
+        let auth = self.token.as_ref().map(|t| format!("Bearer {t}"));
+        let mut resp = match (method, body) {
+            ("GET", _) => { let mut r = a.get(&url); if let Some(h) = &auth { r = r.header("Authorization", h); } r.call() }
+            (_, Some(b)) => { let mut r = a.post(&url); if let Some(h) = &auth { r = r.header("Authorization", h); } r.send_json(&b) }
+            (_, None) => { let mut r = a.post(&url); if let Some(h) = &auth { r = r.header("Authorization", h); } r.send_empty() }
+        }.map_err(|e| format!("cannot reach the server: {e}"))?;
+        let status = resp.status().as_u16();
+        let text = resp.body_mut().read_to_string().map_err(|e| format!("bad reply: {e}"))?;
+        if !(200..300).contains(&status) {
+            return Err(if text.is_empty() { format!("server said {status}") } else { text });
+        }
+        serde_json::from_str(&text).map_err(|e| format!("bad reply: {e}"))
+    }
+
+    /// Tell the server to forget this login token (best effort; the client forgets it either way).
+    pub fn logout(&self) -> Result<(), String> { self.call("POST", "/logout", None).map(|_| ()) }
+
+    pub fn health(&self) -> Result<(), String> {
+        let url = format!("{}/api/health", self.base);
+        let mut r = agent().get(&url).call().map_err(|e| format!("cannot reach the server: {e}"))?;
+        if r.status().as_u16() == 200 { let _ = r.body_mut().read_to_string(); Ok(()) } else { Err(format!("server said {}", r.status())) }
+    }
+
+    fn token_of(v: Value) -> Result<String, String> { v["token"].as_str().map(|s| s.to_string()).ok_or_else(|| "no token in reply".to_string()) }
+    pub fn register(&self, name: &str, password: &str) -> Result<String, String> { Self::token_of(self.call("POST", "/register", Some(json!({"name": name, "password": password})))?) }
+    pub fn login(&self, name: &str, password: &str) -> Result<String, String> { Self::token_of(self.call("POST", "/login", Some(json!({"name": name, "password": password})))?) }
+    pub fn list_games(&self) -> Result<Vec<GameSummary>, String> {
+        serde_json::from_value(self.call("GET", "/games", None)?).map_err(|e| format!("bad reply: {e}"))
+    }
+    /// The current turn file of a game.
+    pub fn get_game(&self, id: i64) -> Result<(GameSummary, GameData), String> {
+        let v = self.call("GET", &format!("/games/{id}"), None)?;
+        let blob = STANDARD.decode(v["state_b64"].as_str().unwrap_or("")).map_err(|_| "bad turn file in reply".to_string())?;
+        let terrain = STANDARD.decode(v["terrain_b64"].as_str().unwrap_or("")).map_err(|_| "bad map in reply".to_string())?;
+        let seed = v["seed"].as_u64().unwrap_or(0) as u32;
+        Ok((serde_json::from_value(v).map_err(|e| format!("bad reply: {e}"))?, GameData { turn_file: blob, terrain, seed }))
+    }
+    pub fn create_game(&self, opponent: &str, turn_file: &[u8], placement: bool, options: &str, proof: &Proof, terrain: &[u8]) -> Result<i64, String> {
+        let v = self.call("POST", "/games", Some(json!({"opponent": opponent, "state_b64": STANDARD.encode(turn_file), "placement": placement, "options": options,
+            "start_b64": STANDARD.encode(&proof.start), "actions_b64": STANDARD.encode(&proof.actions), "terrain_b64": STANDARD.encode(terrain)})))?;
+        v["id"].as_i64().ok_or_else(|| "no game id in reply".to_string())
+    }
+    /// Open games from other players that still have an empty seat.
+    pub fn list_open(&self) -> Result<Vec<GameSummary>, String> {
+        serde_json::from_value(self.call("GET", "/open", None)?).map_err(|e| format!("bad reply: {e}"))
+    }
+    pub fn join_game(&self, id: i64) -> Result<GameSummary, String> {
+        serde_json::from_value(self.call("POST", &format!("/games/{id}/join"), None)?).map_err(|e| format!("bad reply: {e}"))
+    }
+    pub fn cancel_game(&self, id: i64) -> Result<(), String> { self.call("POST", &format!("/games/{id}/cancel"), None).map(|_| ()) }
+    pub fn submit_turn(&self, id: i64, turn_file: &[u8], proof: &Proof) -> Result<GameSummary, String> {
+        let v = self.call("POST", &format!("/games/{id}/turn"), Some(json!({"state_b64": STANDARD.encode(turn_file),
+            "start_b64": if proof.start.is_empty() { String::new() } else { STANDARD.encode(&proof.start) }, "actions_b64": STANDARD.encode(&proof.actions)})))?;
+        serde_json::from_value(v).map_err(|e| format!("bad reply: {e}"))
+    }
+}
+
+/// Run `f` on a worker thread; poll the receiver once per frame.
+pub fn spawn<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Receiver<Result<T, String>> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || { let _ = tx.send(f()); });
+    rx
+}

@@ -1,0 +1,225 @@
+//! The original's two drop-down menus (white, DOS text font, selected row inverted, hot letter underlined): Alt+C "Capture" and Alt+F "File",
+//! plus the "End Your Turn?" box. The File menu is shared with the title screen.
+use super::*;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Act { EndTurn, Options, Sound, Vision, Status, Settings }
+#[derive(Clone, Copy, PartialEq)]
+pub enum FileAct { Demo, New, Load, Online, Save, Scores, About, Exit }
+
+/// (label, hot letter, right-hand shortcut, action) -- as the original shows them (Alt+C)
+const ITEMS: [(&str, char, &str, Act); 6] = [
+    ("End Turn", 'E', "E", Act::EndTurn),
+    ("Options ...", 'O', "O", Act::Options),
+    ("Sound ...", 'S', "S", Act::Sound),
+    ("Vision Mode", 'V', "V", Act::Vision),
+    ("Status", 'T', "T", Act::Status),
+    ("Settings", 'I', "I", Act::Settings),
+];
+/// The File menu (Alt+F; on the title screen it is always open). "Load PBEM game" is replaced by "Online games".
+pub const FILE_ITEMS: [(&str, char, &str, FileAct); 8] = [
+    ("Demo/Tutorial", 'D', "", FileAct::Demo),
+    ("New Game ...", 'N', "F3", FileAct::New),
+    ("Load game ...", 'L', "", FileAct::Load),
+    ("Online games ...", 'M', "F2", FileAct::Online),
+    ("Save", 'S', "F5", FileAct::Save),
+    ("Top Scores", 'T', "F4", FileAct::Scores),
+    ("About Capture The Flag", 'A', "", FileAct::About),
+    ("Exit Game", 'X', "", FileAct::Exit),
+];
+const RH: i32 = 19;
+/// "No row highlighted": a menu opened by pressing the mouse shows its rows plain until the button is released (observed in the original)
+pub const NOSEL: usize = usize::MAX;
+/// The menus side by side as in the original (Left / Right switch between them): 0 File, 1 Capture, 2 Help.
+fn geom(id: u8) -> (i32, i32) { match id { 0 => (0, 192), 1 => (48, 136), _ => (128, 160) } }
+/// The Help menu lists the help topics in order (label, underlined letter as the original draws it).
+pub const HELP_ITEMS: [(&str, char, &str); 13] = [
+    ("Quick Start", 'Q', ""), ("Movement", 'M', ""), ("Mouse Commands", 'O', ""), ("Modem", 'E', ""), ("Keyboard Commands", 'B', ""), ("Map", 'A', ""),
+    ("Misc", 'M', ""), ("Control Panel", 'C', ""), ("Hints", 'H', ""), ("Vision Mode", 'V', ""), ("Detail Info", 'D', ""), ("Commercial Options", 'C', ""), ("Terrain", 'T', ""),
+];
+/// The letters that pick a Help row (tested on the original: M is Movement, C is Commercial Options, I is Misc, O Mouse, E Modem, B Keyboard, A Map, D Detail;
+/// U and K do nothing; Control Panel has no letter we could find).
+const HELP_KEYS: [char; 13] = ['Q', 'M', 'O', 'E', 'B', 'A', 'I', ' ', 'H', 'V', 'D', 'C', 'T'];
+fn count(id: u8) -> usize { match id { 0 => FILE_ITEMS.len(), 1 => ITEMS.len(), _ => HELP_ITEMS.len() } }
+
+/// The original's text face: the standard PC 8x16 screen font plus a bolder 7x10 face for the shortcut letters in the menus.
+/// Both are read at run time from `vgafont.bin` (4096 bytes of font, then per key letter: the letter and 10 rows of 16 bits), found next to the
+/// program, in the game folder or in the current folder. Without the file the built-in open face is used.
+struct UiFont { vga: Vec<u8>, keys: Vec<(u8, [u16; 10])> }
+/// The built-in open face (tools/mkfont.py): used when no vgafont.bin is found; an open DejaVu-based face; a vgafont.bin next to the program or in the game folder overrides it.
+const OPEN_FONT: &[u8] = include_bytes!("../assets/vgafont.bin");
+fn parse_font(b: &[u8]) -> UiFont {
+    let keys = b[4096..].chunks_exact(21).map(|c| { let mut r = [0u16; 10]; for i in 0..10 { r[i] = u16::from_be_bytes([c[1 + i * 2], c[2 + i * 2]]); } (c[0], r) }).collect();
+    UiFont { vga: b[..4096].to_vec(), keys }
+}
+fn ui_font() -> Option<&'static UiFont> {
+    static F: std::sync::OnceLock<Option<UiFont>> = std::sync::OnceLock::new();
+    F.get_or_init(|| {
+        let mut dirs: Vec<std::path::PathBuf> = vec![];
+        if let Ok(e) = std::env::current_exe() { if let Some(d) = e.parent() { dirs.push(d.to_path_buf()); } }
+        if let Ok(g) = std::env::var("CTF_GAME_DIR") { dirs.push(g.into()); }
+        dirs.push(".".into()); dirs.push("..".into()); dirs.push("../samples/game".into());
+        for d in dirs {
+            let Ok(b) = std::fs::read(d.join("vgafont.bin")) else { continue };
+            if b.len() >= 4096 { return Some(parse_font(&b)); }
+        }
+        Some(parse_font(OPEN_FONT))
+    }).as_ref()
+}
+
+pub fn tall_text(cv: &mut Canvas, x: i32, y: i32, s: &str, c: u32) {
+    if let Some(f) = ui_font() {
+        for (i, ch) in s.chars().enumerate() {
+            let n = (ch as usize).min(255);
+            for ry in 0..16 { let row = f.vga[n * 16 + ry]; for rx in 0..8 { if row >> (7 - rx) & 1 == 1 { cv.rect(x + i as i32 * 8 + rx, y + ry as i32, 1, 1, c); } } }
+        }
+        return;
+    }
+    for (i, ch) in s.chars().enumerate() {
+        let g = BASIC_LEGACY.get(ch as usize).copied().unwrap_or([0; 8]);
+        for (ry, row) in g.iter().enumerate() { for rx in 0..8 { if row >> rx & 1 == 1 { cv.rect(x + i as i32 * 8 + rx, y + ry as i32 * 2, 1, 2, c); } } }
+    }
+}
+
+/// A menu's shortcut letter in the original's bold face (falls back to the plain text when the letter or the font file is missing).
+fn key_text(cv: &mut Canvas, x: i32, y: i32, key: &str, c: u32) {
+    if let (Some(f), Some(k)) = (ui_font(), key.bytes().next()) {
+        if key.len() == 1 { if let Some((_, rows)) = f.keys.iter().find(|(l, _)| *l == k) {
+            for (ry, r) in rows.iter().enumerate() { for rx in 0..16 { if r >> (15 - rx) & 1 == 1 { cv.rect(x + rx, y + 3 + ry as i32, 1, 1, c); } } }
+            return;
+        } }
+    }
+    tall_text(cv, x + 11 - 8 * key.len() as i32, y + 1, key, c);
+}
+
+/// Draw a list of (label, hot letter, shortcut) rows at (mx, my) with width mw, laid out as the original's menu: a black frame, rows of 19 px,
+/// the selected row inverted (18 px), the hot letter underlined.
+pub fn draw_list(cv: &mut Canvas, mx: i32, my: i32, mw: i32, rows: &[(&str, char, &str)], sel: usize) {
+    let h = rows.len() as i32 * RH + 1;
+    cv.rect(mx, my, mw + 1, h + 2, 0xFF_00_00_00); cv.rect(mx + 1, my + 1, mw - 1, h, 0xFF_FF_FF_FF);
+    // with no row lit (menu just opened by a mouse press) the original's top line is white, not black
+    if sel >= rows.len() { cv.rect(mx + 1, my, mw - 1, 1, 0xFF_FF_FF_FF); }
+    for (k, (label, hot, key)) in rows.iter().enumerate() {
+        let y = my + 1 + k as i32 * RH;
+        let (bg, fg) = if k == sel { (0xFF_00_00_00, 0xFF_FF_FF_FF) } else { (0xFF_FF_FF_FF, 0xFF_00_00_00) };
+        cv.rect(mx + 1, y, mw - 1, RH - 1, bg);
+        tall_text(cv, mx + 8, y + 1, label, fg);
+        if !key.is_empty() { key_text(cv, mx + mw - 19, y, key, fg); }
+        if let Some(p) = label.to_ascii_uppercase().find(*hot) { cv.rect(mx + 7 + p as i32 * 8, y + 14, 9, 1, fg); }
+    }
+}
+
+pub fn draw_menu(cv: &mut Canvas, sel: usize, id: u8) {
+    let (mx, mw) = geom(id);
+    let rows: Vec<(&str, char, &str)> = match id { 0 => FILE_ITEMS.iter().map(|i| (i.0, i.1, i.2)).collect(), 1 => ITEMS.iter().map(|i| (i.0, i.1, i.2)).collect(), _ => HELP_ITEMS.to_vec() };
+    draw_list(cv, mx, 24, mw, &rows, sel);
+}
+
+impl App {
+    pub fn open_menu(&mut self) { self.learn_select(); self.menu = Some(0); self.menu_id = 1; self.sfx(sound::Sfx::Click); }
+    pub fn open_file_menu(&mut self) { self.learn_select(); self.menu = Some(0); self.menu_id = 0; self.sfx(sound::Sfx::Click); }
+    pub fn open_help_menu(&mut self) { self.menu = Some(0); self.menu_id = 2; self.sfx(sound::Sfx::Click); }
+    /// Open menu `id` (0 File, 1 Commands, 2 Help) from the bar with the mouse: no row is lit until the button comes up.
+    pub fn open_bar(&mut self, id: u8) { self.menu = Some(NOSEL); self.menu_id = id; self.sfx(sound::Sfx::Click); }
+    /// The bar title (menu id) under a point of the top bar, if any.
+    pub fn bar_title_at(p: (i32, i32)) -> Option<u8> { if p.1 >= 0 && p.1 < 23 && p.0 >= 0 && p.0 < 176 { Some(if p.0 < 48 { 0 } else if p.0 < 128 { 1 } else { 2 }) } else { None } }
+    /// Per frame: the original closes the open menu when another bar title is pressed, and opens that title's menu only if the button is
+    /// still down a moment later (a quick click on another title just closes; measured: 0.15 s closes, 0.6 s switches).
+    pub fn bar_tick(&mut self, p: (i32, i32), down: bool) {
+        if let Some((id, t0)) = self.bar_hold {
+            if !down { self.bar_hold = None; }
+            else if t0.elapsed().as_millis() >= 300 { self.bar_hold = None; if Self::bar_title_at(p) == Some(id) && self.menu.is_none() { self.open_bar(id); } }
+        }
+    }
+
+    fn run(&mut self, a: Act) {
+        self.menu = None;
+        self.sfx(sound::Sfx::Click);
+        // on the title screen only Options and Sound work; the rest says so (as the original)
+        if self.title.is_some() && !matches!(a, Act::Options | Act::Sound) { self.pop("Available only during game.", &[]); return; }
+        match a {
+            Act::EndTurn => { self.learn_end_turn(); }
+            Act::Options => self.open_options(),
+            Act::Status => self.show_status(),
+            Act::Settings => self.show_settings(),
+            Act::Sound => self.open_sound(),
+            Act::Vision => self.open_vision(),
+        }
+    }
+
+    /// One File-menu entry, from the title screen or from a running game.
+    pub fn file_act(&mut self, a: FileAct) {
+        self.menu = None;
+        self.sfx(sound::Sfx::Click);
+        let on_title = self.title.is_some();
+        match a {
+            FileAct::Demo => if on_title { self.start_demo() } else { self.pop("Demo/Tutorial", &["Start the demo from the title screen."]) },
+            FileAct::New => { let at_title = self.title.is_some(); self.tmenu = None; if !at_title { self.title = None; } self.open_new_game(at_title); }
+            FileAct::Load => self.open_picker(),
+            FileAct::Online => { self.title = None; self.tmenu = None; self.open_online(); }
+            FileAct::Save => if on_title { self.pop("Must first be playing a game", &[]) } else { self.open_save() },
+            FileAct::Scores => { self.title = None; self.tmenu = None; self.show_scores(); }
+            FileAct::About => self.open_about(),
+            FileAct::Exit => if on_title { std::process::exit(0) } else { self.picker = Some(filedlg::Dlg::Leave) },
+        }
+    }
+
+    fn menu_pick(&mut self, id: u8, k: usize) {
+        match id { 0 => self.file_act(FILE_ITEMS[k].3), 1 => self.run(ITEMS[k].3), _ => { self.menu = None; self.sfx(sound::Sfx::Click); self.open_help(k); } }
+    }
+
+    pub fn menu_keys(&mut self, keys: &[Key]) {
+        let Some(mut s) = self.menu else { return };
+        let mut id = self.menu_id;
+        for k in keys {
+            let n = count(id);
+            // Alt+F / Alt+C / Alt+H close the open menu
+            if self.alt { if matches!(k, Key::F | Key::C | Key::H) {
+                self.menu = None; return; // any Alt+F / C / H closes the open menu (observed: even another menu's letter)
+            } }
+            match k {
+                Key::Escape => { self.menu = None; return; }
+                Key::Up => s = if s >= n { n - 1 } else { (s + n - 1) % n },
+                Key::Down => s = if s >= n { 0 } else { (s + 1) % n },
+                Key::Left => { id = (id + 2) % 3; s = 0; }
+                Key::Right => { id = (id + 1) % 3; s = 0; }
+                Key::Enter => { if s >= n { s = 0; } self.menu_pick(id, s); return; }
+                k => if let Some(ch) = key_char(*k) {
+                    let hot: Vec<char> = match id { 0 => FILE_ITEMS.iter().map(|i| i.1).collect(), 1 => ITEMS.iter().map(|i| i.1).collect(), _ => HELP_KEYS.to_vec() };
+                    if let Some(i) = hot.iter().position(|h| h.eq_ignore_ascii_case(&ch)) { self.menu_pick(id, i); return; }
+                },
+            }
+        }
+        self.menu_id = id;
+        self.menu = Some(s);
+    }
+
+    /// Mouse while a menu is open (screen coordinates). As the original: hovering lights nothing; pressing a row runs it; pressing outside the
+    /// menu closes it (and the press goes no further); pressing a bar title closes the menu (see `bar_tick` for switching); releasing the button
+    /// after the menu was opened with the mouse lights the first row.
+    pub fn menu_mouse(&mut self, p: (i32, i32), press: bool) {
+        if self.menu == Some(NOSEL) && !self.mdown { self.menu = Some(0); }
+        if !press { return; }
+        if let Some(id) = Self::bar_title_at(p) {
+            self.menu = None;
+            if id != self.menu_id { self.bar_hold = Some((id, std::time::Instant::now())); }
+            return;
+        }
+        let id = self.menu_id;
+        let (mx, mw) = geom(id);
+        let n = count(id);
+        let inside = p.0 >= mx && p.0 < mx + mw && p.1 >= 24 && p.1 < 24 + n as i32 * RH + 3;
+        if inside { let k = ((p.1 - 25).max(0) / RH) as usize; if k < n { self.menu = Some(k); self.menu_pick(id, k); } }
+        else { self.menu = None; }
+    }
+
+    pub fn end_ask_keys(&mut self, keys: &[Key]) {
+        for k in keys { match k { Key::Enter | Key::O => { self.end_ask = false; self.end_turn(); return; } Key::Escape | Key::N => { self.end_ask = false; return; } _ => {} } }
+    }
+    pub fn end_ask_click(&mut self, p: (i32, i32)) {
+        let rects = online::box_geometry(0, 2).4;
+        if let Some(k) = rects.iter().position(|r| online::in_rect(*r, p)) { self.end_ask = false; if k == 0 { self.end_turn(); } }
+    }
+}
+
+pub fn draw_end_ask(app: &App, cv: &mut Canvas) { online::message_box(app, cv, "End Your Turn?", &[], &[("OK", 1), ("NO", 2)]); }

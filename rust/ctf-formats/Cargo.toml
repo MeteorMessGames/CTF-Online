@@ -1,0 +1,7 @@
+[package]
+name = "ctf-formats"
+version = "0.1.0"
+edition = "2021"
+description = "Readers/writers for Capture the Flag (Carr Software, 1993) data files. Clean-room: no game data is embedded."
+
+[dependencies]

@@ -1,0 +1,24 @@
+[package]
+name = "ctf-client"
+version = "0.1.0"
+edition = "2021"
+description = "Desktop client for the Capture the Flag remake (hot-seat prototype on the verified rules engine)"
+
+[dependencies]
+ctf-crt = { path = "../ctf-crt" }
+ctf-formats = { path = "../ctf-formats" }
+ctf-rules = { path = "../ctf-rules" }
+ctf-verify = { path = "../ctf-verify" }
+minifb = "0.27"
+font8x8 = "0.3"
+ureq = { version = "3", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+ring = "0.17"
+rodio = { version = "0.19", default-features = false }
+
+[dev-dependencies]
+ctf-verify = { path = "../ctf-verify" }
+ctf-formats = { path = "../ctf-formats" }
+ctf-rules = { path = "../ctf-rules" }

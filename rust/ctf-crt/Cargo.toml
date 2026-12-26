@@ -1,0 +1,8 @@
+[package]
+name = "ctf-crt"
+version = "0.1.0"
+edition = "2021"
+description = "CRT / sharp-pixel presentation filter (CPU). Rust port of the CRT model from the jones engine (MIT, MeteorMessGames)."
+license = "MIT"
+
+[dependencies]

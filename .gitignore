@@ -1,0 +1,17 @@
+rust/target/
+*.db
+*.db-wal
+*.db-shm
+__pycache__/
+# the original game and anything made from it never goes in the repository
+game/
+original/
+samples/
+*.EXE
+*.exe
+*.BIN
+*.MAP
+*.MD2
+*.SV2
+flag.dat
+server.txt

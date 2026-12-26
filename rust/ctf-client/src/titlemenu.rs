@@ -1,0 +1,72 @@
+//! The title screen: the File menu is always open (the same menu as Alt+F in a game, see menu.rs), plus the Load game file picker
+//! that both contexts use.
+use super::*;
+
+pub struct TitleMenu;
+impl TitleMenu { pub fn new() -> TitleMenu { TitleMenu } }
+
+pub fn draw(app: &App, cv: &mut Canvas) {
+    for (x, y, t) in [(312, 184, "Commercial"), (384, 178, "Series"), (312, 216, "Not Shareware")] { app.atlas.gtext(cv, x, y, t, 0xFF_FF_00_00); }
+    if app.tmenu.is_none() { return; }
+    let (black, white) = (0xFF_00_00_00u32, 0xFF_FF_FF_FFu32);
+    cv.rect(0, 0, W as i32, 23, white); cv.rect(0, 23, W as i32, 1, black);
+    // dialogs, message boxes and the password prompts leave the title bar black in the original (checked: Load game, Load PBEM, About, Enter Your Name /
+    // Password, 'Must first be playing a game'); only the running demo greys it
+    let idle = app.demo.is_some() || super::help::text_help_open(app);
+    let open = if idle { None } else { app.menu.map(|_| app.menu_id) };
+    for (x0, w, label, sel) in [(0, 48, "File", open == Some(0)), (48, 80, "Commands", open == Some(1)), (128, 48, "Help", open == Some(2))] {
+        if sel { cv.rect(x0, 0, w, 23, black); }
+        let c = if sel { white } else if idle { 0xFF_A2_A2_A2 } else { black };
+        menu::tall_text(cv, x0 + 8, 4, label, c);
+        cv.rect(x0 + 7, 17, 9, 1, c);
+    }
+    if !idle { if let Some(sel) = app.menu { menu::draw_menu(cv, sel, app.menu_id); } }
+}
+
+impl App {
+    /// The File menu open with its first row lit, as the title screen starts.
+    pub fn open_file_menu_quiet(&mut self) { self.menu = Some(0); self.menu_id = 0; }
+
+    /// The title screen's menu bar, as the original (same three menus as in a game): Esc / F10 / Alt+F, Alt+C, Alt+H (or H) open one, a press on a
+    /// bar title opens it, and while one is open the keys and mouse work as in menu.rs.
+    pub fn title_input(&mut self, keys: &[Key], pt: Option<(i32, i32)>, down: bool, was_down: bool) {
+        if self.help.is_some() || self.opts_dlg.is_some() || self.sound_dlg.is_some() { return; }
+        let press = down && !was_down;
+        let p = pt.unwrap_or((-1, -1));
+        if self.menu.is_some() {
+            self.menu_mouse(p, press);
+            if self.menu.is_some() { self.menu_keys(keys); }
+            return;
+        }
+        for k in keys {
+            match k {
+                Key::Escape | Key::F10 => { self.open_file_menu(); return; }
+                Key::F if self.alt => { self.open_file_menu(); return; }
+                Key::C if self.alt => { self.open_menu(); return; }
+                Key::H => { self.open_help_menu(); return; }
+                _ => {}
+            }
+        }
+        if press { if let Some(id) = App::bar_title_at(p) { self.open_bar(id); } }
+    }
+
+    pub fn load_file(&mut self, name: &str) {
+        let path = format!("{}/{name}", self.dir);
+        let data = match std::fs::read(&path) { Ok(d) => d, Err(_) => { self.pop("Unable to restore game", &["File can't be found and/or read."]); return } };
+        match load_save_bytes(&self.dir.clone(), &data, false) {
+            Ok(l) => {
+                self.apply_loaded(l, false);
+                self.save_name = std::path::Path::new(name).file_stem().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+                self.ai = None; self.online = None; self.written.clear(); self.menu = None;
+                self.mode = Mode::Pass;
+                self.title = None; self.tmenu = None;
+                self.msgs.clear(); self.msg(turn_text(self.side()));
+            }
+            Err(e) => match e.split_once('\n') {
+                // a refused version byte: the original's own dialog (title, then its lines)
+                Some((title, rest)) => { let lines: Vec<&str> = rest.lines().collect(); self.pop(title, &lines) }
+                None => { let _ = e; self.pop("Unable to restore game", &["File can't be found and/or read."]) }
+            },
+        }
+    }
+}
