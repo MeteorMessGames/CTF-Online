@@ -53,9 +53,16 @@ Build options (environment variables at compile time): `CTF_BUILD=<n>` turns on 
 
 ## Online play
 
-Online play needs a server. **The server is not part of this repository**, and there is no public server: you run your own or use one you are given. The client talks to it over HTTPS with a small JSON API (`/api/register`, `/api/login`, `/api/games`, `/api/games/{id}/turn`, `/api/open`, `/api/update`, ...). The address is read from, in order: the `CTF_SERVER` environment variable, a remembered setting, a sealed `flag.dat` next to the program, or a plain `server.txt` next to the program.
+Play a game against another person over the internet, taking turns whenever it suits you, like the original's play-by-e-mail mode but without the e-mail. Press `F2` in the game to open the online screens:
 
-`flag.dat` is made with a build that has an address key: `ctf-client --seal-address https://your.host/path > flag.dat`. This only keeps the address out of plain sight; the program must be able to open it, so it is not secrecy against someone who runs it and watches its traffic.
+- **Account:** register a name and log in. Your login is remembered on that machine.
+- **Games:** see your games and whose turn it is, open one and play your turn.
+- **New game:** invite a named player, or post an open game that anyone can join, with the usual game options.
+- **Playing a turn:** you play your turn as normal, then End Turn sends it. When your opponent opens the game they watch a playback of what they could see you do, just like the original's PBEM playback.
+- **Fair play:** every turn is checked by replaying it against the same rules engine the client uses, so a doctored turn is refused.
+- **Games end properly:** a captured flag is announced to the other side, and a won game is marked finished for both players.
+
+Online play needs a server to connect to, which is separate from this project.
 
 ## Updates
 
