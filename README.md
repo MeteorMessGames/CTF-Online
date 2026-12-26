@@ -16,8 +16,12 @@ An unofficial fan remake of **Capture the Flag** (1993, Carr Software) in Rust, 
 
 ## Running
 
-1. Put your original game files into a folder named `game` next to the program (or pass the folder as the first argument).
-2. Start it: `ctf-client` (double-click on Windows), or `ctf-client path/to/game [MAPFILE-or-save] [seed]`.
+1. **Get the game folder ready.** You need the commercial DOS version of Capture the Flag (the one with `CAPFLAG2.EXE`). Make a folder named `game` right next to the program and copy the original game's files into it, or just copy the whole original folder. The program needs at least these files:
+   - `CAPFLAG2.EXE` and `CAPFLAG.BIN` (the graphics, menu text and help text are read from them),
+   - the `.MAP` files for the maps (`BADLAND1.MAP`, `ORCHARD1.MAP`, ...), and `CAPFLAG2.SCE` for the numbered scenarios.
+
+   It also keeps your high scores (`FLAG.SCO`) and any games you save (`.SV2` saves, `.MD2` turn files) in that folder. The folder can live anywhere: pass its path as the first argument instead.
+2. **Start it:** `ctf-client` (double-click on Windows), or `ctf-client path/to/game [MAPFILE-or-save] [seed]`. If the main files are missing, it shows a message saying so.
 
 Handy keys while playing: `Esc` / `F10` File menu, `F2` online games, `F12` the client's own settings (filter, scaling, fullscreen, volume). The in-game Help menu explains the rest. Set `CTF_NOSOUND=1` to run silently.
 
