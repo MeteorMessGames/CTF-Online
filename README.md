@@ -12,7 +12,6 @@ An unofficial fan remake of **Capture the Flag** (1993), the DOS game by **Richa
   - **Online games** against other players (F2): register, invite someone or post an open game, and take turns over the internet. The server replays every turn against the same rules engine, so moves are checked, not trusted.
   - **Windows and Linux** builds, window scaling, fullscreen, display filters (including a CRT filter), mouse wheel in lists.
   - **Updates** from inside the game: a patch-notes screen, signed downloads, and a version check before you start or join an online game.
-  - The server address is kept in a sealed file, not plain text (see below).
 
 ## Screenshots
 
@@ -67,7 +66,7 @@ Tests (some read your own game files; point `CTF_GAME_DIR` at them, they skip or
 CTF_NOSOUND=1 CTF_GAME_DIR=/path/to/game cargo test --release
 ```
 
-Build options (environment variables at compile time): `CTF_BUILD=<n>` turns on the update check for that build number; `CTF_ADDR_KEY=<64 hex digits>` lets the build read and write a sealed server address.
+Build options (environment variables at compile time): `CTF_BUILD=<n>` turns on the update check for that build number.
 
 ## Layout
 
