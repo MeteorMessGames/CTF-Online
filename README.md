@@ -22,6 +22,12 @@ An unofficial fan remake of **Capture the Flag** (1993), the DOS game by **Richa
 
 ![The New Online Game screen, added by this remake: invite a player or post an open game, pick a map and preview it with View](docs/screenshots/online-new-game.png)
 
+![The in-game update screen: patch notes, then OK installs, Cancel asks again next time, Skip ignores that version](docs/screenshots/update-available.png)
+
+![The settings summary for both sides](docs/screenshots/settings.png)
+
+![The vision mode picker](docs/screenshots/vision-mode.png)
+
 The screenshots show the original game's artwork, drawn from a licensed copy of the game that I own; that artwork belongs to Carr Software and is not part of this repository.
 
 ## Running
