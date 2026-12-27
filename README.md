@@ -1,6 +1,6 @@
 # CTF-Online
 
-An unofficial fan remake of **Capture the Flag** (1993, Carr Software) in Rust, with online play-by-turn added. It aims to look, sound and behave like the original DOS game, plus extras.
+An unofficial fan remake of **Capture the Flag** (1993), the DOS game by **Richard Carr** of **Carr Software**, in Rust, with online play-by-turn added. It aims to look, sound and behave like the original DOS game, plus extras.
 
 > **You need your own copy of the original game.** No game data is included or ever will be: the program reads the graphics, sounds, maps and text from *your* `CAPFLAG2.EXE`, `CAPFLAG.BIN` and `.MAP` files at run time. This project is not affiliated with or endorsed by Carr Software or anyone who owns the original.
 
