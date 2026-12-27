@@ -14,6 +14,14 @@ An unofficial fan remake of **Capture the Flag** (1993), the DOS game by **Richa
   - **Updates** from inside the game: a patch-notes screen, signed downloads, and a version check before you start or join an online game.
   - The server address is kept in a sealed file, not plain text (see below).
 
+## Screenshots
+
+![The playing field: first turn, the global map at the top right, the team list below it](docs/screenshots/board.png)
+
+![The game options dialog](docs/screenshots/game-options.png)
+
+The screenshots show the original game's artwork, drawn from a licensed copy of the game that I own; that artwork belongs to Carr Software and is not part of this repository.
+
 ## Running
 
 1. **Make the game folder.** You need the commercial DOS version of Capture the Flag (the one with `CAPFLAG2.EXE`). Put a folder named `game` right next to the program and copy files from the original into it (copying the whole original folder also works). I tested which files the program really needs by starting it from folders with files taken away:
