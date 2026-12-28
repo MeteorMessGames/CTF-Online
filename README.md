@@ -2,7 +2,7 @@
 
 An unofficial fan remake of **Capture the Flag** (1993), the DOS game by **Richard Carr** of **Carr Software**, in Rust, with online play-by-turn added. It aims to look, sound and behave like the original DOS game, plus extras.
 
-> **You need your own copy of the original game.** No game data is included or ever will be: the program reads the graphics, sounds, maps and text from *your* copy of the game at run time. The shareware version 1.4 works too, with its own rules and its one built-in map. This project is not affiliated with or endorsed by Carr Software or anyone who owns the original.
+> **You need your own copy of the original game.** No game data is included or ever will be: the program reads the graphics, sounds, maps and most of the text from *your* copy of the game at run time; some short messages and option texts worded as in the original are in this program's code. **[Buy the original from Carr Software](http://www.carrsoft.com/).** The shareware version 1.4 works too, with its own rules and its one built-in map. This project is not affiliated with or endorsed by Carr Software or anyone who owns the original.
 
 ## What it is
 
