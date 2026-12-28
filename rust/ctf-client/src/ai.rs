@@ -18,6 +18,9 @@ pub const PERSONAS: [Persona; 8] = [
     Persona { name: "Lee", defenders: 5, stance: 3, capture_min: 20, jitter: 25 },
 ];
 
+/// The shareware's one opponent runs as this entry (what the recorded v1.4 turns were compared with); with rules >= 3 the entry only names it.
+pub const SHAREWARE_PERSONA: usize = 1;
+
 pub struct Ai { pub side: usize, pub persona: usize, pub defenders: usize, pub(crate) defender: Vec<bool>, pub(crate) sector: Vec<Option<usize>>, pub(crate) goal: Vec<Option<(i32, i32)>>, pub(crate) exploring: Vec<bool>, pub(crate) announced: bool, last: Vec<(i32, i32)>, /** extras mode 0x62: heading for a jailed team mate (prison games) */ pub(crate) rescue: Vec<bool>, /** TEAM.35 / TEAM.36: attackers / defenders as the original counts them (None until the first prison turn) */ pub(crate) teams: Option<(i32, i32)>, /** this turn: rand() divisor of the rescue picks (DS bp-0x12) and jailed team mates (bp-0x10) */ pub(crate) rate: i32, pub(crate) jailed: i32, pub(crate) dmode: Vec<u8>, pub(crate) dgoal: Vec<Option<(i32, i32)>> }
 impl Ai { pub fn is_defender(&self, i: usize) -> bool { self.defender.get(i).copied().unwrap_or(false) } pub fn new(side: usize, persona: usize, defenders: usize) -> Ai { Ai { side, persona, defenders, defender: vec![], sector: vec![None; 2 * PER_SIDE], goal: vec![None; 2 * PER_SIDE], exploring: vec![false; 2 * PER_SIDE], announced: false, last: vec![(-1, -1); 2 * PER_SIDE], rescue: vec![false; 2 * PER_SIDE], teams: None, rate: 1, jailed: 0, dmode: vec![0x63; 2 * PER_SIDE], dgoal: vec![None; 2 * PER_SIDE] } } }
 
@@ -74,7 +77,7 @@ impl App {
     /// Cost of entering a cell as the AI's side believes it: true terrain where uncovered, else a medium guess.
     fn ai_class(&self, r: i32, c: i32) -> u8 {
         if !(0..ROWS).contains(&r) || !(0..COLS).contains(&c) { return 0; }
-        if self.explored[self.side()][idx(r, c)] { let k = move_class(self.g.tile(r, c)); if (1..=3).contains(&k) { k } else { 0 } } else { 2 }
+        if self.ai_known(self.side(), r, c) { let k = move_class(self.g.tile(r, c)); if (1..=3).contains(&k) { k } else { 0 } } else { 2 }
     }
 
     fn ai_search(&self, from: (i32, i32), blocked: &HashSet<usize>) -> Search {
@@ -92,7 +95,7 @@ impl App {
                 if cl == 0 { continue; }
                 let ni = idx(nr, nc);
                 if blocked.contains(&ni) { continue; }
-                let nd = d + step_cost(3, cl);
+                let nd = d + ctf_rules::step_cost_rs(self.g.opts.shareware, 3, cl);
                 if nd < dist[ni] { dist[ni] = nd; prev[ni] = i as u32; heap.push(Reverse((nd, ni))); }
             } }
         }
@@ -112,6 +115,12 @@ impl App {
         self.g.persons.iter().enumerate().filter(|(i, p)| *i != me && p.status == Status::Free && (self.g.side_of(*i) as usize == self.side() || vis.contains(i))).map(|(_, p)| idx(p.row, p.col)).collect()
     }
 
+    /// What the computer's own grid shows as seen. In the original the edge of the map (row 0 and 99, column 0 and 199) and the own half are filled in
+    /// from the start of a game (DOSBox: the edge is tile 41 in every recorded grid, never 72), so nobody is sent to look at a square no one can stand near.
+    fn ai_known(&self, side: usize, r: i32, c: i32) -> bool {
+        r <= 0 || r >= ROWS - 1 || c <= 0 || c >= COLS - 1 || self.g.on_side(side as u8, c) || self.explored[side][idx(r, c)]
+    }
+
     /// Unseen cells per enemy-half sector (routine 0x23296); the far column band counts as 700 when mostly unseen.
     fn ai_weights(&self) -> [i32; 16] {
         let side = self.side();
@@ -119,7 +128,7 @@ impl App {
         let mut weight = [0i32; 16];
         for sc in 0..16usize {
             let (cc, rr) = (c0 + (sc as i32 % 4) * 25, (sc as i32 / 4) * 25);
-            for c in cc..cc + 25 { for r in rr..(rr + 25).min(ROWS) { if !self.explored[side][idx(r, c)] { weight[sc] += 1; } } }
+            for c in cc..cc + 25 { for r in rr..(rr + 25).min(ROWS) { if !self.ai_known(side, r, c) { weight[sc] += 1; } } }
             let far = if side == 1 { sc % 4 == 0 } else { sc % 4 == 3 };
             if far && weight[sc] > 500 { weight[sc] = 700; }
         }
@@ -161,7 +170,7 @@ impl App {
     fn ai_unseen_goal(&self, i: usize, sc: usize) -> Option<(i32, i32)> {
         let side = self.side();
         let (cb, rb) = ((if side == 1 { 0 } else { 100 }) + (sc as i32 % 4) * 25, (sc as i32 / 4) * 25);
-        let unseen = |c: i32, r: i32| (0..COLS).contains(&c) && (0..ROWS).contains(&r) && !self.explored[side][idx(r, c)];
+        let unseen = |c: i32, r: i32| (0..COLS).contains(&c) && (0..ROWS).contains(&r) && !self.ai_known(side, r, c);
         let cols: Vec<i32> = (cb..cb + 25).filter(|&c| (rb..(rb + 25).min(ROWS)).any(|r| unseen(c, r))).collect();
         let (&minc, &maxc) = (cols.first()?, cols.last()?);
         let rows_in = |c: i32| -> (i32, i32) { let v: Vec<i32> = (rb..(rb + 25).min(ROWS)).filter(|&r| unseen(c, r)).collect(); (v[0], *v.last().unwrap()) };
@@ -182,12 +191,12 @@ impl App {
         for (er, ec) in [(-1, -1), (-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1)] {
             let (r2, c2) = (to.0 + er, to.1 + ec);
             if r2 < 0 || r2 >= ROWS || c2 < 0 || c2 >= COLS || self.g.person_at(r2, c2).is_some() { continue; }
-            let kn = self.explored[side][idx(r2, c2)];
+            let kn = self.ai_known(side, r2, c2);
             let cl = if kn { move_class(self.g.tile(r2, c2)) } else { 9 };
             if cl == 0 || cl > 3 { continue; }
-            best = best.min(step_cost(stance, cl) as i32);
+            best = best.min(ctf_rules::step_cost_rs(self.g.opts.shareware, stance, cl) as i32);
         }
-        let back = step_cost(stance, move_class(self.g.tile(pos.0, pos.1)).clamp(1, 3)) as i32;
+        let back = ctf_rules::step_cost_rs(self.g.opts.shareware, stance, move_class(self.g.tile(pos.0, pos.1)).clamp(1, 3)) as i32;
         if !(best <= rem || back <= rem) { 102 } else { cost }
     }
 
@@ -213,9 +222,9 @@ impl App {
             // 0x22340: map border -> 101; else the cost routine 0x1ba0e on the side's own grid: unseen squares read as tile 72 (impassable to it), a person marker or impassable terrain = 99
             let edge = (dc == -1 && pos.1 == 1) || (dc == 1 && pos.1 == 198) || (dr == 1 && pos.0 == 98) || (dr == -1 && pos.0 == 1);
             if edge { cost[k] = 101; continue; }
-            let known = self.explored[side][idx(nr, nc)];
+            let known = self.ai_known(side, nr, nc);
             let class = if known { move_class(self.g.tile(nr, nc)) } else { 9 };
-            cost[k] = if class == 0 || class > 3 { 99 } else { step_cost(stance, class) as i32 };
+            cost[k] = if class == 0 || class > 3 { 99 } else { ctf_rules::step_cost_rs(self.g.opts.shareware, stance, class) as i32 };
             if new_rules && !sim && cost[k] < 99 {
                 // the original trial-steps every candidate (0x21b28 -> 0xf93b): an occupied square (0x66) or one the person cannot pay for is invalid and the
                 // evaluation goes on with the next candidate
@@ -270,7 +279,7 @@ impl App {
     /// Can `i` see `target` from where it stands (the ray test 0x28639)?
     fn ai_sees(&self, i: usize, target: (i32, i32)) -> bool {
         let p = &self.g.persons[i];
-        let range = view_cap_pct(0, p.attrs.vision, self.g.opts.vision_pct[self.side()]);
+        let range = ctf_rules::view_cap_pct_rs(self.g.opts.shareware, 0, p.attrs.vision, self.g.opts.vision_pct[self.side()]);
         reveal_cells((p.row, p.col), range, target, &|a, b| self.g.tile(a, b)).contains(&target)
     }
 
@@ -362,7 +371,8 @@ impl App {
                     if eng { engaged[i] = true; }
                     if restart { continue 'again; }
                 }
-                for &i in &attackers {
+                // the original's chase loop skips attackers (role byte >= 0x1e: full game 0x1f4da, shareware 0x187bf); only our own rules < 3 opponent has them hunt
+                for &i in attackers.iter().filter(|_| self.g.opts.rules < 3).collect::<Vec<_>>() {
                     if self.mode == Mode::Won { break 'turn; }
                     std::mem::swap(&mut self.rng, &mut rng);
                     self.ai_hunt(i, per.capture_min);
@@ -471,7 +481,7 @@ impl App {
             for k in [1usize, 7, 2, 6, 3, 5, 4] {
                 let (r2, c2) = (base + DR[k], col + DC[k]);
                 if !(0..ROWS).contains(&r2) || !(0..COLS).contains(&c2) || self.g.person_at(r2, c2).is_some() { continue; }
-                if !self.explored[side][idx(r2, c2)] { continue; }
+                if !self.ai_known(side, r2, c2) { continue; }
                 let cl = move_class(self.g.tile(r2, c2));
                 if !(1..=3).contains(&cl) { continue; }
                 self.g.persons[i].row = r2; self.g.persons[i].col = c2; self.g.persons[i].mp = 0;
@@ -525,10 +535,10 @@ impl App {
                     let goal = goal_of(ai);
                     if self.g.persons[i].mp <= 0 || pos(self) == goal { break; }
                     if ai.exploring[i] {
-                        if self.explored[side][idx(goal.0, goal.1)] { st = St::ArriveC4; continue; }
+                        if self.ai_known(side, goal.0, goal.1) { st = St::ArriveC4; continue; }
                         if self.ai_sees(i, goal) {
                             self.ai_stance(i, 0);
-                            if self.explored[side][idx(goal.0, goal.1)] { st = St::ArriveC4; continue; }
+                            if self.ai_known(side, goal.0, goal.1) { st = St::ArriveC4; continue; }
                         }
                     }
                     match self.ai_step(i, goal) { Some(true) => return true, Some(false) => {}, None => break }
@@ -687,7 +697,7 @@ impl App {
         let (lo, hi) = if side == 0 { (1, 99) } else { (100, 198) };
         let ok = |r: i32, c: i32, cl: u8| -> bool {
             if r < 1 || r > 98 || c < lo || c > hi { return false; }
-            let t = if self.explored[side][idx(r, c)] { self.g.tile(r, c) } else { 72 };
+            let t = if self.ai_known(side, r, c) { self.g.tile(r, c) } else { 72 };
             vision_class(t) >= cl && self.g.person_at(r, c).is_none()
         };
         for cl in [2u8, 1] {

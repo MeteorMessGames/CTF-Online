@@ -1,4 +1,4 @@
-//! Online play: a small blocking HTTP client for `ctf-server` (see notes/04). Calls are meant to run on a worker
+//! Online play: a small blocking HTTP client for `ctf-server`. Calls are meant to run on a worker
 //! thread (`spawn`) so the window keeps drawing. The server stores opaque turn files; this module only moves them.
 
 use base64::{engine::general_purpose::STANDARD, Engine};

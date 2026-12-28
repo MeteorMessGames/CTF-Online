@@ -26,13 +26,21 @@ pub enum Error {
 pub struct Table(pub [u8; 40]);
 
 impl Table {
-    /// `module` is the unpacked CAPFLAG2.EXE load module (see `lzexe::unpack`).
-    /// The table lives in the data segment at DS:0x1bc0 where DS = 0x4a6b0 (module offset).
+    /// `module` is the unpacked program (see `lzexe::unpack`). The full game's CAPFLAG2.EXE keeps 20 pairs at DS:0x1bc0 where DS = 0x4a6b0
+    /// (module offset). The shareware CAPTURE.EXE builds keep 16 pairs, found by the module's length; the missing four stay (0,0), which
+    /// no tile id matches.
     pub fn from_unpacked_module(module: &[u8]) -> Result<Table, Error> {
         const OFF: usize = 0x4a6b0 + 0x1bc0;
-        let s = module.get(OFF..OFF + 40).ok_or(Error::BadTable)?;
+        let (off, len) = match module.len() {
+            293_246 => (0x40b8c, 32), // shareware v1.4
+            292_940 => (0x40a50, 32), // v1.3
+            305_436 => (0x43d4c, 32), // v1.2
+            301_218 => (0x42d3e, 32), // v1.01
+            _ => (OFF, 40),
+        };
+        let s = module.get(off..off + len).ok_or(Error::BadTable)?;
         let mut t = [0u8; 40];
-        t.copy_from_slice(s);
+        t[..len].copy_from_slice(s);
         Ok(Table(t))
     }
 }

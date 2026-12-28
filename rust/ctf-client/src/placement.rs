@@ -1,4 +1,4 @@
-//! Placement mode (decoded from the original's routine at file 0x8C4E, see notes/01 "Placement screen"):
+//! Placement mode (decoded from the original's routine at file 0x8C4E):
 //! before the game a human team may move its flag and people by clicking on them and then on an empty square of its own half.
 use super::*;
 

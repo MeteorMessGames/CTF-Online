@@ -138,20 +138,26 @@ impl Player {
 // ---- the Sound dialog (Game menu > Sound ...): "Choose One" of the original's three options ----
 const DX: i32 = 130; const DY: i32 = 102; const DW: i32 = 296; const DH: i32 = 223;
 const OPTS: [(&str, i32); 3] = [("PC speaker", 6), ("Soundblaster compatible cards", 7), ("No sound", 7)];
+/// the shareware v1.4 names Adlib too, in a box 20 px wider
+const V14_EXTRA: i32 = 20;
+fn okb(app: &App) -> (i32, i32, i32, i32) { if app.etext.v14 { (OKB.0 + 6, OKB.1, OKB.2, OKB.3) } else { OKB } }
 /// click area of option `i`: its box and text
 fn row(i: usize) -> (i32, i32, i32, i32) { (170, 180 + 20 * i as i32, 224, 16) }
 const OKB: (i32, i32, i32, i32) = (237, 266, 69, 42);
 
 pub fn draw_sound_dialog(app: &App, cv: &mut Canvas) {
     let Some(f) = app.sound_dlg else { return };
-    online::dialog(app, cv, DX, DY, DW, DH, "Sound");
-    online::group_box(app, cv, 155, 145, 246, 105, "Choose One");
+    let (v14, okb) = (app.etext.v14, okb(app));
+    let extra = if v14 { V14_EXTRA } else { 0 };
+    online::dialog(app, cv, DX, DY, DW + extra, DH, "Sound");
+    online::group_box(app, cv, 155, 145, 246 + extra, 105, "Choose One");
     for i in 0..3 {
         let (x, y, _, _) = row(i);
         options::checkbox(cv, x, y, f == i, false);
-        online::label(app, cv, x + 25, y, OPTS[i].0, Some((0, 0, OPTS[i].1, 14)));
+        let text = if v14 && i == 1 { "Adlib/Soundblaster compatible cards" } else { OPTS[i].0 };
+        online::label(app, cv, x + 25, y, text, Some((0, 0, OPTS[i].1, 14)));
     }
-    online::button(app, cv, OKB, "OK", 1, !online::in_rect(OKB, app.mpos) || true);
+    online::button(app, cv, okb, "OK", 1, true);
 }
 
 impl App {
@@ -169,7 +175,7 @@ impl App {
         }
     }
     pub fn sound_click(&mut self, p: (i32, i32)) {
-        if online::in_rect(OKB, p) { self.sound_dlg = None; return; }
+        if online::in_rect(okb(self), p) { self.sound_dlg = None; return; }
         for i in 0..3 { if online::in_rect(row(i), p) { if let Some(f) = self.sound_dlg.as_mut() { *f = i; } self.set_sound_mode(i as u8); } }
     }
 }
@@ -179,7 +185,21 @@ mod tests {
     use super::*;
     fn module() -> Option<Vec<u8>> {
         let dir = std::env::var("CTF_GAME_DIR").ok()?;
-        ctf_formats::lzexe::unpack(&std::fs::read(format!("{dir}/CAPFLAG2.EXE")).ok()?).ok()
+        ctf_formats::lzexe::unpack(&std::fs::read(crate::gamefiles::exe_path(dir)).ok()?).ok()
+    }
+    /// The shareware v1.4 has the full game's sounds (CTF_GAME_DIR, CTF_SW_DIR).
+    #[test]
+    fn shareware_sounds_are_the_full_games() {
+        let (Ok(sw), Ok(full)) = (std::env::var("CTF_SW_DIR"), std::env::var("CTF_GAME_DIR")) else { return };
+        let load = |d: String| crate::gamefiles::with_full_sound_layout(ctf_formats::lzexe::unpack(&std::fs::read(crate::gamefiles::exe_path(d)).unwrap()).unwrap());
+        let (a, b) = (load(sw), load(full));
+        assert_ne!(a.len(), b.len());
+        assert!(a[0x37520..0x37520 + 7 * 0x38] == b[0x37520..0x37520 + 7 * 0x38], "instruments");
+        // the first notes' places hold button labels in both games, no notes: the real notes start at 0x5110
+        for (o, n) in [(0x190, 0x11), (0x5110, 0x179), (0x885e, 0x240)] { assert!(a[DS + o..DS + o + n] == b[DS + o..DS + o + n], "table at {o:#x}"); }
+        let (x, y) = (Bank::from_module(&a).unwrap(), Bank::from_module(&b).unwrap());
+        assert!(x.raw.iter().map(|r| &r.1).eq(y.raw.iter().map(|r| &r.1)));
+        assert!(x.fx.iter().zip(&y.fx).all(|(p, q)| p.1 == q.1 && p.1.iter().any(|n| n.0 > 0.0)));
     }
     #[test]
     fn effects_read_from_the_real_game() {
@@ -212,7 +232,7 @@ mod timeline {
     #[test]
     fn render_timeline() {
         let (Ok(spec), Ok(dir), Ok(game)) = (std::env::var("CTF_TIMELINE"), std::env::var("CTF_TIMELINE_OUT"), std::env::var("CTF_GAME_DIR")) else { return };
-        let m = ctf_formats::lzexe::unpack(&std::fs::read(format!("{game}/CAPFLAG2.EXE")).unwrap()).unwrap();
+        let m = ctf_formats::lzexe::unpack(&std::fs::read(crate::gamefiles::exe_path(&game)).unwrap()).unwrap();
         let ev: Vec<(Fx, f64)> = spec.split(';').filter(|s| !s.is_empty()).map(|p| { let (n, t) = p.split_once(',').unwrap();
             (match n { "success" => Fx::Success, "fail" => Fx::Fail, "intro" => Fx::Intro, "click" => Fx::Click, "whistle" => Fx::Whistle, "step" => Fx::Blip, "select" => Fx::Beep, "stance" => Fx::Stance,  "rumble" => Fx::Rumble, "noise" => Fx::Noise, "flaglost" => Fx::FlagLost, _ => Fx::Tune }, t.parse().unwrap()) }).collect();
         let total: f64 = std::env::var("CTF_TIMELINE_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(25.0);

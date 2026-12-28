@@ -33,7 +33,7 @@ impl App {
         let table = self.load_scores();
         let map = self.map_name.clone();
         let queue: Vec<Entry> = list.into_iter().filter(|&(s, _)| table.qualifies(s.min(u32::MAX as u64) as u32)).map(|(s, won)| Entry {
-            score: s.min(u32::MAX as u64) as u32, won, computer, turns: self.turn.min(65535) as u16, easy: false, name: String::new(), scenario: self.scenario_idx, map: map.clone() }).collect();
+            score: s.min(u32::MAX as u64) as u32, won, computer, turns: self.turn.min(65535) as u16, easy: self.easy_game(), name: String::new(), scenario: self.scenario_idx, map: map.clone() }).collect();
         self.scores_ui = Some(ScoresUi { table, hl: None, queue, name: String::new(), cur: None, edit_t: std::time::Instant::now() });
     }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """mkfont.py - build the clean-room UI font (rust/ctf-client/assets/vgafont.bin). Without the second argument it renders DejaVu Sans Mono Bold (Bitstream Vera / DejaVu licence,
-see notes/12-notices.md) and uses nothing of the original. With the path of a vgafont.bin made from the running original, that face and its shortcut letters are used as they are (project decision 2026-12-25) and only the missing shortcut letters are rendered. Layout as menu.rs reads it: 256 glyphs of 16 bytes (8x16), then per shortcut
+see NOTICES.md) and uses nothing of the original. With the path of a vgafont.bin made from the running original, that face and its shortcut letters are used as they are and only the missing shortcut letters are rendered. Layout as menu.rs reads it: 256 glyphs of 16 bytes (8x16), then per shortcut
 letter 21 bytes: the letter and 10 rows of 16 bits (big-endian, glyph starts at bit 2).
   python3 tools/mkfont.py [DejaVuSansMono-Bold.ttf] [original vgafont.bin]"""
 import sys, os

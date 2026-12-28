@@ -29,9 +29,16 @@ pub fn move_cost(stance: Stance, t: Terrain) -> Option<u32> {
 
 /// Movement cost of entering a square: crawling = class*3 (1->3, 2->6, 3->9),
 /// walking = class*2, running (and standing) = class. Class > 3 is impassable (99).
-pub fn step_cost(stance: u8, class: u8) -> u32 {
+pub fn step_cost(stance: u8, class: u8) -> u32 { step_cost_rs(false, stance, class) }
+/// `sw`: the shareware v1.4 rules: crawling costs 4/6/10 per class 1/2/3; walking and running are as in the full game.
+pub fn step_cost_rs(sw: bool, stance: u8, class: u8) -> u32 {
     if class > 3 { return 99; }
-    match stance { 1 => 3 * class as u32, 2 => 2 * class as u32, _ => class as u32 }
+    match stance {
+        1 if sw && class > 0 => [4, 6, 10][class as usize - 1],
+        1 => 3 * class as u32,
+        2 => 2 * class as u32,
+        _ => class as u32,
+    }
 }
 
 /// Movement class of a tile id (1 light, 2 medium, 3 heavy, 9 impassable, 0 = overlay marker / not terrain).
@@ -55,6 +62,19 @@ fn agility_term(a: u32, d: u32) -> u32 {
 /// The roll succeeds when `rand % 100 < p`. A failed attempt sets the attacker's MP to 0 and adds 1 to the
 /// defender's attempt counter.
 pub fn capture_percent(points: u32, customizer_pct: u32, attacker_agility: u32, defender_agility: u32, prior_attempts: u32) -> u32 {
+    capture_percent_rs(false, points, customizer_pct, attacker_agility, defender_agility, prior_attempts)
+}
+/// Shareware v1.4: the base chance is 90/80/65/50/35/20/10 for at least 25/21/17/13/9/5/fewer points, times the
+/// side's percent, at least 1; agility k = 2 - defender + attacker scales it by 40/70/100/130/160 percent; then 1..=99; then x 1.4 per earlier attempt.
+pub fn capture_percent_rs(sw: bool, points: u32, customizer_pct: u32, attacker_agility: u32, defender_agility: u32, prior_attempts: u32) -> u32 {
+    if sw {
+        let base = match points { 25.. => 90, 21.. => 80, 17.. => 65, 13.. => 50, 9.. => 35, 5.. => 20, _ => 10 };
+        let mut p = (base * customizer_pct / 100).max(1);
+        p = match (2 + attacker_agility).saturating_sub(defender_agility) { 0 => p * 40 / 100, 1 => p * 70 / 100, 2 => p, 3 => p * 130 / 100, _ => p * 160 / 100 };
+        p = p.clamp(1, 99);
+        for _ in 0..prior_attempts { p = (p * 140 / 100).min(99); }
+        return p;
+    }
     let mut p = (move_prob(points) * customizer_pct / 100).max(1);
     p = ((p + agility_term(attacker_agility, defender_agility)) / 2).clamp(1, 99);
     for _ in 0..prior_attempts { p = (p * 140 / 100).min(99); }
@@ -89,10 +109,13 @@ pub fn turn_start_mp(movement_attr: u8, move_pct: i32, failed_attempts: u32, rol
 }
 
 /// Squares per turn at 100 % for a movement attribute (10, 20, 30).
-pub fn base_speed(movement_attr: u8) -> i32 { [10, 20, 30, 99, 99, 99][movement_attr as usize % 6] }
+pub fn base_speed(movement_attr: u8) -> i32 { base_speed_rs(false, movement_attr) }
+/// Shareware v1.4: the base words are 14, 20, 26 (its DS:0x1A8F).
+pub fn base_speed_rs(sw: bool, movement_attr: u8) -> i32 { if sw { [14, 20, 26, 99, 99, 99][movement_attr as usize % 6] } else { [10, 20, 30, 99, 99, 99][movement_attr as usize % 6] } }
 
 /// Turns a captured person is out: Chebyshev distance to his home point / (10, 20, 30 by movement attr) + 1.
-pub fn return_turns(distance: i32, movement_attr: u8) -> i32 { distance / [10, 20, 30, 99, 99, 99][movement_attr as usize % 6] + 1 }
+pub fn return_turns(distance: i32, movement_attr: u8) -> i32 { return_turns_rs(false, distance, movement_attr) }
+pub fn return_turns_rs(sw: bool, distance: i32, movement_attr: u8) -> i32 { distance / base_speed_rs(sw, movement_attr) + 1 }
 
 /// Observer stance multiplier (standing, crawling, walking, running) in percent.
 const OBS_STANCE_PCT: [i32; 4] = [100, 30, 70, 40];
@@ -100,48 +123,69 @@ const OBS_STANCE_PCT: [i32; 4] = [100, 30, 70, 40];
 const OBS_STANCE_MAX: [i32; 4] = [35, 10, 24, 15];
 /// Attribute -> percent: poor 50, average 100, excellent 150 (used for vision; stealth uses the reverse).
 const ATTR_PCT: [i32; 3] = [50, 100, 150];
+/// Shareware v1.4 (its DS:0x46FA): poor 70, average 100, excellent 130.
+const ATTR_PCT_SW: [i32; 3] = [70, 100, 130];
+fn attr_pct(sw: bool) -> &'static [i32; 3] { if sw { &ATTR_PCT_SW } else { &ATTR_PCT } }
 
 /// Maximum sight range in squares.
 /// `stance` values: 0 standing, 1 crawling, 2 walking, 3 running. `vision_pct` is the observer's vision % (global DS:0xF8DE, default per attribute).
 /// Largest square an observer can uncover regardless of the target (the cap used inside `sight_range`).
 pub fn view_cap(obs_stance: u8, obs_vision: u8) -> i32 { view_cap_pct(obs_stance, obs_vision, 100) }
 /// `pct`: the side's Dusk/Night percent. The original scales its two stance tables (max range and the sight percent) in place, each entry rounded down.
-pub fn view_cap_pct(obs_stance: u8, obs_vision: u8, pct: i32) -> i32 { (OBS_STANCE_MAX[obs_stance as usize % 4] * pct / 100 * ATTR_PCT[obs_vision as usize % 3] / 100).clamp(1, 35) }
+pub fn view_cap_pct(obs_stance: u8, obs_vision: u8, pct: i32) -> i32 { view_cap_pct_rs(false, obs_stance, obs_vision, pct) }
+/// Shareware: no lower clamp of 1 (its file 0x2060C / 0x21278 compare with 35 only).
+pub fn view_cap_pct_rs(sw: bool, obs_stance: u8, obs_vision: u8, pct: i32) -> i32 {
+    let v = OBS_STANCE_MAX[obs_stance as usize % 4] * pct / 100 * attr_pct(sw)[obs_vision as usize % 3] / 100;
+    if sw { v.min(35) } else { v.clamp(1, 35) }
+}
 
 pub fn sight_range(obs_stance: u8, obs_vision: u8, tgt_stance: u8, tgt_stealth: u8) -> i32 { sight_range_pct(obs_stance, obs_vision, tgt_stance, tgt_stealth, 100) }
-pub fn sight_range_pct(obs_stance: u8, obs_vision: u8, tgt_stance: u8, tgt_stealth: u8, pct: i32) -> i32 {
-    let vis = ATTR_PCT[obs_vision as usize % 3];
-    let mut r = base_sight(tgt_stance) as i32 * (OBS_STANCE_PCT[obs_stance as usize % 4] * pct / 100) / 100;
-    r = (r * vis / 100).max(1);
-    r = (r * ATTR_PCT[2 - tgt_stealth as usize % 3] / 100).max(1);
-    let cap = (OBS_STANCE_MAX[obs_stance as usize % 4] * pct / 100 * vis / 100).clamp(1, 35);
+pub fn sight_range_pct(obs_stance: u8, obs_vision: u8, tgt_stance: u8, tgt_stealth: u8, pct: i32) -> i32 { sight_range_pct_rs(false, obs_stance, obs_vision, tgt_stance, tgt_stealth, pct) }
+/// Shareware v1.4 (file 0x20E53): the base by the target's stance is 18/9/25/35, the percents are 70/100/130, and there is no "at least 1" after the two percent steps.
+pub fn sight_range_pct_rs(sw: bool, obs_stance: u8, obs_vision: u8, tgt_stance: u8, tgt_stealth: u8, pct: i32) -> i32 {
+    let ap = attr_pct(sw);
+    let vis = ap[obs_vision as usize % 3];
+    let mut r = base_sight_rs(sw, tgt_stance) as i32 * (OBS_STANCE_PCT[obs_stance as usize % 4] * pct / 100) / 100;
+    r = r * vis / 100;
+    if !sw { r = r.max(1); }
+    r = r * ap[2 - tgt_stealth as usize % 3] / 100;
+    if !sw { r = r.max(1); }
+    // v1.4 (file 0x20E53) has no cap inside the per-target range (the cap only bounds the box in front of it); checked against the original's Vision mode
+    if sw { return r; }
+    let cap = view_cap_pct_rs(sw, obs_stance, obs_vision, pct);
     r.min(cap)
 }
 
-fn base_sight(i: u8) -> i32 { [18, 9, 21, 35][i as usize % 4] }
+
+fn base_sight_rs(sw: bool, i: u8) -> i32 { if sw { [18, 9, 25, 35][i as usize % 4] } else { [18, 9, 21, 35][i as usize % 4] } }
 pub fn base_sight_by_index(i: u8) -> i32 { [18, 9, 21, 35][i as usize % 4] }
 
 /// Squares visited on the line from `from` (row, col) to `to`, excluding `from`, including `to`
 /// (the game's integer Bresenham: steps are made when the accumulator reaches half-slope - 50).
 pub fn sight_line(from: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
+    let mut out = Vec::with_capacity((to.0 - from.0).abs().max((to.1 - from.1).abs()) as usize);
+    walk_line(from, to, |r, c| { out.push((r, c)); true });
+    out
+}
+
+/// The squares of `sight_line`, handed to `f` one by one until it returns false.
+#[inline]
+pub fn walk_line(from: (i32, i32), to: (i32, i32), mut f: impl FnMut(i32, i32) -> bool) {
     let (dr, dc) = (to.0 - from.0, to.1 - from.1);
     let (sr, sc) = (if dr < 0 { -1 } else { 1 }, if dc < 0 { -1 } else { 1 });
     let (dy, dx) = (dr.abs(), dc.abs());
-    let n = dx.max(dy);
-    let mut steps: Vec<(i32, i32)> = Vec::new(); // (row step, col step)
-    if n == 0 { return vec![]; }
-    if dx == 0 { for _ in 0..dy { steps.push((sr, 0)); } }
-    else if dy == 0 { for _ in 0..dx { steps.push((0, sc)); } }
-    else if dx > dy {
-        let inc = dx * 100 / dy; let mut half = inc / 2; let mut acc = 0;
-        for _ in 0..dx { if half - 50 > acc { steps.push((0, sc)); } else { half += inc; steps.push((sr, sc)); } acc += 100; }
-    } else {
-        let inc = dy * 100 / dx; let mut half = inc / 2; let mut acc = 0;
-        for _ in 0..dy { if half - 50 > acc { steps.push((sr, 0)); } else { half += inc; steps.push((sr, sc)); } acc += 100; }
+    let (long, short) = (dx.max(dy), dx.min(dy));
+    // a step along the longer way, and the diagonal one
+    let (a, b) = if dx > dy { ((0, sc), (sr, sc)) } else { ((sr, 0), (sr, sc)) };
+    let inc = if short == 0 { 0 } else { long * 100 / short };
+    let (mut half, mut acc) = (inc / 2, 0);
+    let (mut r, mut c) = from;
+    for _ in 0..long {
+        let s = if short == 0 || half - 50 > acc { a } else { half += inc; b };
+        acc += 100;
+        r += s.0; c += s.1;
+        if !f(r, c) { return; }
     }
-    let mut p = from; let mut out = vec![];
-    for (a, b) in steps { p = (p.0 + a, p.1 + b); out.push(p); }
-    out
 }
 
 /// Can the observer see the target? `tile_at(row, col)` gives the tile id. Mirrors the game: adjacent squares
@@ -149,24 +193,26 @@ pub fn sight_line(from: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
 /// the range loses 1 per light square, 7 per medium and 12 per heavy (vision classes); seen if it never goes negative.
 pub fn can_see(obs: (i32, i32), obs_stance: u8, obs_vision: u8, tgt: (i32, i32), tgt_stance: u8, tgt_stealth: u8, tile_at: &dyn Fn(i32, i32) -> u8) -> bool { can_see_pct(obs, obs_stance, obs_vision, tgt, tgt_stance, tgt_stealth, 100, tile_at) }
 pub fn can_see_pct(obs: (i32, i32), obs_stance: u8, obs_vision: u8, tgt: (i32, i32), tgt_stance: u8, tgt_stealth: u8, pct: i32, tile_at: &dyn Fn(i32, i32) -> u8) -> bool {
+    can_see_pct_rs(false, obs, obs_stance, obs_vision, tgt, tgt_stance, tgt_stealth, pct, tile_at)
+}
+pub fn can_see_pct_rs(sw: bool, obs: (i32, i32), obs_stance: u8, obs_vision: u8, tgt: (i32, i32), tgt_stance: u8, tgt_stealth: u8, pct: i32, tile_at: &dyn Fn(i32, i32) -> u8) -> bool {
     let (dr, dc) = ((tgt.0 - obs.0).abs(), (tgt.1 - obs.1).abs());
     if dr <= 1 && dc <= 1 { return true; }
-    let mut range = sight_range_pct(obs_stance, obs_vision, tgt_stance, tgt_stealth, pct);
+    let mut range = sight_range_pct_rs(sw, obs_stance, obs_vision, tgt_stance, tgt_stealth, pct);
     if dr.max(dc) > range { return false; }
-    for (r, c) in sight_line(obs, tgt) {
-        range -= match vision_class(tile_at(r, c)) { 2 => 7, 3 => 12, _ => 1 };
-        if range < 0 { return false; }
-    }
-    true
+    walk_line(obs, tgt, |r, c| { range -= match vision_class(tile_at(r, c)) { 2 => 7, 3 => 12, _ => 1 }; range >= 0 });
+    range >= 0
 }
 
 /// The box the original tests before the sight function (f_278f6 for "our people see the enemy", limit 35; f_258ed for "the enemy
 /// sees the mover", limit 36): L = clamp(floor((T + 1) * vision% / 100), 1, limit) with T the observer's scaled max-range table entry
 /// (`OBS_STANCE_MAX` times the side's Dusk/Night percent, rounded down); only targets with |drow| < L AND |dcol| < L (strict) are tested.
 /// So a poor-vision observer with an even T never sees a target exactly at its range limit, nor an adjacent one when L is 1.
-pub fn sight_box(obs_stance: u8, obs_vision: u8, pct: i32, limit: i32, dr: i32, dc: i32) -> bool {
+pub fn sight_box(obs_stance: u8, obs_vision: u8, pct: i32, limit: i32, dr: i32, dc: i32) -> bool { sight_box_rs(false, obs_stance, obs_vision, pct, limit, dr, dc) }
+pub fn sight_box_rs(sw: bool, obs_stance: u8, obs_vision: u8, pct: i32, limit: i32, dr: i32, dc: i32) -> bool {
     let t = OBS_STANCE_MAX[obs_stance as usize % 4] * pct / 100;
-    let l = ((t + 1) * ATTR_PCT[obs_vision as usize % 3] / 100).clamp(1, limit);
+    let v = (t + 1) * attr_pct(sw)[obs_vision as usize % 3] / 100;
+    let l = if sw { v.min(limit) } else { v.clamp(1, limit) };
     dr.abs() < l && dc.abs() < l
 }
 
@@ -174,11 +220,15 @@ pub fn sight_box(obs_stance: u8, obs_vision: u8, pct: i32, limit: i32, dr: i32, 
 /// be uncovered in both sides' views (`known`: the grid and the far map both non-72 at the target), then the range walk.
 pub fn can_see_boxed(obs: (i32, i32), obs_stance: u8, obs_vision: u8, tgt: (i32, i32), tgt_stance: u8, tgt_stealth: u8, pct: i32, limit: i32,
                      tile_at: &dyn Fn(i32, i32) -> u8, known: &dyn Fn(i32, i32) -> bool) -> bool {
+    can_see_boxed_rs(false, obs, obs_stance, obs_vision, tgt, tgt_stance, tgt_stealth, pct, limit, tile_at, known)
+}
+pub fn can_see_boxed_rs(sw: bool, obs: (i32, i32), obs_stance: u8, obs_vision: u8, tgt: (i32, i32), tgt_stance: u8, tgt_stealth: u8, pct: i32, limit: i32,
+                        tile_at: &dyn Fn(i32, i32) -> u8, known: &dyn Fn(i32, i32) -> bool) -> bool {
     let (dr, dc) = (tgt.0 - obs.0, tgt.1 - obs.1);
-    if !sight_box(obs_stance, obs_vision, pct, limit, dr, dc) { return false; }
+    if !sight_box_rs(sw, obs_stance, obs_vision, pct, limit, dr, dc) { return false; }
     if dr.abs() <= 1 && dc.abs() <= 1 { return true; }
     if !known(tgt.0, tgt.1) { return false; }
-    can_see_pct(obs, obs_stance, obs_vision, tgt, tgt_stance, tgt_stealth, pct, tile_at)
+    can_see_pct_rs(sw, obs, obs_stance, obs_vision, tgt, tgt_stance, tgt_stealth, pct, tile_at)
 }
 
 /// Black-square discovery: along the line from the observer to a
@@ -187,13 +237,51 @@ pub fn can_see_boxed(obs: (i32, i32), obs_stance: u8, obs_vision: u8, tgt: (i32,
 /// `true_tile(row, col)` is the real terrain. Returns the revealed cells in order. Squares on the map edge
 /// (row 0/99, col 0/199) are never walked past in the full-redraw mode.
 pub fn reveal_cells(obs: (i32, i32), range: i32, tgt: (i32, i32), true_tile: &dyn Fn(i32, i32) -> u8) -> Vec<(i32, i32)> {
-    let mut range = range; let mut out = vec![];
-    for (r, c) in sight_line(obs, tgt) {
-        out.push((r, c));
-        range -= match vision_class(true_tile(r, c)) { 2 => 7, 3 => 12, _ => 1 };
-        if range < 1 { break; }
-    }
+    let mut out = vec![];
+    reveal_walk(obs, range, tgt, true_tile, |r, c| out.push((r, c)));
     out
+}
+/// `reveal_cells`, each square handed to `f`.
+#[inline]
+pub fn reveal_walk(obs: (i32, i32), mut range: i32, tgt: (i32, i32), true_tile: impl Fn(i32, i32) -> u8, mut f: impl FnMut(i32, i32)) {
+    walk_line(obs, tgt, |r, c| {
+        f(r, c);
+        range -= match vision_class(true_tile(r, c)) { 2 => 7, 3 => 12, _ => 1 };
+        range >= 1
+    });
+}
+
+/// What the Vision Mode screen lights up (full game 0x28D76 / 0x28639, shareware 0x21917 / 0x21278 with their mode byte 1): the map starts dark, and
+/// each observer (square, stance, vision; in their order) sends rays to every square on the edge of his view box, with the range he would have
+/// for an opponent of the chosen stance and stealth. A dark square is paid for BEFORE it is lit and stays dark, ending the ray, when the range
+/// goes below 0 (except the very first one); a lit square is paid for too and ends the ray when the range is below 1. So this is not the same as
+/// asking "could he be seen there" square by square: rays along ground that is already lit reach less far, others a little further.
+/// Returns 100 x 200 flags, column by column (`col * 100 + row`).
+pub fn vision_mode_cells(sw: bool, side: u8, observers: &[((i32, i32), u8, u8)], tgt_stance: u8, tgt_stealth: u8, pct: i32, tile_at: &dyn Fn(i32, i32) -> u8) -> Vec<bool> {
+    let mut lit = vec![false; 100 * 200];
+    let ix = |r: i32, c: i32| (c * 100 + r) as usize;
+    for &(pos, stance, vision) in observers {
+        if !(0..100).contains(&pos.0) || !(0..200).contains(&pos.1) { continue; }
+        lit[ix(pos.0, pos.1)] = true;
+        let b = view_cap_pct_rs(sw, stance, vision, pct);
+        let (top, bot, left, right) = ((pos.0 - b).max(1), (pos.0 + b).min(98), (pos.1 - b).max(1), (pos.1 + b).min(198));
+        let full = sight_range_pct_rs(sw, stance, vision, tgt_stance, tgt_stealth, pct);
+        let mut ray = |to: (i32, i32)| {
+            let (mut range, mut first) = (full, true);
+            walk_line(pos, to, |r, c| {
+                if r <= 0 || r >= 99 || c <= 0 || c >= 199 { return false; }
+                range -= match vision_class(tile_at(r, c)) { 2 => 7, 3 => 12, _ => 1 };
+                let k = ix(r, c);
+                let go = if lit[k] { range >= 1 } else if range < 0 && !first { false } else { lit[k] = true; true };
+                first = false;
+                go
+            });
+        };
+        for c in left..=right { ray((top, c)); ray((bot, c)); }
+        let (one, two) = if side == 1 { (left, right) } else { (right, left) };
+        for c in [one, two] { for r in top..=bot { ray((r, c)); } }
+    }
+    lit
 }
 
 /// Tile id (0..=100) -> terrain class, measured in the real game by stepping a running person onto each
@@ -277,6 +365,29 @@ mod tests {
         assert_eq!(move_cost(Stance::Crawling, Terrain::Light), Some(3));
         assert_eq!(move_cost(Stance::Walking, Terrain::Medium), Some(4));
     }
+    /// Shareware v1.4: the numbers that differ from the full game.
+    #[test]
+    fn shareware_numbers() {
+        assert_eq!([step_cost_rs(true, 1, 1), step_cost_rs(true, 1, 2), step_cost_rs(true, 1, 3)], [4, 6, 10]);
+        assert_eq!([step_cost_rs(true, 2, 1), step_cost_rs(true, 2, 3), step_cost_rs(true, 3, 3)], [2, 6, 3]);
+        assert_eq!([0u8, 1, 2].map(|a| base_speed_rs(true, a)), [14, 20, 26]);
+        assert_eq!(return_turns_rs(true, 45, 0), 4); // 45 / 14 + 1
+        // base chance by movement points, equal agility (x100%), then clamped
+        for (mp, want) in [(0u32, 10), (4, 10), (5, 20), (8, 20), (9, 35), (13, 50), (17, 65), (21, 80), (25, 90), (99, 90)] { assert_eq!(capture_percent_rs(true, mp, 100, 1, 1, 0), want, "{mp}"); }
+        // agility k = 2 - defender + attacker: x40 / x70 / x100 / x130 / x160 percent
+        assert_eq!([(0, 2), (0, 1), (1, 1), (2, 1), (2, 0)].map(|(a, d)| capture_percent_rs(true, 25, 100, a, d, 0)), [36, 63, 90, 99, 99]);
+        assert_eq!(capture_percent_rs(true, 13, 100, 1, 1, 0), 50);
+        assert_eq!(capture_percent_rs(true, 13, 100, 1, 1, 2), 98); // 50 -> 70 -> 98
+        assert_eq!(capture_percent_rs(true, 1, 100, 0, 2, 0), 4); // 10 x 40 / 100
+        // sight: vision/stealth percents 70/100/130, walking target base 25
+        assert_eq!(sight_range_pct_rs(true, 0, 1, 2, 1, 100), 25);
+        assert_eq!(sight_range_pct_rs(true, 0, 0, 3, 1, 100), 24); // 35 x 70 / 100
+        assert_eq!(sight_range_pct_rs(true, 0, 1, 0, 2, 100), 12); // 18 x 70 / 100 (stealth excellent)
+        assert_eq!(sight_range_pct_rs(true, 0, 1, 0, 0, 100), 23); // 18 x 130 / 100
+        // the full game's functions are unchanged
+        assert_eq!(sight_range_pct_rs(false, 0, 1, 2, 1, 100), sight_range_pct(0, 1, 2, 1, 100));
+        assert_eq!(capture_percent_rs(false, 25, 100, 2, 0, 0), capture_percent(25, 100, 2, 0, 0));
+    }
     #[test]
     fn sight_ranges_match_help_table() {
         // standing average observer vs average-stealth target: standing 18, crawling 9, walking 21, running 35
@@ -358,5 +469,56 @@ mod tests {
         let s = score(&ScoreInput { uncovered_enemy_squares: 1000, hidden_own_squares: 500, found_enemy_flag: true,
             enemy_missed_my_flag: true, won: true, turns: 30, easy: false });
         assert_eq!(s, 30_000 + 800_000 + 200_000 + 100_000);
+    }
+}
+
+#[cfg(test)]
+mod walk_tests {
+    use super::*;
+    /// the first version of `sight_line`, checked against the original game
+    fn old_line(from: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
+        let (dr, dc) = (to.0 - from.0, to.1 - from.1);
+        let (sr, sc) = (if dr < 0 { -1 } else { 1 }, if dc < 0 { -1 } else { 1 });
+        let (dy, dx) = (dr.abs(), dc.abs());
+        let mut steps: Vec<(i32, i32)> = Vec::new();
+        if dx.max(dy) == 0 { return vec![]; }
+        if dx == 0 { for _ in 0..dy { steps.push((sr, 0)); } }
+        else if dy == 0 { for _ in 0..dx { steps.push((0, sc)); } }
+        else if dx > dy {
+            let inc = dx * 100 / dy; let mut half = inc / 2; let mut acc = 0;
+            for _ in 0..dx { if half - 50 > acc { steps.push((0, sc)); } else { half += inc; steps.push((sr, sc)); } acc += 100; }
+        } else {
+            let inc = dy * 100 / dx; let mut half = inc / 2; let mut acc = 0;
+            for _ in 0..dy { if half - 50 > acc { steps.push((sr, 0)); } else { half += inc; steps.push((sr, sc)); } acc += 100; }
+        }
+        let mut p = from; let mut out = vec![];
+        for (a, b) in steps { p = (p.0 + a, p.1 + b); out.push(p); }
+        out
+    }
+    fn old_reveal(obs: (i32, i32), mut range: i32, tgt: (i32, i32), tile: &dyn Fn(i32, i32) -> u8) -> Vec<(i32, i32)> {
+        let mut out = vec![];
+        for (r, c) in old_line(obs, tgt) { out.push((r, c)); range -= match vision_class(tile(r, c)) { 2 => 7, 3 => 12, _ => 1 }; if range < 1 { break; } }
+        out
+    }
+    fn old_see(obs: (i32, i32), st: u8, v: u8, tgt: (i32, i32), tst: u8, tsl: u8, tile: &dyn Fn(i32, i32) -> u8) -> bool {
+        let (dr, dc) = ((tgt.0 - obs.0).abs(), (tgt.1 - obs.1).abs());
+        if dr <= 1 && dc <= 1 { return true; }
+        let mut range = sight_range_pct_rs(false, st, v, tst, tsl, 100);
+        if dr.max(dc) > range { return false; }
+        for (r, c) in old_line(obs, tgt) { range -= match vision_class(tile(r, c)) { 2 => 7, 3 => 12, _ => 1 }; if range < 0 { return false; } }
+        true
+    }
+    #[test]
+    fn walking_a_line_equals_the_first_version() {
+        for r in -101..=101 { for c in -201..=201 { assert_eq!(sight_line((3, -5), (3 + r, c - 5)), old_line((3, -5), (3 + r, c - 5)), "{r} {c}"); } }
+        let mut n = 7u32; let mut rnd = |m: u32| { n = n.wrapping_mul(1103515245).wrapping_add(12345); (n >> 16) % m };
+        for density in [3u32, 12, 60] {
+            let ids: Vec<u8> = (0..101 * 101).map(|_| if rnd(density) == 0 { rnd(101) as u8 } else { 46 }).collect();
+            let tile = |r: i32, c: i32| ids[(r.rem_euclid(101) * 101 + c.rem_euclid(101)) as usize];
+            for r in -36..=36 { for c in -36..=36 {
+                for range in [0, 1, 6, 18, 35] { assert_eq!(reveal_cells((50, 50), range, (50 + r, 50 + c), &tile), old_reveal((50, 50), range, (50 + r, 50 + c), &tile)); }
+                for k in 0..12u8 { assert_eq!(can_see((50, 50), k % 4, k % 3, (50 + r, 50 + c), k / 3, k % 3, &tile), old_see((50, 50), k % 4, k % 3, (50 + r, 50 + c), k / 3, k % 3, &tile)); }
+            } }
+        }
     }
 }

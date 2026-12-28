@@ -1,5 +1,5 @@
 //! Saved game (.SV2) and play-by-email turn file (.MD2) layout.
-//! Verified by parsing real files to EOF. See notes/00-status.md.
+//! Verified by parsing real files to EOF.
 
 use crate::mapcodec::{self, Table};
 
@@ -251,7 +251,7 @@ impl Save {
     }
 
     /// Side to move and the team sizes; fills the 13 unnamed globals the way the game's own turn switch does:
-    /// the mover's person range, the opponent's range and both sizes (see notes/01).
+    /// the mover's person range, the opponent's range and both sizes.
     pub fn set_side_counts(&mut self, side: u16, n0: usize, n1: usize) {
         self.side = side;
         let (n0, n1) = (n0 as u16, n1 as u16);

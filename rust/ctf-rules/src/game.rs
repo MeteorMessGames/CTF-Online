@@ -60,13 +60,21 @@ pub struct Options {
     pub people_visible: [bool; 2],
     /// "Darkness" for each side (the original sets DS:0xF755; its effect on sight is not decoded yet).
     pub darkness: [bool; 2],
+    /// The shareware (v1.4) rule set: other movement costs, movement points, capture chance, sight and time out.
+    pub shareware: bool,
 }
+/// The shareware (v1.4) team: 8 people a side with these attributes (agility, movement, stealth, vision; 0 poor, 1 average, 2 excellent), the same
+/// for both sides, in person order.
+pub const SW_PEOPLE: [(u8, u8, u8, u8); 8] = [(2, 2, 2, 2), (2, 0, 2, 1), (1, 1, 1, 1), (0, 0, 0, 0), (2, 1, 0, 1), (0, 1, 2, 1), (2, 2, 1, 1), (1, 2, 1, 0)];
+
 impl Options {
+    /// The options of a shareware game: the shareware has none of the customizing options, so everything but the rule set is the default.
+    pub fn shareware() -> Options { Options { shareware: true, ..Options::default() } }
     /// Compact text form stored by the online server next to a game (`key=a,b;...`, per-side values in side order).
     pub fn encode(&self) -> String {
         let b = |v: [bool; 2]| format!("{},{}", v[0] as u8, v[1] as u8);
         format!("rules={};cap={},{};mov={},{};caps={},{};prison={};vis={},{};flag={};ppl={};dark={}", self.rules, self.capture_pct[0], self.capture_pct[1], self.move_pct[0], self.move_pct[1],
-            self.flag_captures_needed[0], self.flag_captures_needed[1], self.prison as u8, self.vision_pct[0], self.vision_pct[1], b(self.flag_visible), b(self.people_visible), b(self.darkness))
+            self.flag_captures_needed[0], self.flag_captures_needed[1], self.prison as u8, self.vision_pct[0], self.vision_pct[1], b(self.flag_visible), b(self.people_visible), b(self.darkness)) + if self.shareware { ";sw=1" } else { "" }
     }
     /// Inverse of `encode`; missing or unreadable keys keep their defaults, so an empty string gives the default options.
     pub fn decode(text: &str) -> Options {
@@ -82,6 +90,7 @@ impl Options {
                 "mov" => if let Some(a) = two(&n) { o.move_pct = [a[0].clamp(1, 1000) as i32, a[1].clamp(1, 1000) as i32]; },
                 "caps" => if let Some(a) = two(&n) { o.flag_captures_needed = [a[0].clamp(1, 99) as u32, a[1].clamp(1, 99) as u32]; },
                 "prison" => if let Some(&a) = n.first() { o.prison = a != 0; },
+                "sw" => if let Some(&a) = n.first() { o.shareware = a != 0; },
                 "vis" => if let Some(a) = two(&n) { o.vision_pct = [a[0].clamp(1, 100) as i32, a[1].clamp(1, 100) as i32]; },
                 "flag" => if let Some(a) = two(&n) { o.flag_visible = [a[0] != 0, a[1] != 0]; },
                 "ppl" => if let Some(a) = two(&n) { o.people_visible = [a[0] != 0, a[1] != 0]; },
@@ -92,7 +101,7 @@ impl Options {
         o
     }
 }
-impl Default for Options { fn default() -> Self { Options { rules: RULES_VERSION, capture_pct: [100, 100], move_pct: [100, 100], flag_captures_needed: [1, 1], prison: false, vision_pct: [100, 100], flag_visible: [false, false], people_visible: [false, false], darkness: [false, false] } } }
+impl Default for Options { fn default() -> Self { Options { rules: RULES_VERSION, capture_pct: [100, 100], move_pct: [100, 100], flag_captures_needed: [1, 1], prison: false, vision_pct: [100, 100], flag_visible: [false, false], people_visible: [false, false], darkness: [false, false], shareware: false } } }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Dir { N, NE, E, SE, S, SW, W, NW }
@@ -165,8 +174,9 @@ pub fn pick_jail(side: u8, own_flag: (i32, i32), rng: &mut dyn Rng) -> (i32, i32
 /// Turn-start movement points exactly as the original computes them (file 0x1B307, byte arithmetic): L2 = base * move% / 100 (16-bit),
 /// points = low byte of L2; then for each failed-attempt count (a SIGNED byte: 128+ means none) rand()%15+10 percent of L2 is
 /// subtracted (byte wrap) and the result raised to 2 when it is below 2 (signed compare).
-pub fn exact_turn_mp(movement_attr: u8, move_pct: i32, failed_attempts: u32, rolls: &mut dyn FnMut() -> i32) -> i32 {
-    let l2 = (base_speed(movement_attr) * move_pct / 100) as i16;
+pub fn exact_turn_mp(movement_attr: u8, move_pct: i32, failed_attempts: u32, rolls: &mut dyn FnMut() -> i32) -> i32 { exact_turn_mp_rs(false, movement_attr, move_pct, failed_attempts, rolls) }
+pub fn exact_turn_mp_rs(sw: bool, movement_attr: u8, move_pct: i32, failed_attempts: u32, rolls: &mut dyn FnMut() -> i32) -> i32 {
+    let l2 = (base_speed_rs(sw, movement_attr) * move_pct / 100) as i16;
     let mut mp = l2 as u8;
     let mut fa = failed_attempts as u8 as i8;
     while fa > 0 {
@@ -236,7 +246,7 @@ impl Game {
                         // Original (file 0xF93B): the rescue needs the same movement points as the step itself; a standing
                         // person must first break into a run (needs more than 1 point, costs 1). Refused: nothing is spent.
                         let standing = self.persons[p].stance == 0;
-                        let cost = step_cost(if standing { 3 } else { self.persons[p].stance }, class.clamp(1, 3)) as i32;
+                        let cost = step_cost_rs(self.opts.shareware, if standing { 3 } else { self.persons[p].stance }, class.clamp(1, 3)) as i32;
                         if self.persons[p].mp < cost + standing as i32 || (standing && self.persons[p].mp <= 1) { return Event::NoPoints { person: p }; }
                         // observed live: a standing rescuer leaves the board as a runner with 0 points
                         if standing { self.persons[p].stance = 3; }
@@ -260,7 +270,7 @@ impl Game {
         if class == 0 || class > 3 { return Event::Blocked { person: p }; }
         // a standing person breaks into a run first (measured on the original: stance 0 -> 3, one extra point)
         let standing = self.persons[p].stance == 0;
-        let cost = step_cost(if standing { 3 } else { self.persons[p].stance }, class) as i32;
+        let cost = step_cost_rs(self.opts.shareware, if standing { 3 } else { self.persons[p].stance }, class) as i32;
         if self.persons[p].mp < cost + standing as i32 { return Event::NoPoints { person: p }; }
         if stacked && !self.can_leave_again(p, nr, nc, if standing { 3 } else { self.persons[p].stance }, self.persons[p].mp - standing as i32 - cost) {
             return Event::Illegal("Not enough movement points to move off of the person you want to move on top of.");
@@ -277,7 +287,7 @@ impl Game {
     /// Original gate (file 0x238EA) for stepping onto an occupied square: after the step the mover must still afford to leave
     /// again, either onto the cheapest free neighbour of the new square or back onto the square he came from.
     fn can_leave_again(&self, p: usize, nr: i32, nc: i32, stance: u8, left: i32) -> bool {
-        let cost_of = |r: i32, c: i32| -> i32 { let k = move_class(self.tile(r, c)); if k == 0 || k > 3 { 99 } else { step_cost(stance, k) as i32 } };
+        let cost_of = |r: i32, c: i32| -> i32 { let k = move_class(self.tile(r, c)); if k == 0 || k > 3 { 99 } else { step_cost_rs(self.opts.shareware, stance, k) as i32 } };
         let mut best = 99;
         for (dr, dc) in [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)] {
             let (r, c) = (nr + dr, nc + dc);
@@ -304,7 +314,7 @@ impl Game {
             if self.person_at(r, c).is_some() || self.flags.contains(&(r, c)) { continue; }
             let k = move_class(self.tile(r, c));
             if k == 0 || k > 3 { continue; }
-            best = best.min(step_cost(stance, k) as i32);
+            best = best.min(step_cost_rs(self.opts.shareware, stance, k) as i32);
         }
         best <= left
     }
@@ -318,7 +328,7 @@ impl Game {
             FlagResult::Win => { self.winner = Some(self.side); }
             FlagResult::MoreNeeded { .. } => {
                 self.persons[p].mp = 0;
-                let turns = return_turns(line_distance(self.persons[p].col), self.persons[p].attrs.movement);
+                let turns = return_turns_rs(self.opts.shareware, line_distance(self.persons[p].col), self.persons[p].attrs.movement);
                 self.send_to_prison(p, turns);
             }
         }
@@ -339,7 +349,7 @@ impl Game {
     /// Chance (percent) the game would show for this attacker/defender pair right now.
     pub fn capture_chance(&self, a: usize, d: usize) -> u32 {
         let (at, df) = (&self.persons[a], &self.persons[d]);
-        capture_percent(at.mp.max(0) as u32, self.opts.capture_pct[self.side as usize], at.attrs.agility as u32, df.attrs.agility as u32, df.failed_attempts)
+        capture_percent_rs(self.opts.shareware, at.mp.max(0) as u32, self.opts.capture_pct[self.side as usize], at.attrs.agility as u32, df.attrs.agility as u32, df.failed_attempts)
     }
 
     pub fn capture(&mut self, a: usize, d: usize, rng: &mut dyn Rng) -> Event {
@@ -354,17 +364,19 @@ impl Game {
         let percent = self.capture_chance(a, d);
         // Both outcomes end the attacker's movement (success: file 0x1E1AF zeroes MP; failure: MP = 0 too).
         self.persons[a].mp = 0;
-        if rng.next() % 100 < percent as i32 {
+        let hit = rng.next() % 100 < percent as i32;
+        self.step_aside_after_capture(a, (self.persons[d].row, self.persons[d].col));
+        if hit {
             let turns = if self.opts.prison {
                 // File 0x1E2A8..: counter = Chebyshev distance to the captor's jail / base speed + 1 (no extra +1).
                 let (jr, jc) = self.jails[self.side as usize];
-                let t = return_turns(cheb(self.persons[d].row, self.persons[d].col, jr, jc), self.persons[d].attrs.movement);
+                let t = return_turns_rs(self.opts.shareware, cheb(self.persons[d].row, self.persons[d].col, jr, jc), self.persons[d].attrs.movement);
                 let pr = &mut self.persons[d];
                 pr.status = Status::Travelling { turns: t as u8 };
                 pr.row = 500; pr.col = 500;
                 t
             } else {
-                let turns = return_turns(line_distance(self.persons[d].col), self.persons[d].attrs.movement);
+                let turns = return_turns_rs(self.opts.shareware, line_distance(self.persons[d].col), self.persons[d].attrs.movement);
                 self.send_to_prison(d, turns);
                 turns
             };
@@ -372,6 +384,31 @@ impl Game {
         } else {
             self.persons[d].failed_attempts += 1;
             Event::CaptureFailed { attacker: a, defender: d, percent }
+        }
+    }
+
+    /// A captor who stands on somebody else's square is moved off it after the try, won or lost (full game file 0x1F16F + 0x23658, shareware v1.4
+    /// 0x1C5F7 + 0x1C6B1): to the first free square around the victim, looking from the captor's own direction one step clockwise, one
+    /// counter-clockwise, two clockwise ...; with none free the same around the squares next to the victim towards the dividing line.
+    /// Checked against the running shareware. The full game gets it with rules version 4 (running online games replay with version 3).
+    fn step_aside_after_capture(&mut self, a: usize, victim: (i32, i32)) {
+        if !self.opts.shareware && self.opts.rules < 4 { return; }
+        let at = (self.persons[a].row, self.persons[a].col);
+        let shared = (0..self.persons.len()).any(|i| i != a && matches!(self.persons[i].status, Status::Free | Status::Jailed) && (self.persons[i].row, self.persons[i].col) == at);
+        if !shared { return; }
+        const AROUND: [(i32, i32); 8] = [(-1, -1), (-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1)]; // (row, col), clockwise from the top left
+        let from = ((at.0 - victim.0).signum(), (at.1 - victim.1).signum());
+        let Some(k0) = AROUND.iter().position(|&d| d == from) else { return };
+        for back in 0..20 {
+            let col = victim.1 + if self.side == 1 { -back } else { back };
+            for k in [1usize, 7, 2, 6, 3, 5, 4] {
+                let (dr, dc) = AROUND[(k0 + k) % 8];
+                let (r, c) = (victim.0 + dr, col + dc);
+                if !(1..=98).contains(&r) || !(1..=198).contains(&c) || self.person_at(r, c).is_some() || self.flags.contains(&(r, c)) { continue; }
+                if !(1..=3).contains(&move_class(self.tile(r, c))) { continue; }
+                self.persons[a].row = r; self.persons[a].col = c;
+                return;
+            }
         }
     }
 
@@ -387,7 +424,7 @@ impl Game {
         self.jails_freed[1 - side] = true;
         for i in list {
             let pr = &mut self.persons[i];
-            let speed = (base_speed(pr.attrs.movement) * self.opts.move_pct[side] / 100).max(1);
+            let speed = (base_speed_rs(self.opts.shareware, pr.attrs.movement) * self.opts.move_pct[side] / 100).max(1);
             let turns = (pr.col - 99).abs() / speed + 1;
             pr.status = Status::Returning { turns: turns as u8 };
             // the original parks rescued people at (600, 600) (file 0x1D8A6); captures and flag grabs use (500, 500)
@@ -492,7 +529,7 @@ impl Game {
         // (c)
         for i in side * n..(side + 1) * n {
             let p = &mut self.persons[i];
-            p.mp = if p.status == Status::Free { exact_turn_mp(p.attrs.movement, self.opts.move_pct[side], p.failed_attempts, &mut || rng.next()) } else { 0 };
+            p.mp = if p.status == Status::Free { exact_turn_mp_rs(self.opts.shareware, p.attrs.movement, self.opts.move_pct[side], p.failed_attempts, &mut || rng.next()) } else { 0 };
             p.failed_attempts = 0;
         }
         Event::TurnChanged { side: self.side }
@@ -526,8 +563,8 @@ impl Game {
         (0..self.persons.len()).filter(|&i| self.side_of(i) == enemy && self.persons[i].status == Status::Free)
             .filter(|&i| { let t = &self.persons[i];
                 if all { return true; }
-                if v3 { can_see_boxed((o.row, o.col), o.stance, o.attrs.vision, (t.row, t.col), t.stance, t.attrs.stealth, pct, 35, &|r, c| self.tile(r, c), known) }
-                else { can_see_pct((o.row, o.col), o.stance, o.attrs.vision, (t.row, t.col), t.stance, t.attrs.stealth, pct, &|r, c| self.tile(r, c)) } })
+                if v3 { can_see_boxed_rs(self.opts.shareware, (o.row, o.col), o.stance, o.attrs.vision, (t.row, t.col), t.stance, t.attrs.stealth, pct, 35, &|r, c| self.tile(r, c), known) }
+                else { can_see_pct_rs(self.opts.shareware, (o.row, o.col), o.stance, o.attrs.vision, (t.row, t.col), t.stance, t.attrs.stealth, pct, &|r, c| self.tile(r, c)) } })
             .collect()
     }
 
@@ -549,8 +586,8 @@ impl Game {
         (enemy * self.per_side..(enemy + 1) * self.per_side).any(|o| {
             let e = &self.persons[o];
             if e.status != Status::Free { return false; }
-            if !sight_box(e.stance, e.attrs.vision, pct, 36, m.row - e.row, m.col - e.col) { return false; }
-            can_see_boxed((e.row, e.col), e.stance, e.attrs.vision, (m.row, m.col), m.stance, m.attrs.stealth, pct, 36, &|r, c| self.tile(r, c), known)
+            if !sight_box_rs(self.opts.shareware, e.stance, e.attrs.vision, pct, 36, m.row - e.row, m.col - e.col) { return false; }
+            can_see_boxed_rs(self.opts.shareware, (e.row, e.col), e.stance, e.attrs.vision, (m.row, m.col), m.stance, m.attrs.stealth, pct, 36, &|r, c| self.tile(r, c), known)
                 || ((m.row - e.row).abs() <= 2 && (m.col - e.col).abs() <= 2 && m.stance == 3)
         })
     }
@@ -580,7 +617,7 @@ mod tests {
     }
     #[test]
     fn options_round_trip() {
-        let o = Options { rules: 1, capture_pct: [120, 80], move_pct: [90, 110], flag_captures_needed: [2, 3], prison: true, vision_pct: [60, 20], flag_visible: [true, false], people_visible: [false, true], darkness: [true, true] };
+        let o = Options { shareware: true, rules: 1, capture_pct: [120, 80], move_pct: [90, 110], flag_captures_needed: [2, 3], prison: true, vision_pct: [60, 20], flag_visible: [true, false], people_visible: [false, true], darkness: [true, true] };
         assert_eq!(Options::decode(&o.encode()).encode(), o.encode());
         // a stored string from before versions existed means rules version 1, whatever the current version is
         assert_eq!(Options::decode("cap=100,100").rules, 1);
@@ -602,6 +639,23 @@ mod tests {
         g.flags[1] = (5, 4); g.persons[0].col = 3;
         assert_eq!(g.step(0, Dir::E), Event::FlagCaptured { side: 0, result: FlagResult::Win });
         assert_eq!(g.winner, Some(0));
+    }
+    /// Recorded in the running shareware v1.4: a defender ran onto a team mate's square (73, 43), captured the person at (72, 43) and ended at (73, 42).
+    #[test]
+    fn captor_on_a_shared_square_steps_aside() {
+        let at = Attrs { agility: 1, movement: 1, stealth: 1, vision: 1 };
+        for (opts, want) in [(Options::shareware(), (73, 42)), (Options::default(), (73, 43))] {
+            for roll in [0, 99] {   // won and lost
+                let put = |r: i32, c: i32| Person { row: r, col: c, ..mk(at) };
+                let persons = vec![put(73, 43), put(73, 43), put(72, 43), put(90, 150)];
+                let mut g = Game::new(vec![46; (ROWS * COLS) as usize], persons, 2, [(5, 5), (5, 190)], opts.clone());
+                struct Roll(i32); impl Rng for Roll { fn next(&mut self) -> i32 { self.0 } }
+                let ev = g.capture(1, 2, &mut Roll(roll));
+                assert!(if roll == 0 { matches!(ev, Event::Captured { .. }) } else { matches!(ev, Event::CaptureFailed { .. }) });
+                assert_eq!((g.persons[1].row, g.persons[1].col), want, "shareware {} roll {roll}", opts.shareware);
+                assert_eq!((g.persons[0].row, g.persons[0].col), (73, 43));
+            }
+        }
     }
     #[test]
     fn prison_counter_matches_original() {

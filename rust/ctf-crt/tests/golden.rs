@@ -76,7 +76,7 @@ fn filter_option_cycles_and_round_trips() {
     }
     assert_eq!(seen, ["off", "sharp", "crt", "crt-strong"]);
     assert_eq!(f, Filter::Off);
-    let s = DisplaySettings { filter: Filter::CrtStrong, integer_scale: true, threads: 4 };
+    let s = DisplaySettings { filter: Filter::CrtStrong, integer_scale: true, ..Default::default() };
     assert_eq!(DisplaySettings::from_text(&s.to_text()), s);
     assert_eq!(DisplaySettings::from_text("junk\nfilter=bogus\n"), DisplaySettings::default());
 }

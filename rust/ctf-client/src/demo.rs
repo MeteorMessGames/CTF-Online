@@ -126,12 +126,15 @@ impl App {
         let mut r = Lcg(seed);
         let file = maps[(r.next() as usize) % maps.len()].clone();
         let Ok(terrain) = load_terrain(&self.dir, &file) else { self.demo = None; return };
+        let sw = crate::gamefiles::is_shareware(&self.dir);
         self.open_new_game(true);
         let opts = self.newgame.take().map(|n| n.options()).unwrap_or_default();
-        let (p0, p1) = ((r.next() as usize) % 8, (r.next() as usize) % 8);
+        let opts = if sw { Options::shareware() } else { opts };
+        let (p0, p1) = if sw { (ai::SHAREWARE_PERSONA, ai::SHAREWARE_PERSONA) } else { ((r.next() as usize) % 8, (r.next() as usize) % 8) };
+        let sc = if sw { Some(ctf_rules::scenario::shareware()) } else { None };
         let mut drng = Lcg(seed ^ 0xa11);
         let def = [ai::defenders_for(p0, &mut drng, 13, ctf_rules::game::RULES_VERSION), ai::defenders_for(p1, &mut drng, 13, ctf_rules::game::RULES_VERSION)];
-        self.begin_board(terrain, &file, opts, seed, def, None, [false; 2], [Some(p0), Some(p1)]);
+        self.begin_board(terrain, &file, opts, seed, def, sc.as_ref(), [false; 2], [Some(p0), Some(p1)]);
         self.online = None; self.flip_col = false; self.ai = None;
         self.title = None; self.tmenu = None; self.popup = None;
         self.mode = Mode::Play; self.msgs.clear();

@@ -23,24 +23,53 @@ const TABLE: &[(u16, u16, u8)] = &[
     (10040, 9294, 1), (10041, 9333, 1), (10042, 9422, 1),
 ];
 
+/// Where the shareware v1.4 keeps the same texts: (first offset, last offset of a text's start, how much lower v1.4 has them), all in data
+/// segments. Texts of features the shareware lacks (prison, several flag captures, the Learnmode question) are not in it.
+const V14: &[(u16, u16, u16)] = &[
+    (3076, 3160, 2220), (3814, 3909, 2443), (5208, 5376, 1518), (6094, 6452, 1924), (6489, 6536, 1923), (9294, 9422, 1902), (10362, 10362, 2020),
+    (10756, 10850, 2005), (11724, 11724, 2414), (12801, 12801, 2500), (13201, 13449, 2559), (13716, 13716, 2715), (14579, 14944, 2668),
+    (15436, 16561, 3035), (16712, 18410, 2891), (18761, 19438, 3053), (21134, 21290, 3228),
+];
+
+/// Our own words for the texts v1.4 does not have, needed when a game by the full rules is played from a shareware folder.
+fn stand_in(id: u16) -> Option<&'static [&'static str]> {
+    Some(match id {
+        148 => &["%s comes back in %d turns"],
+        149 => &["All the prisoners you held are free!"],
+        440 => &["Flag captured!", "Flag captures still needed to win: %d", "%s is away and", "comes back in %d turns"],
+        640 => &["The other team", "%d held in your prison", "%d on the way to your prison", "%d on the way back from it", "%d free", "%d percent of their side explored"],
+        _ => return None,
+    })
+}
+
 #[derive(Clone, Default)]
-pub struct Texts { m: Vec<u8> }
+/// `v14`: the program is the shareware version 1.4
+pub struct Texts { m: Vec<u8>, pub v14: bool }
 
 impl Texts {
     pub fn load(dir: &str) -> Texts {
-        Texts { m: std::fs::read(format!("{dir}/CAPFLAG2.EXE")).ok().and_then(|e| lzexe::unpack(&e).ok()).unwrap_or_default() }
+        let m = std::fs::read(crate::gamefiles::exe_path(&dir)).ok().and_then(|e| lzexe::unpack(&e).ok()).unwrap_or_default();
+        let v14 = crate::gamefiles::is_v14(&m);
+        // another shareware version has the texts at places we do not know: better none than wrong ones
+        if crate::gamefiles::is_shareware(dir) && !v14 { return Texts::default(); }
+        Texts { m, v14 }
+    }
+    /// Where the text that the full game has at data-segment offset `off` starts in this program.
+    fn place(&self, off: usize) -> Option<usize> {
+        if !self.v14 { return Some(DS + off); }
+        V14.iter().find(|r| (r.0 as usize..=r.1 as usize).contains(&off)).map(|r| crate::gamefiles::SW_DS + off - r.2 as usize)
     }
     fn str_at(&self, off: usize) -> Option<(String, usize)> {
-        let s = self.m.get(DS + off..)?;
+        let s = self.m.get(off..)?;
         let n = s.iter().position(|&b| b == 0)?;
         Some((s[..n].iter().map(|&c| c as char).collect(), off + n + 1))
     }
     /// The zero-terminated string at data-segment offset `off` (empty when the program file is missing).
-    pub fn at(&self, off: usize) -> String { self.str_at(off).map(|s| s.0).unwrap_or_default() }
+    pub fn at(&self, off: usize) -> String { self.place(off).and_then(|o| self.str_at(o)).map(|s| s.0).unwrap_or_default() }
     /// The lines of message `id` (title first); None when the program file is missing or too small.
     pub fn msg(&self, id: u16) -> Option<Vec<String>> {
         let &(_, off, n) = TABLE.iter().find(|t| t.0 == id)?;
-        let mut off = off as usize;
+        let Some(mut off) = self.place(off as usize) else { return stand_in(id).map(|l| l.iter().map(|s| s.to_string()).collect()); };
         let mut v = vec![];
         for _ in 0..n { let (s, next) = self.str_at(off)?; v.push(s); off = next; }
         Some(v)
@@ -68,9 +97,20 @@ mod tests {
     #[test]
     fn reads_messages_from_the_game() {
         let dir = std::env::var("CTF_GAME_DIR").unwrap_or_else(|_| "../../samples/game".into());
-        if !std::path::Path::new(&format!("{dir}/CAPFLAG2.EXE")).exists() { return; }
+        if !std::path::Path::new(&crate::gamefiles::exe_path(&dir)).exists() { return; }
         let t = Texts::load(&dir);
         for &(id, _, n) in TABLE { let v = t.msg(id).unwrap_or_else(|| panic!("message {id}")); assert_eq!(v.len(), n as usize); assert!(v.iter().all(|s| !s.is_empty()), "{id}: {v:?}"); }
         assert_eq!(t.msg(501).unwrap()[0].len(), 20);
+        // the shareware v1.4 has the same texts elsewhere
+        let Ok(sw) = std::env::var("CTF_SW_DIR") else { return };
+        let s = Texts::load(&sw); assert!(s.v14);
+        for &(id, off, _) in TABLE {
+            if s.place(off as usize).is_some() { assert_eq!(s.msg(id), t.msg(id), "message {id}"); }
+            else if let Some(l) = s.msg(id) { let f = t.msg(id).unwrap(); let marks = |v: &[String]| v.concat().matches('%').count(); assert_eq!((l.len(), marks(&l)), (f.len(), marks(&f)), "stand-in {id}"); }
+            else { assert!(matches!(id, 10004 | 10005), "message {id} is missing"); }
+        }
+        // the Terrain page: only the cost of crawling into heavy terrain reads differently
+        for off in [6094, 6126, 6141, 6176, 6213, 6221, 6230, 6238, 6250, 6262, 6278, 6314, 6351, 6360, 6366, 6377, 6384, 6390, 6401, 6416, 6489, 6496, 6506, 6511, 6521, 6529, 6536] { assert_eq!(s.at(off), t.at(off)); assert!(!s.at(off).is_empty()); }
+        assert_eq!(s.at(6452).replace("10", "9"), t.at(6452));
     }
 }

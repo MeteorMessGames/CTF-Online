@@ -15,6 +15,11 @@ const CASES: &[(u32, u32, bool, bool, bool, u32, bool, u64)] = &[
     (4070, 4219, true, false, true, 10, false, 1502980),
     (806, 833, true, true, true, 33, true, 522324),
     (6569, 6814, true, false, false, 41, false, 1004900),
+    // shareware v1.4 (DS:0xEB79 after finished games against the computer): three losses on Normal, one win on Easy
+    (7675, 5530, false, true, false, 2, false, 157100),
+    (7718, 6495, false, true, false, 2, false, 175540),
+    (7718, 6468, false, true, false, 2, false, 175000),
+    (7237, 8023, true, false, true, 43, true, 729432),
 ];
 
 #[test]

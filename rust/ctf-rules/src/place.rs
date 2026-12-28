@@ -113,6 +113,10 @@ impl Profile {
         Profile { persona: p33, kind, percent }
     }
 
+    /// The shareware computer opponent (v1.4, same for Easy and Normal): TEAM.33 = 4, TEAM.34 = 2, 50 percent attackers, set at file 0x8C23.
+    /// Its table rows are the full game's (the shareware data segment holds the same 9-row opponent table and zone shares).
+    pub fn shareware() -> Profile { Profile { persona: 4, kind: 2, percent: 50 } }
+
     /// Default persona and spread with exactly `attackers` of `total` people on the line (at least one).
     pub fn with_attackers(attackers: usize, total: usize) -> Profile {
         let (a, n) = (attackers.max(1) as i32, total.max(1) as i32);

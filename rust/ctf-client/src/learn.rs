@@ -24,7 +24,7 @@ impl App {
     }
 
     /// Whether the play screen is free of boxes, so a learn message may begin.
-    fn learn_idle(&self) -> bool {
+    pub(crate) fn learn_idle(&self) -> bool {
         self.mode == Mode::Play && self.title.is_none() && self.demo.is_none() && self.popup.is_none() && self.help.is_none() && self.learn_queue.is_empty() && self.confirm.is_none() && !self.end_ask
             && self.menu.is_none() && self.opts_dlg.is_none() && self.sound_dlg.is_none() && self.vision_dlg.is_none() && !self.settings_dlg && !self.gmap && self.placing.is_none()
             && !self.letter_ask && !self.move_dlg && self.anim.is_none() && self.newgame.is_none() && self.picker.is_none() && self.scores_ui.is_none()

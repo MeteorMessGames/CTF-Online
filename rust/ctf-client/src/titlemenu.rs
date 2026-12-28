@@ -6,7 +6,8 @@ pub struct TitleMenu;
 impl TitleMenu { pub fn new() -> TitleMenu { TitleMenu } }
 
 pub fn draw(app: &App, cv: &mut Canvas) {
-    for (x, y, t) in [(312, 184, "Commercial"), (384, 178, "Series"), (312, 216, "Not Shareware")] { app.atlas.gtext(cv, x, y, t, 0xFF_FF_00_00); }
+    // the full game only: the shareware v1.4 title has no such line
+    if !app.etext.v14 { for (x, y, t) in [(312, 184, "Commercial"), (384, 178, "Series"), (312, 216, "Not Shareware")] { app.atlas.gtext(cv, x, y, t, 0xFF_FF_00_00); } }
     if app.tmenu.is_none() { return; }
     let (black, white) = (0xFF_00_00_00u32, 0xFF_FF_FF_FFu32);
     cv.rect(0, 0, W as i32, 23, white); cv.rect(0, 23, W as i32, 1, black);
@@ -20,19 +21,28 @@ pub fn draw(app: &App, cv: &mut Canvas) {
         menu::tall_text(cv, x0 + 8, 4, label, c);
         cv.rect(x0 + 7, 17, 9, 1, c);
     }
-    if !idle { if let Some(sel) = app.menu { menu::draw_menu(cv, sel, app.menu_id); } }
+    if !idle { if let Some(sel) = app.menu { menu::draw_menu(cv, sel, app.menu_id, app.etext.v14); } }
 }
 
 impl App {
     /// The File menu open with its first row lit, as the title screen starts.
     pub fn open_file_menu_quiet(&mut self) { self.menu = Some(0); self.menu_id = 0; }
 
-    /// The title screen's menu bar, as the original (same three menus as in a game): Esc / F10 / Alt+F, Alt+C, Alt+H (or H) open one, a press on a
+    /// The title screen's menu bar, as the original (same three menus as in a game): F10 / Alt+F, Alt+C, Alt+H (or H) open one, a press on a
     /// bar title opens it, and while one is open the keys and mouse work as in menu.rs.
     pub fn title_input(&mut self, keys: &[Key], pt: Option<(i32, i32)>, down: bool, was_down: bool) {
-        if self.help.is_some() || self.opts_dlg.is_some() || self.sound_dlg.is_some() { return; }
+        if self.help.is_some() { return; }
         let press = down && !was_down;
         let p = pt.unwrap_or((-1, -1));
+        // Options and Sound work here too (the main loop only drives them during play)
+        if self.opts_dlg.is_some() {
+            if press { self.sfx(sound::Sfx::Click); self.options_click(p); } else { self.options_keys(keys); }
+            return;
+        }
+        if self.sound_dlg.is_some() {
+            if press { self.sfx(sound::Sfx::Click); self.sound_click(p); } else { self.sound_keys(keys); }
+            return;
+        }
         if self.menu.is_some() {
             self.menu_mouse(p, press);
             if self.menu.is_some() { self.menu_keys(keys); }
@@ -40,7 +50,8 @@ impl App {
         }
         for k in keys {
             match k {
-                Key::Escape | Key::F10 => { self.open_file_menu(); return; }
+                Key::Escape => { self.open_sys(); return; }
+                Key::F10 => { self.open_file_menu(); return; }
                 Key::F if self.alt => { self.open_file_menu(); return; }
                 Key::C if self.alt => { self.open_menu(); return; }
                 Key::H => { self.open_help_menu(); return; }
@@ -51,14 +62,16 @@ impl App {
     }
 
     pub fn load_file(&mut self, name: &str) {
-        let path = format!("{}/{name}", self.dir);
+        let path = filedlg::file_in(self.saves_dir(), name);
         let data = match std::fs::read(&path) { Ok(d) => d, Err(_) => { self.pop("Unable to restore game", &["File can't be found and/or read."]); return } };
-        match load_save_bytes(&self.dir.clone(), &data, false) {
+        let turn_file = name.to_ascii_uppercase().ends_with(".MD2");
+        match load_save_bytes(&self.dir.clone(), Some(self.saves_dir()), &data, turn_file) {
             Ok(l) => {
-                self.apply_loaded(l, false);
+                self.apply_loaded(l, turn_file);
                 self.save_name = std::path::Path::new(name).file_stem().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-                self.ai = None; self.online = None; self.written.clear(); self.menu = None;
+                self.online = None; self.menu = None;
                 self.mode = Mode::Pass;
+                self.ai_playback = turn_file && !self.viewer_log.is_empty(); // a turn file starts with the other side's moves
                 self.title = None; self.tmenu = None;
                 self.msgs.clear(); self.msg(turn_text(self.side()));
             }

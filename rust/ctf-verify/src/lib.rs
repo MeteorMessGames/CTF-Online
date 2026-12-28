@@ -95,6 +95,28 @@ pub fn load(core: &Core, terrain: Vec<u8>, is_turn_file: bool, opts: Option<Opti
     Loaded { game, turn, pre_turn, flag_notices, cheat: opts_none && core.settings[6] != 0 }
 }
 
+/// A shareware game (`Options::shareware`) has exactly the shareware options (none of the customizing ones) and 8 people a side with the
+/// shareware attributes; the layout file of a new game is checked for that.
+pub fn check_shareware_start(core: &Core, opts: &Options) -> Result<(), String> {
+    let mut want = Options::shareware(); want.rules = opts.rules;
+    if opts.encode() != want.encode() { return Err("a shareware game cannot use the customizing options".into()); }
+    if core.counts() != [8, 8] { return Err("a shareware game has 8 people a side".into()); }
+    for base in [0usize, 24] {
+        for (k, &(ag, mv, st, vi)) in ctf_rules::game::SW_PEOPLE.iter().enumerate() {
+            let r = &core.persons[base + k];
+            if (r[32], r[29], r[30], r[31]) != (ag, mv, st, vi) { return Err(format!("person {} does not have the shareware attributes", base + k)); }
+        }
+    }
+    Ok(())
+}
+
+/// The board of a file holds the shareware's teams: 8 people a side with its attributes, or 6 for the computer (side 0) on Easy.
+pub fn has_shareware_people(core: &Core) -> bool {
+    let counts = core.counts();
+    (counts == [8, 8] || counts == [6, 8]) && [0usize, 1].iter().all(|&s| ctf_rules::game::SW_PEOPLE.iter().take(counts[s]).enumerate().all(|(k, &(ag, mv, st, vi))| {
+        let r = &core.persons[24 * s + k]; (r[32], r[29], r[30], r[31]) == (ag, mv, st, vi) }))
+}
+
 /// What a player did during a turn, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {

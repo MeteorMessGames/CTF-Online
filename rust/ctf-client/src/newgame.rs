@@ -3,7 +3,8 @@
 use super::*;
 
 #[derive(Clone)]
-pub struct NewGame { pub page: u8, pub vision: [i32; 2], pub flagv: [bool; 2], pub peoplev: [bool; 2], pub dark: [bool; 2], pub maps: Vec<String>, pub mapname: String, pub msel: Option<usize>, pub caps: [u32; 2], pub cap_pct: [u32; 2], pub mov_pct: [i32; 2], pub focus: usize, pub col: usize, pub red: usize, pub blue: usize, pub persona: usize, pub prison: bool, pub placement: bool, pub scen: usize, pub scenarios: Vec<ctf_rules::scenario::Scenario>, pub sub: u8, pub sub_top: usize, pub scroll: usize, pub typed: String, pub caps_view: [u32; 2] }
+pub struct NewGame { /// shareware folder: the two boxes of the shareware (pages 6 and 7)
+    pub sw_human: bool, pub sw_easy: bool, pub page: u8, pub vision: [i32; 2], pub flagv: [bool; 2], pub peoplev: [bool; 2], pub dark: [bool; 2], pub maps: Vec<String>, pub mapname: String, /** folder the chosen map (`mapname`) is in; `maps` lists the folder shown in the box */ pub map_dir: String, pub msel: Option<usize>, pub caps: [u32; 2], pub cap_pct: [u32; 2], pub mov_pct: [i32; 2], pub focus: usize, pub col: usize, pub red: usize, pub blue: usize, pub persona: usize, pub prison: bool, pub placement: bool, pub scen: usize, pub scenarios: Vec<ctf_rules::scenario::Scenario>, pub sub: u8, pub sub_top: usize, pub scroll: usize, pub typed: String, pub caps_view: [u32; 2] }
 
 const X: i32 = 100; const Y: i32 = 6; const W_: i32 = 358; const H_: i32 = 446;
 const OK: (i32, i32, i32, i32) = (X + 40, Y + H_ - 62, 120, 44);
@@ -33,7 +34,7 @@ fn row_y(r: usize) -> i32 { ROW0 + r as i32 * RH_ }
 impl NewGame {
     pub fn options(&self) -> Options {
         // side 0 is the red team (left half, moves first), side 1 the blue team: the dialog's first column is side 0
-        Options { rules: ctf_rules::game::RULES_VERSION, capture_pct: self.cap_pct, move_pct: self.mov_pct, flag_captures_needed: self.caps, prison: self.prison, vision_pct: self.vision, flag_visible: self.flagv, people_visible: self.peoplev, darkness: self.dark }
+        Options { shareware: false, rules: ctf_rules::game::RULES_VERSION, capture_pct: self.cap_pct, move_pct: self.mov_pct, flag_captures_needed: self.caps, prison: self.prison, vision_pct: self.vision, flag_visible: self.flagv, people_visible: self.peoplev, darkness: self.dark }
     }
     /// The vision radio buttons of one side: a second press of the lit one turns it off again (100% = none lit).
     fn toggle_vision(&mut self, col: usize, v: i32) { self.vision[col] = if self.vision[col] == v { 100 } else { v }; }
@@ -71,10 +72,24 @@ fn name_char(k: Key) -> Option<char> { if k == Key::Space { Some(' ') } else { k
 /// The map name box takes at most 8 characters of the DOS file-name set (no space, . / * + , : ; < = > ? [ \ ] | quotes).
 fn map_char(k: Key) -> Option<char> { key_char(k).filter(|c| *c != '.').map(|c| c.to_ascii_lowercase()) }
 
-pub(crate) fn list_maps(dir: &str) -> Vec<String> {
+/// The .MAP files of any folder.
+pub(crate) fn maps_in(dir: &str) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|f| f.to_ascii_lowercase().ends_with(".map")).collect()).unwrap_or_default();
     v.sort_by_key(|f| f.to_ascii_lowercase());
     v
+}
+pub(crate) fn list_maps(dir: &str) -> Vec<String> {
+    // the shareware game's one map lives inside its picture archive
+    // and a shareware folder plays only that map, under either rule set
+    if crate::gamefiles::is_shareware(dir) { return vec![crate::gamefiles::BUILTIN_MAP.to_string()]; }
+    maps_in(dir)
+}
+fn folders_path() -> String { format!("{}/.config/ctf-remake-folders.txt", home_dir()) }
+/// Folders outside the game folder that maps were played from (newest first): a saved game names its map but not where it was.
+pub(crate) fn map_folders() -> Vec<String> { std::fs::read_to_string(folders_path()).map(|s| s.lines().filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default() }
+fn remember_map_folder(dir: &str) {
+    let mut v = map_folders(); v.retain(|d| d != dir); v.insert(0, dir.to_string()); v.truncate(20);
+    let _ = std::fs::create_dir_all(format!("{}/.config", home_dir())); let _ = std::fs::write(folders_path(), v.join("\n") + "\n");
 }
 
 impl App {
@@ -84,18 +99,24 @@ impl App {
     }
 
     pub fn open_new_game(&mut self, at_title: bool) {
-        let maps = list_maps(&self.dir);
-        if maps.is_empty() { self.pop("New game", &["No .MAP files found in the", "game folder."]); return; }
+        let own = list_maps(&self.dir);
+        let maps = if self.file_dirs[2].is_some() { maps_in(self.play_maps_dir()) } else { own.clone() };
+        if maps.is_empty() && own.is_empty() { self.pop("New game", &["No .MAP files found in the", "game folder."]); return; }
         let stem = |m: &str| m.to_ascii_lowercase().trim_end_matches(".map").to_string();
-        let cur = if self.ng_prefs.is_none() { "orchard1".to_string() } else { self.map_name.to_ascii_lowercase() };
-        let mapname = maps.iter().find(|m| stem(m) == cur).map(|m| stem(m)).unwrap_or_else(|| stem(&maps[0]));
+        let cur = if self.ng_prefs.is_none() { "orchard1".to_string() } else { stem(&self.map_name) };
+        // the map of the last game, where it was; else the same name, or the first map, of the game folder
+        let last = self.map_dir.clone().filter(|d| maps_in(d).iter().any(|m| stem(m) == cur));
+        let (map_dir, mapname) = match last {
+            Some(d) => (d, cur),
+            None => match own.iter().find(|m| stem(m) == cur).or(own.first()) { Some(m) => (self.dir.clone(), stem(m)), None => (self.play_maps_dir().to_string(), stem(&maps[0])) },
+        };
         let scenarios = std::fs::read_dir(&self.dir).ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.file_name().map_or(false, |f| f.to_string_lossy().eq_ignore_ascii_case("capflag2.sce"))))
             .and_then(|p| std::fs::read(p).ok()).and_then(|b| ctf_rules::scenario::parse(&b)).unwrap_or_default();
         let o = &self.g.opts;
         let (red, persona, placement, scen, blue) = self.ng_prefs.unwrap_or((7, 7, false, 1, 0));
         let scen = if scenarios.is_empty() { 0 } else { scen };
-        self.newgame = Some(NewGame { page: 0, vision: o.vision_pct, flagv: o.flag_visible, peoplev: o.people_visible, dark: o.darkness, maps, mapname, msel: None, caps: o.flag_captures_needed, cap_pct: o.capture_pct, mov_pct: o.move_pct, focus: 0, col: 0, red, blue, persona, prison: self.g.opts.prison, placement, scen, scenarios, sub: 0, sub_top: 0, scroll: 0, typed: String::new(), caps_view: o.flag_captures_needed });
-        if let Some(n) = self.newgame.as_mut() { n.page = if at_title { 1 } else { 3 }; }
+        self.newgame = Some(NewGame { sw_human: self.ng_sw.0, sw_easy: self.ng_sw.1, page: 0, vision: o.vision_pct, flagv: o.flag_visible, peoplev: o.people_visible, dark: o.darkness, maps, mapname, map_dir, msel: None, caps: o.flag_captures_needed, cap_pct: o.capture_pct, mov_pct: o.move_pct, focus: 0, col: 0, red, blue, persona, prison: self.g.opts.prison, placement, scen, scenarios, sub: 0, sub_top: 0, scroll: 0, typed: String::new(), caps_view: o.flag_captures_needed });
+        if let Some(n) = self.newgame.as_mut() { n.page = if !at_title { 3 } else if crate::gamefiles::is_shareware(&self.dir) { 6 } else { 1 }; }
         if at_title && self.newgame.is_some() { self.mode = Mode::Play; }
     }
 
@@ -107,6 +128,13 @@ impl App {
             2 => { self.newgame = None; self.title = None; self.tmenu = None; self.open_online(); }
             _ => self.pop("Modem/Network", &["Modem play is not in this version.", "Pick Online to play over the internet."]),
         }
+    }
+
+    /// OK on the shareware's boxes: a game against the computer asks for the difficulty first, two humans start at once (v1.4 file 0x12EAA..0x12F11).
+    fn sw_ok(&mut self) {
+        let Some(n) = self.newgame.as_mut() else { return };
+        if n.page == 6 && !n.sw_human { n.page = 7; return; }
+        self.start_pick();
     }
 
     /// OK on Pick Settings: a game against the computer starts at once; two humans go on to Pick Location Of Opponent (original: 0x18F32..0x18FB2).
@@ -122,10 +150,15 @@ impl App {
             self.callout_box = Some(10041); self.callout_since = std::time::Instant::now(); self.defer_start = Some(n);
             return;
         }
-        self.ng_prefs = Some((n.red, n.persona, n.placement, n.scen, n.blue));
-        let Some(file) = n.maps.iter().find(|m| m.to_ascii_lowercase().trim_end_matches(".map") == n.mapname.to_ascii_lowercase()).cloned() else { self.pop("Unable to load map", &[]); return };
-        let terrain = match load_terrain(&self.dir, &file) { Ok(t) => t, Err(e) => { if e.starts_with("OLD:") { self.pop("Map is out of date - can't be loaded", &[]); } else if e.starts_with("BAD:") { self.pop("Map File May Be Corrupted", &[]); } else { self.pop("Unable to load map", &[]); } return } };
+        let sw = crate::gamefiles::is_shareware(&self.dir);
+        if sw { self.ng_sw = (n.sw_human, n.sw_easy); } else { self.ng_prefs = Some((n.red, n.persona, n.placement, n.scen, n.blue)); }
+        let away = n.map_dir != self.dir;
+        let Some(file) = if away { maps_in(&n.map_dir) } else { list_maps(&self.dir) }.iter().find(|m| m.to_ascii_lowercase().trim_end_matches(".map") == n.mapname.to_ascii_lowercase()).cloned() else { self.pop("Unable to load map", &[]); return };
+        let terrain = match load_terrain_from(&self.dir, &n.map_dir, &file) { Ok(t) => t, Err(e) => { if e.starts_with("OLD:") { self.pop("Map is out of date - can't be loaded", &[]); } else if e.starts_with("BAD:") { self.pop("Map File May Be Corrupted", &[]); } else { self.pop("Unable to load map", &[]); } return } };
+        self.map_dir = away.then(|| n.map_dir.clone());
+        if away { remember_map_folder(&n.map_dir); }
         let seed = std::env::var("CTF_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(1));
+        if sw { self.start_shareware(terrain, &file, seed, n.sw_human, n.sw_easy); return; }
         let mut def = [7, 7];
         let mut drng = Lcg(seed ^ 0xa11);
         // who plays each side: 0 = a human, else the computer with persona (value - 1). The remake runs one computer player: red (side 0,
@@ -145,6 +178,24 @@ impl App {
         self.msg(format!("New game on {}", file.to_ascii_lowercase().trim_end_matches(".map")));
         if place { let sides: Vec<usize> = match ai_side { Some(s) => vec![1 - s], None => vec![1, 0] }; self.begin_placement(sides, placement::After::StartLocal); }
         else { self.kickoff(); }
+    }
+
+    /// A local game under the shareware's rules: 8 fixed people a side (the computer has 6 on Easy), its placement and its one opponent.
+    /// Against the computer Red, the computer, moves first; two humans start with Blue.
+    pub(crate) fn start_shareware(&mut self, terrain: Vec<u8>, file: &str, seed: u32, human: bool, easy: bool) {
+        let mut sc = ctf_rules::scenario::shareware();
+        if easy && !human { sc.counts[0] = 6; }
+        self.title = None; self.tmenu = None;
+        self.begin_board(terrain, file, Options::shareware(), seed, [sc.counts[0] / 2, 4], Some(&sc), [false; 2], [None; 2]);
+        self.scenario_idx = 0; self.online = None; self.flip_col = false;
+        self.ai = if human { None } else { Some(ai::Ai::new(0, ai::SHAREWARE_PERSONA, self.g.placed_defenders[0].unwrap_or(sc.counts[0] / 2))) };
+        self.mode = Mode::Pass; self.msgs.clear();
+        self.msg(format!("New game on {}", file.to_ascii_lowercase()));
+        if human {
+            self.g.side = 1; self.turn = 1; self.sel = PER_SIDE;
+            for (i, p) in self.g.persons.iter_mut().enumerate().filter(|(_, p)| p.status == Status::Free) { p.mp = if i < PER_SIDE { 0 } else { ctf_rules::base_speed_rs(true, p.attrs.movement) }; }
+            self.update_explored(); self.center_on(PER_SIDE);
+        } else { self.kickoff(); }
     }
 
     /// The first turn of a local game has been set up: a computer on side 0 (red moves first) plays it now, the human then sees
@@ -190,12 +241,14 @@ impl App {
 
     /// OK of Select Map: the name box is the answer (typed or picked); empty is refused.
     fn map_ok(&mut self) {
+        let dir = self.play_maps_dir().to_string();
         let Some(n) = self.newgame.as_mut() else { return };
         if n.typed.is_empty() { self.pop("Must choose a game or type a name first", &[]); return; }
-        n.mapname = n.typed.to_ascii_lowercase(); n.sub = 0;
+        n.mapname = n.typed.to_ascii_lowercase(); n.map_dir = dir; n.sub = 0;
     }
 
     pub fn newgame_keys(&mut self, keys: &[Key]) {
+        if self.folder_ask.is_some() { self.folder_input(keys, None); return; }
         for k in keys {
             if self.popup.is_some() { if matches!(k, Key::Enter | Key::Escape | Key::O) { self.popup = None; } return; }
             self.ng_remember();
@@ -215,7 +268,21 @@ impl App {
             }
             // Leave Current Game?  (O or Enter: OK, N or Esc: NO)
             if n.page == 3 {
-                match plain_code(*k) { 0x0d | b'O' => n.page = 1, 0x1b | b'N' => { self.newgame = None; return; } _ => {} }
+                match plain_code(*k) { 0x0d | b'O' => n.page = if crate::gamefiles::is_shareware(&self.dir) { 6 } else { 1 }, 0x1b | b'N' => { self.newgame = None; return; } _ => {} }
+                continue;
+            }
+            // the shareware's "Pick Shareware Game": H computer, U human, O OK, C Cancel; then "Difficulty Level": E, N, O (nothing cancels it)
+            if n.page == 6 {
+                match low_code(*k) {
+                    b'H' => n.sw_human = false, b'U' => n.sw_human = true,
+                    0x0d | b'O' => { self.sw_ok(); return; }
+                    0x1b | b'C' => { self.newgame = None; return; }
+                    _ => {}
+                }
+                continue;
+            }
+            if n.page == 7 {
+                match low_code(*k) { b'E' => n.sw_easy = true, b'N' => n.sw_easy = false, 0x0d | b'O' => { self.sw_ok(); return; } _ => {} }
                 continue;
             }
             // Pick Location Of Opponent: L Local, M Modem/Network, H Help, O OK, C Cancel (low-byte keys); N picks our extra Online line
@@ -311,6 +378,17 @@ impl App {
     }
 
     pub fn newgame_click(&mut self, p: (i32, i32)) {
+        if self.folder_ask.is_some() { self.folder_input(&[], Some(p)); return; }
+        if let Some(n) = self.newgame.as_mut().filter(|n| n.page == 6 || n.page == 7) {
+            let which = n.page == 6;
+            if online::in_rect(if which { SWG_OK } else { SWD_OK }, p) { self.sw_ok(); return; }
+            if which && online::in_rect(SWG_CANCEL, p) { self.newgame = None; return; }
+            for k in 0..2 {
+                let (x, y) = if which { (171, 180 + 20 * k) } else { (201, 168 + 20 * k) };
+                if online::in_rect((x - 3, y - 1, 123, 20), p) { if which { n.sw_human = k == 1; } else { n.sw_easy = k == 0; } }
+            }
+            return;
+        }
         if self.newgame.as_ref().map_or(false, |n| n.page == 2) {
             if online::in_rect(PL_OK, p) { self.location_ok(); return; }
             if online::in_rect(PL_CANCEL, p) { self.newgame = None; return; }
@@ -325,7 +403,7 @@ impl App {
             return;
         }
         if self.newgame.as_ref().map_or(false, |n| n.page == 3) {
-            if online::in_rect((180, 174, 69, 42), p) { if let Some(n) = self.newgame.as_mut() { n.page = 1; } }
+            if online::in_rect((180, 174, 69, 42), p) { self.newgame_keys(&[Key::Enter]); }
             else if online::in_rect((289, 173, 71, 44), p) { self.newgame = None; }
             return;
         }
@@ -352,6 +430,8 @@ impl App {
         }
         if online::in_rect(PS_OK, p) { self.settings_ok(); return; }
         if online::in_rect(PS_CANCEL, p) { self.newgame = None; return; }
+        // Select Map To Use: its list and buttons stand further right when the box is widened for a long path
+        let p = if self.newgame.as_ref().map_or(false, |n| n.sub == 4) { (p.0 - map_path(self).1 / 2, p.1) } else { p };
         let Some(n) = self.newgame.as_mut() else { return };
         let npers_ = ai::PERSONAS.len();
         let _ = npers_;
@@ -359,6 +439,7 @@ impl App {
             let ok = SUB_OK[n.sub as usize];
             if online::in_rect(ok, p) { if n.sub == 4 { self.map_ok(); } else { n.sub = 0; } return; }
             if n.sub == 4 && online::in_rect(MAP_CANCEL, p) { n.sub = 0; return; }
+            if n.sub == 4 { for (r, drive) in [(MAP_DRIVE, true), (MAP_DIRECTORY, false)] { if online::in_rect(r, p) { self.ask_folder(drive); return; } } }
             match n.sub {
                 1 => { if online::in_rect((141, 166, 140, 16), p) { self.cheat = !self.cheat; } }
                 2 | 3 => {
@@ -422,6 +503,7 @@ pub fn draw_new_game(app: &App, cv: &mut Canvas) {
     if n.page == 2 { draw_pick_location(app, cv, n); return; }
     if n.page == 1 { draw_combos(app, cv, n); if n.sub == 7 { draw_sub7(app, cv, n); } return; }
     if n.page == 4 || n.page == 5 { draw_name(app, cv, n); return; }
+    if n.page == 6 || n.page == 7 { draw_shareware(app, cv, n); return; }
     if n.page == 3 { online::message_box(app, cv, "Leave Current Game?", &[], &[("OK", 1), ("NO", 2)]); }
 }
 
@@ -542,6 +624,31 @@ fn draw_pick_settings(app: &App, cv: &mut Canvas, n: &NewGame) {
     online::button_ex(app, cv, PS_CANCEL, "Cancel", 2, false, Some((31, 14)));
 }
 
+// the shareware's two boxes, measured on v1.4 (code: file 0x5594 and 0x6BAA)
+const SWG_OK: (i32, i32, i32, i32) = (152, 250, 69, 42);
+const SWG_CANCEL: (i32, i32, i32, i32) = (275, 249, 71, 44);
+const SWD_OK: (i32, i32, i32, i32) = (212, 233, 69, 42);
+fn draw_shareware(app: &App, cv: &mut Canvas, n: &NewGame) {
+    let black = 0xFF_00_00_00;
+    let mut line = |cv: &mut Canvas, x: i32, y: i32, on: bool, t: &str, ux: i32, uw: i32| {
+        options::checkbox(cv, x, y, on, false); app.atlas.gtext(cv, x + 25, y, t, black); cv.rect(x + 24 + ux, y + 14, uw, 1, black);
+    };
+    if n.page == 6 {
+        online::dialog_ex(app, cv, 100, 100, 301, 216, "Pick Shareware Game", (0, 1));
+        cv.rect(156, 145, 186, 81, online::PINK); online::bevel(cv, 156, 145, 186, 81, false);
+        app.atlas.gtext(cv, 156 + (186 - app.atlas.text_width("Which Game")) / 2, 150, "Which Game", 0xFF_00_00_FF);
+        cv.rect(158, 167, 182, 1, online::SLATE); cv.rect(158, 168, 182, 1, online::WHITE);
+        line(cv, 171, 180, !n.sw_human, "Human vs. Computer", 0, 9); line(cv, 171, 200, n.sw_human, "Human vs. Human", 7, 9);
+        online::button(app, cv, SWG_OK, "OK", 1, true);
+        online::button_ex(app, cv, SWG_CANCEL, "Cancel", 2, false, Some((31, 14)));
+    } else {
+        online::dialog_ex(app, cv, 160, 114, 177, 181, "Difficulty Level", (0, 1));
+        cv.rect(186, 159, 122, 55, online::PINK); online::bevel(cv, 186, 159, 122, 55, false);
+        line(cv, 201, 168, n.sw_easy, "Easy", 0, 7); line(cv, 201, 188, !n.sw_easy, "Normal", 0, 10);
+        online::button(app, cv, SWD_OK, "OK", 1, true);
+    }
+}
+
 fn draw_pick_location(app: &App, cv: &mut Canvas, n: &NewGame) {
     online::dialog_ex(app, cv, 100, 100, 301, PL_H, "Pick Location Of Opponent", (0, 1));
     cv.rect(156, 145, 186, 96 + 40, online::PINK); online::bevel(cv, 156, 145, 186, 96 + 40, false);
@@ -560,8 +667,10 @@ fn draw_pick_location(app: &App, cv: &mut Canvas, n: &NewGame) {
 }
 
 // ---- the sub-dialogs opened from Pick Settings (all measured on the original) ----
-const SUB_OK: [(i32, i32, i32, i32); 7] = [(0, 0, 0, 0), (244, 276, 69, 42), (244, 316, 69, 42), (244, 271, 69, 42), (282, 197, 69, 42), (244, 336, 69, 42), SC_OK];
-const MAP_CANCEL: (i32, i32, i32, i32) = (281, 271, 71, 44);
+const SUB_OK: [(i32, i32, i32, i32); 7] = [(0, 0, 0, 0), (244, 276, 69, 42), (244, 316, 69, 42), (244, 271, 69, 42), (282, 167, 69, 42), (244, 336, 69, 42), SC_OK];
+const MAP_CANCEL: (i32, i32, i32, i32) = (281, 311, 71, 44);
+const MAP_DRIVE: (i32, i32, i32, i32) = (281, 228, 71, 23);
+const MAP_DIRECTORY: (i32, i32, i32, i32) = (281, 268, 71, 23);
 const MAP_ROWS: usize = 10;
 // "Select Scenario To Use": a full-width screen; buttons are 71 wide
 const SC_NEXT: (i32, i32, i32, i32) = (203, 246, 71, 23);
@@ -656,35 +765,66 @@ pub fn arrow(cv: &mut Canvas, x: i32, y: i32, up: bool) {
 
 fn map_names(n: &NewGame) -> Vec<String> { n.maps.iter().map(|m| m.to_ascii_lowercase().trim_end_matches(".map").to_string()).collect() }
 
+fn right(r: (i32, i32, i32, i32), m: i32) -> (i32, i32, i32, i32) { (r.0 + m, r.1, r.2, r.3) }
+/// Windows gives a resolved path in its long form (\\?\C:\... or \\?\UNC\server\...), in which ".." and "/" do not work.
+pub fn plain_path(p: String) -> String { match p.strip_prefix(r"\\?\UNC\") { Some(s) => format!(r"\\{s}"), None => p.strip_prefix(r"\\?\").unwrap_or(&p).to_string() } }
+
+/// The folder the maps are read from, written out in full with "*.map".
+fn folder_line(dir: &str, pat: &str) -> String {
+    let full = plain_path(std::fs::canonicalize(dir).map(|p| p.display().to_string()).unwrap_or_else(|_| dir.to_string()));
+    let sep = if full.contains('\\') { '\\' } else { '/' };
+    format!("{}{sep}{pat}", full.trim_end_matches(sep))
+}
+/// Cut the middle out of a path wider than `max` (start and end stay).
+fn fit_path(s: &str, max: i32, width: impl Fn(&str) -> i32) -> String {
+    if width(s) <= max { return s.to_string(); }
+    let c: Vec<char> = s.chars().collect();
+    let head: String = c[..c.len().min(3)].iter().collect();
+    (4..c.len()).map(|k| format!("{head}...{}", c[k..].iter().collect::<String>())).find(|t| width(t) <= max).unwrap_or_else(|| "*.map".into())
+}
+/// The directory line of Select Map To Use, and how much wider than the original's the box must be to hold it (0 for a short path).
+fn map_path(app: &App) -> (String, i32) { path_line(app, app.play_maps_dir(), "*.map") }
+/// The same for any folder and file pattern (Load, Save and the map builder too).
+pub fn path_line(app: &App, dir: &str, pat: &str) -> (String, i32) {
+    const ROOM: i32 = 152; const MAX_WIDER: i32 = 214;
+    let t = fit_path(&folder_line(dir, pat), ROOM + MAX_WIDER, |s| app.atlas.text_width(s));
+    let wide = (app.atlas.text_width(&t) - ROOM).max(0);
+    (t, wide)
+}
+
 fn draw_map_dialog(app: &App, cv: &mut Canvas, n: &NewGame) {
     let (maroon, black) = (online::MAROON, 0xFF_00_00_00u32);
-    online::dialog_ex(app, cv, 100, 37, 301, 339, "Select Map To Use", (0, 1));
-    cv.rect(133, 85, 235, 59, online::PINK); online::bevel(cv, 133, 85, 235, 59, false);
-    app.atlas.gtext(cv, 143, 92, "Directory:", maroon); app.atlas.gtext(cv, 208, 92, "C:\\\\*.map", maroon);
+    let (path, wide) = map_path(app); let m = wide / 2;
+    online::dialog_ex(app, cv, 100, 37, 301 + wide, 339, "Select Map To Use", (0, 1));
+    cv.rect(133, 85, 235 + wide, 59, online::PINK); online::bevel(cv, 133, 85, 235 + wide, 59, false);
+    app.atlas.gtext(cv, 143, 92, "Directory:", maroon); app.atlas.gtext(cv, 208, 92, &path, maroon);
     app.atlas.gtext(cv, 164, 114, "Name:", maroon);
     cv.rect(208, 112, 108, 24, online::PINK); online::bevel(cv, 208, 112, 108, 24, false);
     app.atlas.gtext(cv, 218, 117, &n.typed, black);
     let cx = 218 + app.atlas.text_width(&n.typed) + 1; cv.rect(cx, 117, 1, 13, black);
     // list
-    cv.rect(152, 159, 96, 197, online::PINK); online::bevel(cv, 152, 159, 96, 197, false);
-    app.atlas.gtext(cv, 166, 166, "List of Files", maroon);
-    cv.rect(152, 184, 94, 1, online::SLATE); cv.rect(154, 185, 94, 1, online::WHITE);
+    cv.rect(152 + m, 159, 96, 197, online::PINK); online::bevel(cv, 152 + m, 159, 96, 197, false);
+    app.atlas.gtext(cv, 152 + m + (96 - app.atlas.text_width("Maps")) / 2, 166, "Maps", maroon); // ("List of Files" in the original)
+    cv.rect(152 + m, 184, 94, 1, online::SLATE); cv.rect(154 + m, 185, 94, 1, online::WHITE);
     let names = map_names(n);
     for (i, nm) in names.iter().skip(n.scroll).take(MAP_ROWS).enumerate() {
         let y = 189 + 16 * i as i32;
         let sel = n.msel == Some(n.scroll + i);
-        if sel { cv.rect(154, y, 74, 16, online::SLATE); }
-        app.atlas.gtext(cv, 167, y, nm, if sel { online::WHITE } else { black });
+        if sel { cv.rect(154 + m, y, 74, 16, online::SLATE); }
+        app.atlas.gtext(cv, 167 + m, y, nm, if sel { online::WHITE } else { black });
     }
     // scroll bar: up button, thumb, track, down button
-    cv.rect(229, 186, 16, 168, online::PINK); cv.rect(228, 186, 1, 168, black); cv.rect(245, 186, 1, 168, black);
-    online::bevel(cv, 229, 186, 16, 16, true); arrow(cv, 229, 186, true);
-    online::bevel(cv, 229, 338, 16, 16, true); arrow(cv, 229, 338, false);
+    cv.rect(229 + m, 186, 16, 168, online::PINK); cv.rect(228 + m, 186, 1, 168, black); cv.rect(245 + m, 186, 1, 168, black);
+    online::bevel(cv, 229 + m, 186, 16, 16, true); arrow(cv, 229 + m, 186, true);
+    online::bevel(cv, 229 + m, 338, 16, 16, true); arrow(cv, 229 + m, 338, false);
     let span = 338 - 202 - 16;
     let maxs = names.len().saturating_sub(MAP_ROWS).max(1);
-    online::bevel(cv, 229, 202 + (span * n.scroll.min(maxs) / maxs) as i32, 16, 16, true);
-    online::button(app, cv, SUB_OK[4], "OK", 1, true);
-    online::button_ex(app, cv, MAP_CANCEL, "Cancel", 2, false, Some((31, 14)));
+    online::bevel(cv, 229 + m, 202 + (span * n.scroll.min(maxs) / maxs) as i32, 16, 16, true);
+    online::button(app, cv, right(SUB_OK[4], m), "OK", 1, true);
+    online::button(app, cv, right(MAP_DRIVE, m), "Drive", 0, false);
+    online::button(app, cv, right(MAP_DIRECTORY, m), "Directory", 0, false);
+    online::button_ex(app, cv, right(MAP_CANCEL, m), "Cancel", 2, false, Some((31, 14)));
+    if let Some((drive, t)) = &app.folder_ask { crate::filedlg::draw_folder_ask(app, cv, *drive, t); }
 }
 
 /// The scenario list's person letters A..X as the original draws them (read off its screen, 8 x 16 cells, set bits are the letter)
@@ -783,5 +923,23 @@ impl NewGame {
         if self.sub != 4 { return; }
         let total = map_names(self).len();
         self.scroll = (self.scroll as i32 - 3 * notches).clamp(0, total.saturating_sub(MAP_ROWS) as i32) as usize;
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+    #[test]
+    fn map_folder_is_written_in_full() {
+        // folders that do not exist here are taken as they are
+        assert_eq!(folder_line(r"\\?\C:\Games\flag", "*.map"), r"C:\Games\flag\*.map");
+        assert_eq!(folder_line(r"\\?\UNC\pc\share", "*.map"), r"\\pc\share\*.map");
+        assert_eq!(folder_line(r"C:\", "*.map"), r"C:\*.map");
+        assert_eq!(folder_line("/no/such/place/", "*.map"), "/no/such/place/*.map");
+        assert!(folder_line("src", "*.map").starts_with('/') && folder_line("src", "*.map").ends_with("/src/*.map"));
+        let w = |s: &str| s.chars().count() as i32;
+        assert_eq!(fit_path(r"C:\a\*.map", 20, w), r"C:\a\*.map");
+        let t = fit_path(r"C:\one\two\three\four\*.map", 20, w);
+        assert!(w(&t) <= 20 && t.starts_with(r"C:\...") && t.ends_with(r"four\*.map"), "{t}");
     }
 }

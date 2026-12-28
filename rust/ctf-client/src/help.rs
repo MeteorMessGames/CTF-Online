@@ -14,17 +14,22 @@ const B_CANCEL: (i32, i32, i32, i32) = (306, 419, 71, 44);
 pub const TERRAIN: usize = 12;
 
 /// `last`: the scroll button used last (0 PageDown, 1 PageUp, 2 LineDown, 3 LineUp); the original draws it with the black ring (PageDown when the window opens), hovering changes nothing.
-pub struct Help { pub lines: Vec<String>, pub topic: usize, pub top: usize, pub starts: Vec<usize>, pub last: u8 }
+pub struct Help { pub lines: Vec<String>, pub topic: usize, pub top: usize, pub starts: Vec<usize>, pub last: u8, /** the window's title */ pub title: &'static str }
 
 /// The 14 text topics of the original (EXE order: Quick Start ... WOW!), each a list of raw lines.
-pub fn load_topics(dir: &str) -> Option<Vec<Vec<String>>> {
-    let exe = std::fs::read(format!("{dir}/CAPFLAG2.EXE")).ok()?;
+pub fn load_topics(dir: &str) -> Option<Vec<Vec<String>>> { load_pages(dir, 1..15) }
+/// Pages of the same table; page 0 is the shareware's Ordering Info.
+fn load_pages(dir: &str, pages: std::ops::Range<usize>) -> Option<Vec<Vec<String>>> {
+    let exe = std::fs::read(crate::gamefiles::exe_path(dir)).ok()?;
     let m = lzexe::unpack(&exe).ok()?;
     let rd = |o: usize| -> Option<u16> { Some(u16::from_le_bytes([*m.get(o)?, *m.get(o + 1)?])) };
     let far = |seg: u16, off: u16| seg as usize * 16 + off as usize;
-    let table = 0x3ed3usize * 16 + 0xe6c;
+    // the shareware v1.4 has its own 14 topics: no Modem, one on the game Rescue before the last two
+    let v14 = crate::gamefiles::is_v14(&m);
+    if crate::gamefiles::is_shareware(dir) && !v14 { return None; }
+    let table = if v14 { 0x36cd4 } else { 0x3ed3usize * 16 + 0xe6c };
     let mut topics = vec![];
-    for i in 1..15 {
+    for i in pages {
         let arr = far(rd(table + 8 * i + 2)?, rd(table + 8 * i)?);
         let mut lines = vec![];
         for k in 0..600 {
@@ -40,26 +45,32 @@ pub fn load_topics(dir: &str) -> Option<Vec<Vec<String>>> {
 }
 
 impl Help {
-    fn new(topics: Vec<Vec<String>>, t0: usize) -> Help {
+    pub(crate) fn new(topics: Vec<Vec<String>>, t0: usize) -> Help {
         let mut lines = vec![]; let mut starts = vec![];
         for t in &topics { starts.push(lines.len()); lines.extend(t.iter().cloned()); }
         let top = starts[t0.min(starts.len() - 1)];
-        Help { lines, topic: t0, top, starts, last: 0 }
+        Help { lines, topic: t0, top, starts, last: 0, title: "Help" }
     }
     /// LineDown runs on until the last line is the first on the page (measured on the original: top 676 of 677 lines)
     fn max_top(&self) -> usize { self.lines.len().saturating_sub(1) }
     /// PageDown of the original: a whole page on, as long as the next page still starts inside the text (the last page may be mostly empty).
-    fn page_down(&mut self) { if self.top + LINES < self.lines.len() { self.top += LINES; } }
-    fn scroll(&mut self, d: i32) { self.top = (self.top as i32 + d).clamp(0, self.max_top() as i32) as usize; }
+    pub(crate) fn page_down(&mut self) { if self.top + LINES < self.lines.len() { self.top += LINES; } }
+    pub(crate) fn scroll(&mut self, d: i32) { self.top = (self.top as i32 + d).clamp(0, self.max_top() as i32) as usize; }
 }
 
 impl App {
     pub fn open_help(&mut self, topic: usize) {
-        if topic == TERRAIN { self.help = Some(Help { lines: vec![], topic, top: 0, starts: vec![], last: 0 }); return; }
+        if topic == TERRAIN { self.help = Some(Help { lines: vec![], topic, top: 0, starts: vec![], last: 0, title: "Help" }); return; }
         match load_topics(&self.dir) {
-            Some(t) => self.help = Some(Help::new(t, topic)),
+            Some(t) => { let t0 = if topic > 3 && crate::gamefiles::is_shareware(&self.dir) { topic - 1 } else { topic }; self.help = Some(Help::new(t, t0)) }
             None => self.pop("Help", &["The help text is read from CAPFLAG2.EXE,", "which was not found in the game folder."]),
         }
+    }
+
+    /// The shareware's advert pages: Ordering Info (a window of its own, "Registration") or a Help topic by its place in v1.4's table.
+    pub fn open_advert(&mut self, topic: Option<usize>) {
+        let h = match topic { None => load_pages(&self.dir, 0..1).map(|t| Help { title: "Registration", ..Help::new(t, 0) }), Some(k) => load_topics(&self.dir).map(|t| Help::new(t, k)) };
+        match h { Some(h) => self.help = Some(h), None => self.pop("Help", &["The text is read from CAPTURE.EXE,", "which was not found in the game folder."]) }
     }
 
     pub fn help_keys(&mut self, keys: &[Key]) {
@@ -95,7 +106,36 @@ impl App {
 pub fn draw_help(app: &App, cv: &mut Canvas) {
     let Some(h) = &app.help else { return };
     if h.topic == TERRAIN && h.lines.is_empty() { draw_terrain_page(app, cv); return; }
-    online::dialog_ex(app, cv, WIN.0, WIN.1, WIN.2, WIN.3, "Help", (0, 1));
+    draw_window(app, cv, h);
+}
+
+impl Help {
+    /// A click inside the window on one of its buttons (shared with the map builder's Help): true when Cancel was pressed.
+    pub(crate) fn click(&mut self, p: (i32, i32)) -> bool {
+        if online::in_rect(B_CANCEL, p) { return true; }
+        if online::in_rect(B_PAGEDOWN, p) { self.last = 0; self.page_down(); }
+        else if online::in_rect(B_PAGEUP, p) { self.last = 1; self.scroll(-(LINES as i32)); }
+        else if online::in_rect(B_LINEDOWN, p) { self.last = 2; self.scroll(1); }
+        else if online::in_rect(B_LINEUP, p) { self.last = 3; self.scroll(-1); }
+        false
+    }
+    /// The scroll keys of the window; true when it should close.
+    pub(crate) fn key(&mut self, k: &Key) -> bool {
+        match k {
+            Key::Escape | Key::C => return true,
+            Key::Enter | Key::PageDown => { self.last = 0; self.page_down() }
+            Key::PageUp => { self.last = 1; self.scroll(-(LINES as i32)) }
+            Key::Down | Key::D => { self.last = 2; self.scroll(1) }
+            Key::Up | Key::U => { self.last = 3; self.scroll(-1) }
+            _ => {}
+        }
+        false
+    }
+    pub(crate) fn contains(p: (i32, i32)) -> bool { online::in_rect(WIN, p) }
+}
+
+pub(crate) fn draw_window(app: &App, cv: &mut Canvas, h: &Help) {
+    online::dialog_ex(app, cv, WIN.0, WIN.1, WIN.2, WIN.3, h.title, (0, 1));
     cv.rect(BOX.0, BOX.1, BOX.2, BOX.3, online::PINK); online::bevel(cv, BOX.0, BOX.1, BOX.2, BOX.3, false);
     for (k, l) in h.lines.iter().skip(h.top).take(LINES).enumerate() {
         let (txt, col) = match l.chars().next() { Some('<') => (&l[1..], 0xFF_FF_00_00), Some('~') => (&l[1..], 0xFF_00_00_FF), _ => (&l[..], 0xFF_00_00_00) };
@@ -158,10 +198,18 @@ pub fn text_help_open(app: &App) -> bool { app.help.as_ref().map_or(false, |h| !
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Every Help page of the shareware v1.4 opens at its own heading (CTF_SW_DIR).
+    #[test]
+    fn shareware_help_topics() {
+        let Ok(sw) = std::env::var("CTF_SW_DIR") else { return };
+        let t = load_topics(&sw).unwrap();
+        let heads: Vec<String> = t.iter().map(|l| l[0].trim_start_matches('<').trim().to_lowercase()).collect();
+        for (i, h) in ["quick", "movement", "mouse", "keyboard", "maps", "misc", "control", "hints", "vision", "detail", "commercial", "rescue", "home", "wow"].iter().enumerate() { assert!(heads[i].starts_with(h), "{i}: {heads:?}"); }
+    }
     #[test]
     fn page_down_runs_to_a_partial_last_page_and_stops() {
         // 677 lines (the original's text): from Movement (line 38) the original shows 31 pages, the last starting at line 668 with 9 lines
-        let mut h = Help { lines: vec![String::new(); 677], topic: 1, top: 38, starts: vec![0, 38], last: 0 };
+        let mut h = Help { lines: vec![String::new(); 677], topic: 1, top: 38, starts: vec![0, 38], last: 0, title: "Help" };
         let mut tops = vec![h.top];
         for _ in 0..40 { h.page_down(); if *tops.last().unwrap() != h.top { tops.push(h.top); } }
         assert_eq!(tops.len(), 31);

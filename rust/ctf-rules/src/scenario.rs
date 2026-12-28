@@ -19,6 +19,12 @@ pub fn person_attrs(b: u8) -> Attrs {
     Attrs { agility: (b >> 6) & 3, movement: (b >> 4) & 3, stealth: (b >> 2) & 3, vision: b & 3 }
 }
 
+/// The one fixed "scenario" of the shareware game: 8 people a side with `game::SW_PEOPLE` attributes.
+pub fn shareware() -> Scenario {
+    let side: Vec<Attrs> = crate::game::SW_PEOPLE.iter().map(|&(agility, movement, stealth, vision)| Attrs { agility, movement, stealth, vision }).collect();
+    Scenario { counts: [8, 8], attrs: [side.clone(), side] }
+}
+
 /// All scenarios of a CAPFLAG2.SCE file; None if the file does not look like one.
 pub fn parse(data: &[u8]) -> Option<Vec<Scenario>> {
     if data.first() != Some(&(RECORD_LEN as u8)) { return None; }

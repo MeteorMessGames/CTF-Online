@@ -2,7 +2,7 @@
 
 An unofficial fan remake of **Capture the Flag** (1993), the DOS game by **Richard Carr** of **Carr Software**, in Rust, with online play-by-turn added. It aims to look, sound and behave like the original DOS game, plus extras.
 
-> **You need your own copy of the original game.** No game data is included or ever will be: the program reads the graphics, sounds, maps and text from *your* `CAPFLAG2.EXE`, `CAPFLAG.BIN` and `.MAP` files at run time. This project is not affiliated with or endorsed by Carr Software or anyone who owns the original.
+> **You need your own copy of the original game.** No game data is included or ever will be: the program reads the graphics, sounds, maps and text from *your* copy of the game at run time. The shareware version 1.4 works too, with its own rules and its one built-in map. This project is not affiliated with or endorsed by Carr Software or anyone who owns the original.
 
 ## What it is
 
@@ -10,7 +10,9 @@ An unofficial fan remake of **Capture the Flag** (1993), the DOS game by **Richa
 - **Same files.** It loads and saves the original's `.SV2` saves and `.MD2` play-by-e-mail turn files.
 - **Added features**
   - **Online games** against other players (F2): register, invite someone or post an open game, and take turns over the internet. The server replays every turn against the same rules engine, so moves are checked, not trusted.
-  - **Windows and Linux** builds, window scaling, fullscreen, display filters (including a CRT filter), mouse wheel in lists.
+  - **Windows and Linux** builds, window scaling, fullscreen, display filters (including a CRT filter that runs on the graphics card), mouse wheel in lists.
+  - **Map Builder** (File menu): the original's map editor inside the game. It needs your `MAPBUILD.EXE`. Your own maps can be played online.
+  - **Any folder:** Load, Save, Map Builder and the map list can open other folders and, on Windows, other drives.
   - **Updates** from inside the game: a patch-notes screen, signed downloads, and a version check before you start or join an online game.
 
 ## Screenshots
@@ -31,7 +33,7 @@ The screenshots show the original game's artwork, drawn from a licensed copy of 
 
 ## Running
 
-1. **Make the game folder.** You need the commercial DOS version of Capture the Flag (the one with `CAPFLAG2.EXE`). Put a folder named `game` right next to the program and copy files from the original into it (copying the whole original folder also works). I tested which files the program really needs by starting it from folders with files taken away:
+1. **Make the game folder.** You need the commercial DOS version of Capture the Flag (the one with `CAPFLAG2.EXE`), or the shareware version 1.4 (see below). Put a folder named `game` right next to the program and copy files from the original into it (copying the whole original folder also works). I tested which files the program really needs by starting it from folders with files taken away:
 
    ```
    ctf-client(.exe)          <- this program
@@ -40,15 +42,18 @@ The screenshots show the original game's artwork, drawn from a licensed copy of 
      CAPFLAG.BIN             REQUIRED  graphics (sprites, title picture, fonts)
      BADLAND1.MAP            REQUIRED  the map it starts on when you give no map name
      CAPFLAG2.SCE            optional  the numbered scenarios; without it the Scenarios setting says "None"
+     MAPBUILD.EXE            optional  needed for the Map Builder (version 3.0)
      the other .MAP files    optional  every .MAP file in the folder shows up in the map list
    ```
 
    The 40 maps of the original are `BADLAND1-3`, `BARREN1`, `BIGVIEW1-2`, `CABBAGE1`, `CHKRBRD1-3`, `CLUMBS1-3`, `DIAGON1`, `HEDGE1-4`, `HHW1-2`, `HOLLAND1`, `HW1-3`, `HWMT1-2`, `MAINE1`, `MERCED1-2`, `MW1`, `MWMC1-3`, `ORCHARD1-3`, `SOLIDWDS` and `WOODRDS1-3` (all `.MAP`).
 
-   Nothing else from the original is used (not `MAPBUILD.EXE`, `FLAG.SCO`, the `.TXT`, `.BAT`, `.ICO` and `.DIZ` files). The game creates `FLAG.SCO` (high scores) and your saves (`.SV2`) and turn files (`.MD2`) in this folder. The folder can be anywhere if you pass its path as the first argument.
+   **Shareware 1.4:** the folder needs `CAPTURE.EXE` and `CAPTURE.BIN`. Versions 1.01 to 1.3 start as well, but without message texts and sounds.
+
+   Nothing else from the original is used (not `FLAG.SCO`, the `.TXT`, `.BAT`, `.ICO` and `.DIZ` files). The game creates `FLAG.SCO` (high scores) and your saves (`.SV2`) and turn files (`.MD2`) in this folder. The folder can be anywhere if you pass its path as the first argument.
 2. **Start it:** `ctf-client` (double-click on Windows), or `ctf-client path/to/game [MAPFILE-or-save] [seed]`. If `CAPFLAG2.EXE`, `CAPFLAG.BIN` or the start map is missing it shows a message saying so.
 
-Handy keys while playing: `Esc` / `F10` File menu, `F2` online games, `F12` the client's own settings (filter, scaling, fullscreen, volume). The in-game Help menu explains the rest. Set `CTF_NOSOUND=1` to run silently.
+Handy keys while playing: `Esc` / `F12` Game Menu (picture size, filter, fullscreen, volume, sound), `F10` File menu, `F2` online games, `F9` next filter, `F11` fullscreen. The in-game Help menu explains the rest. Set `CTF_NOSOUND=1` to run silently.
 
 ## Building
 

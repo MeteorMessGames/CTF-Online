@@ -77,10 +77,9 @@ pub fn draw_gmap(app: &App, cv: &mut Canvas) {
     let (x0, y0) = GM;
     // every cell is the 2 x 2 pattern of the minimap
     for y in 0..ROWS { for x in 0..COLS {
-        let cell: [u8; 4] = if app.explored[side][(x * ROWS + y) as usize] { app.atlas.mini_pattern(app.g.tile(y, x)) } else { [0; 4] };
+        let cell: [u8; 4] = if app.ground(side)[(x * ROWS + y) as usize] { app.atlas.mini_pattern(app.g.tile(y, x)) } else { [0; 4] };
         for k in 0..4 { cv.buf[(y0 + y * 2 + k as i32 / 2) as usize * crate::W + (x0 + x * 2 + k as i32 % 2) as usize] = app.atlas.pal[cell[k] as usize]; }
     } }
-    if let Some(cells) = &app.vision_cells { for y in 0..ROWS { for x in 0..COLS { if cells[(x * ROWS + y) as usize] { cv.rect(x0 + x * 2, y0 + y * 2, 2, 2, rgb(130, 170, 60)); } } } }
     let (own_c, foe_c) = if app.is_red(side) { (rgb(255, 0, 0), rgb(0, 0, 255)) } else { (rgb(0, 0, 255), rgb(255, 0, 0)) };
     let cell = |r: i32, c: i32| (x0 + c * 2, y0 + r * 2);
     for fs in 0..2usize { let (fr, fc) = app.g.flags[fs]; if fs == side || app.enemy_flag_known(side) { let (x, y) = cell(fr, fc); cv.rect(x, y, 3, 3, rgb(255, 255, 0)); } }

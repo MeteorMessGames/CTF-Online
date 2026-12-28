@@ -1,5 +1,5 @@
 //! Online play screens and glue: login, lobby, new game, opening the opponent's turn, sending your own.
-//! The server only stores turn files (the same bytes the original game writes), see notes/04.
+//! The server only stores turn files (the same bytes the original game writes).
 
 use super::*;
 use crate::net::{self, Client, GameSummary};
@@ -33,6 +33,8 @@ pub struct OnlineUi {
     pub to_title: bool,
     pub client: Client,
     pub screen: Screen,
+    /// the terrain of the map shown by New Game > View (None: no preview open)
+    pub prev: Option<Vec<u8>>,
     pub name: String,
     pub password: String,
     pub field: usize,
@@ -45,6 +47,8 @@ pub struct OnlineUi {
     pub open_games: Vec<GameSummary>,
     pub open_sel: usize,
     pub placement: bool,
+    /// shareware folder only: play under the shareware rules (true, the default) or the full game's
+    pub sw_rules: bool,
     /// options for a new online game (F4..F8 on the New game screen; applied to both sides alike)
     pub opts: Options,
     /// the options as they were when the Combinations screen opened (Cancel puts them back)
@@ -87,7 +91,7 @@ impl OnlineUi {
         let mut client = Client::new(&server);
         client.token = token.filter(|t| !t.is_empty());
         let screen = if client.token.is_some() { Screen::Lobby } else { Screen::Login };
-        let ui = OnlineUi { to_title: false, client, screen, name, password: String::new(), field: 0, games: vec![], sel: 0, opp: String::new(), open: false, open_games: vec![], open_sel: 0, placement: false, opts: Options::default(), opts_backup: Options::default(), map: "BADLAND1.MAP".into(), status: String::new(), busy: None, back: Mode::Pass, bg: None };
+        let ui = OnlineUi { prev: None, to_title: false, client, screen, name, password: String::new(), field: 0, games: vec![], sel: 0, opp: String::new(), open: false, open_games: vec![], open_sel: 0, placement: false, sw_rules: true, opts: Options::default(), opts_backup: Options::default(), map: "BADLAND1.MAP".into(), status: String::new(), busy: None, back: Mode::Pass, bg: None };
         if legacy && !ui.client.base.is_empty() { ui.save_cfg(); }
         ui
     }
@@ -258,6 +262,9 @@ impl App {
         }
     }
 
+    /// A new game is played under the shareware rules: shareware files and the rule set not switched to the full game's.
+    fn sw_game(&self) -> bool { crate::gamefiles::is_shareware(&self.dir) && self.ui.sw_rules }
+
     fn start_new_online(&mut self) {
         let map = self.ui.map.trim().to_string();
         let opp = self.ui.opp.trim().to_string();
@@ -265,14 +272,19 @@ impl App {
         if !open && opp.is_empty() { self.ui.status = "Type the name of the player to invite, or switch to an open game".into(); return; }
         let opp = if open { String::new() } else { opp };
         let find = |n: &str| std::fs::read_dir(&self.dir).ok().and_then(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).find(|f| f.eq_ignore_ascii_case(n)));
-        let Some(file) = find(&map) else { self.ui.status = format!("Map {map} not found in the game folder"); return };
+        let builtin = map.eq_ignore_ascii_case(crate::gamefiles::BUILTIN_MAP) && crate::gamefiles::is_shareware(&self.dir);
+        let Some(file) = (if builtin { Some(crate::gamefiles::BUILTIN_MAP.to_string()) } else { find(&map) }) else { self.ui.status = format!("Map {map} not found in the game folder"); return };
         let terrain = match load_terrain(&self.dir, &file) { Ok(t) => t, Err(e) => { self.ui.status = e; return } };
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(1);
-        let opts = self.ui.opts.clone();
+        let sw = self.sw_game();
+        // the shareware game has none of the customizing options and a fixed team of 8 a side
+        let opts = if sw { ctf_rules::game::Options::shareware() } else { self.ui.opts.clone() };
+        let sw_scenario = ctf_rules::scenario::shareware();
+        let scenario = if sw { Some(&sw_scenario) } else { None };
         // only the invited side arranges its team, so only its layout is the fixed column
-        let hand = [false, self.ui.placement];
-        self.begin_board(terrain.clone(), &file, opts.clone(), seed, [7, 7], None, hand, [None; 2]);
-        let placement = self.ui.placement;
+        let hand = [false, self.ui.placement && !sw];
+        self.begin_board(terrain.clone(), &file, opts.clone(), seed, [7, 7], scenario, hand, [None; 2]);
+        let placement = self.ui.placement && !sw;
         // the server replays the opening turn from this layout, with a seed derived from it
         let start = self.build_save(false);
         self.rng = ctf_verify::turn_rng(ctf_verify::seed_from_bytes(&start));
@@ -304,18 +316,28 @@ impl App {
     /// A left click at screen point (x, y): buttons act like their keys, wells take focus, list rows select (a second click opens).
     pub fn online_click(&mut self, x: i32, y: i32) {
         if let Some(t) = self.ui.alert() { let n = self.alert_lines(t).len(); if in_rect(box_geometry(n, 1).4[0], (x, y)) { self.ui.status.clear(); } return; }
+        if self.ui.prev.is_some() { self.ui.prev = None; return; }
         let hit = |bx: i32, by: i32, bw: i32, bh: i32| x >= bx && x < bx + bw && y >= by && y < by + bh;
         if let Some(b) = screen_buttons(self.ui.screen).into_iter().find(|b| in_rect(b.0, (x, y))) { self.online_keys(&[b.3], false); return; }
         match self.ui.screen {
             Screen::Login => {
-                if hit(250, 134, 198, 24) { self.ui.field = 0; }
-                if hit(250, 170, 198, 24) { self.ui.field = 1; }
+                if hit(274, 165, 198, 24) { self.ui.field = 0; }
+                if hit(274, 201, 198, 24) { self.ui.field = 1; }
             }
             Screen::NewGame => {
-                if hit(56, 112, 368, 23) { self.ui.open = !self.ui.open; }
-                if hit(56, 176, 368, 23) { self.cycle_map(true); }
-                if in_rect(PLACEMENT_BTN, (x, y)) { self.online_keys(&[Key::F3], false); }
-                if in_rect(COMBOS_BTN, (x, y)) { self.online_keys(&[Key::F4], false); }
+                if hit(136, 122, 368, 23) { self.ui.open = !self.ui.open; }
+                if hit(136, 186, 296, 23) { self.cycle_map(true); }
+                if in_rect(VIEW_BTN, (x, y)) { self.online_keys(&[Key::F5], false); }
+                if crate::gamefiles::is_shareware(&self.dir) {
+                    if in_rect(SW_RULES_BTN, (x, y)) { self.online_keys(&[Key::F2], false); }
+                    if !self.ui.sw_rules {
+                        if in_rect(SW_PLACEMENT_BTN, (x, y)) { self.online_keys(&[Key::F3], false); }
+                        if in_rect(SW_COMBOS_BTN, (x, y)) { self.online_keys(&[Key::F4], false); }
+                    }
+                } else {
+                    if in_rect(PLACEMENT_BTN, (x, y)) { self.online_keys(&[Key::F3], false); }
+                    if in_rect(COMBOS_BTN, (x, y)) { self.online_keys(&[Key::F4], false); }
+                }
             }
             Screen::Combos => {
                 for row in 0..7usize {
@@ -330,14 +352,14 @@ impl App {
                 else if hit(395, 332, 16, 22) { c[1] = c[1] % 9 + 1; }
             }
             Screen::Browse => {
-                if hit(28, 114, 424, 228) {
-                    let k = ((y - 114).max(0) / 16) as usize;
+                if hit(108, 130, 424, 228) {
+                    let k = ((y - 130).max(0) / 16) as usize;
                     if k < self.ui.open_games.len() { if self.ui.open_sel == k { self.online_keys(&[Key::Enter], false); } else { self.ui.open_sel = k; } }
                 }
             }
             Screen::Lobby => {
-                if hit(28, 114, 424, 228) {
-                    let k = ((y - 114).max(0) / 16) as usize;
+                if hit(108, 130, 424, 228) {
+                    let k = ((y - 130).max(0) / 16) as usize;
                     if k < self.ui.games.len() { if self.ui.sel == k { self.online_keys(&[Key::Enter], false); } else { self.ui.sel = k; } }
                 }
             }
@@ -352,6 +374,7 @@ impl App {
     }
 
     pub fn online_keys(&mut self, keys: &[Key], shift: bool) {
+        if self.ui.prev.is_some() { if !keys.is_empty() { self.ui.prev = None; } return; }
         if self.ui.alert().is_some() { if keys.iter().any(|k| matches!(k, Key::Enter | Key::Space | Key::Escape)) { self.ui.status.clear(); } return; }
         for &k in keys {
             if k == Key::Escape { if self.ui.screen == Screen::Combos { self.ui.opts = self.ui.opts_backup.clone(); self.ui.screen = Screen::NewGame; } else if self.ui.screen == Screen::NewGame || self.ui.screen == Screen::Browse { self.ui.screen = Screen::Lobby; } else { self.leave_online(); } continue; }
@@ -392,8 +415,10 @@ impl App {
                     Key::Tab => self.ui.open = !self.ui.open,
                     Key::Left => self.cycle_map(false),
                     Key::Right | Key::Up | Key::Down => self.cycle_map(true),
-                    Key::F3 => self.ui.placement = !self.ui.placement,
-                    Key::F4 | Key::C => { self.ui.opts_backup = self.ui.opts.clone(); self.ui.screen = Screen::Combos; }
+                    Key::F3 => if !self.sw_game() { self.ui.placement = !self.ui.placement },
+                    Key::F2 => if crate::gamefiles::is_shareware(&self.dir) { self.ui.sw_rules = !self.ui.sw_rules },
+                    Key::F5 => match crate::load_terrain(&self.dir, &self.ui.map) { Ok(t) => self.ui.prev = Some(t), Err(e) => self.ui.status = e.trim_start_matches("OLD: ").trim_start_matches("BAD: ").to_string() },
+                    Key::F4 | Key::C => if !self.sw_game() { self.ui.opts_backup = self.ui.opts.clone(); self.ui.screen = Screen::Combos; }
                     Key::Enter => self.gated(crate::update::Gate::New),
                     Key::Backspace => { if !self.ui.open { self.ui.opp.pop(); } }
                     k => if let Some(ch) = typed(k, shift) { if !self.ui.open && self.ui.opp.len() < 20 { self.ui.opp.push(ch) } },
@@ -519,7 +544,7 @@ pub fn button_ex(app: &App, cv: &mut Canvas, r: (i32, i32, i32, i32), label: &st
         // the original puts the icon 5 px in from the left edge and the label 30 px after it
         let sx = x + 5 + pressed as i32;
         // the cross sits centred in the button (5/5 in the 71 x 44 NO button, 4/4 in the 69 x 42 Cancel of the name entry)
-        let (cdx, cdy) = if icon == 2 { ((w - 61) / 2 - 5, (h - 34) / 2 - 5) } else { (0, 0) };
+        let (cdx, cdy) = if icon == 2 && w > 100 { (0, (h - 34) / 2 - 5) } else if icon == 2 { ((w - 61) / 2 - 5, (h - 34) / 2 - 5) } else { (0, 0) };
         match icon { 1 => app.atlas.blit_rect(cv, 11, 283, 31, 32, sx, y + 5 + oy, PINK), _ => app.atlas.blit_rect(cv, 6, 329, 30, 32, sx + cdx, y + 5 + oy + cdy, PINK) }
         if icon == 1 && label != "OK" && lab.is_none() { cv.rect(x + 34, y + 5 + oy, 5, 32, PINK); }
         let (lx, ly) = lab.unwrap_or_else(|| if icon == 2 && w == 71 { (if label == "NO" { 39 } else { 31 }, 14 + (h - 44) / 2) } else if w == 69 { (if label == "OK" { 35 } else { 39 }, 14 + (h - 42) / 2) } else { let l0 = if icon == 2 { 31 } else { 35 }; (l0 + ((w - l0 - 5) - tw).max(0) / 2, 14 + (h - 42) / 2) });
@@ -534,7 +559,11 @@ pub fn in_rect(r: (i32, i32, i32, i32), p: (i32, i32)) -> bool { p.0 >= r.0 && p
 /// Draw a dialog's buttons; the first is the default (keyboard Enter) and is outlined unless the mouse is on one of them.
 fn draw_buttons(app: &App, cv: &mut Canvas, list: &[((i32, i32, i32, i32), &str, u8)]) {
     let any = list.iter().any(|b| in_rect(b.0, app.mpos));
-    for (k, (r, l, i)) in list.iter().enumerate() { button(app, cv, *r, l, *i, in_rect(*r, app.mpos) || (k == 0 && !any)); }
+    for (k, (r, l, i)) in list.iter().enumerate() {
+        // our own wide buttons: the label stands in the middle of the room right of the icon
+        let lab = if *i > 0 && r.2 > 100 { Some((36 + (r.2 - 40 - app.atlas.text_width(l)) / 2, (r.3 - 15) / 2)) } else { None };
+        button_ex(app, cv, *r, l, *i, in_rect(*r, app.mpos) || (k == 0 && !any), lab);
+    }
 }
 
 /// An in-game looking backdrop for dialogs: black board, gold side panel with its empty frames, black status bar.
@@ -543,8 +572,13 @@ pub fn backdrop(cv: &mut Canvas) {
 }
 
 /// New Game screen: the Placement toggle and the button that opens the Game combinations screen.
-const PLACEMENT_BTN: (i32, i32, i32, i32) = (56, 206, 132, 23);
-const COMBOS_BTN: (i32, i32, i32, i32) = (196, 206, 228, 23);
+const VIEW_BTN: (i32, i32, i32, i32) = (440, 186, 64, 23);
+const PLACEMENT_BTN: (i32, i32, i32, i32) = (136, 216, 132, 23);
+/// Shareware folders: a rules button, and with the full rules the two option buttons beside it.
+const SW_RULES_BTN: (i32, i32, i32, i32) = (136, 216, 112, 23);
+const SW_PLACEMENT_BTN: (i32, i32, i32, i32) = (256, 216, 112, 23);
+const SW_COMBOS_BTN: (i32, i32, i32, i32) = (376, 216, 128, 23);
+const COMBOS_BTN: (i32, i32, i32, i32) = (276, 216, 228, 23);
 
 // Game combinations screen (laid out like the original's "Choose games combinations"): per-side checkboxes, Red column then Blue.
 const CB_RED_X: i32 = 56; const CB_BLUE_X: i32 = 106; const CB_ROW0: i32 = 112; const CB_RH: i32 = 28;
@@ -570,11 +604,11 @@ fn combo_summary(o: &Options) -> String {
 /// Button rectangles per online screen: (rect, label, icon, key it stands for).
 fn screen_buttons(s: Screen) -> Vec<((i32, i32, i32, i32), &'static str, u8, Key)> {
     match s {
-        Screen::Login => vec![((152, 290, 69, 42), "OK", 1, Key::Enter), ((245, 300, 90, 23), "Register", 0, Key::F4), ((345, 289, 120, 44), "Cancel", 2, Key::Escape)],
-        Screen::NewGame => vec![((62, 338, 82, 42), "Start", 1, Key::Enter), ((300, 337, 71, 44), "Cancel", 2, Key::Escape)],
+        Screen::Login => vec![((176, 321, 69, 42), "OK", 1, Key::Enter), ((260, 331, 82, 23), "Register", 0, Key::F4), ((357, 320, 126, 44), "Cancel", 2, Key::Escape)],
+        Screen::NewGame => vec![((142, 348, 82, 42), "Start", 1, Key::Enter), ((380, 347, 71, 44), "Cancel", 2, Key::Escape)],
         Screen::Combos => vec![(crate::newgame::CB_OK, "OK", 1, Key::Enter), (crate::newgame::CB_CANCEL, "Cancel", 2, Key::Escape)],
-        Screen::Browse => vec![((24, 360, 82, 42), "Join", 1, Key::Enter), ((130, 370, 90, 23), "Refresh", 0, Key::R), ((385, 359, 71, 44), "Back", 2, Key::Escape)],
-        Screen::Lobby => vec![((24, 374, 60, 23), "Play", 0, Key::Enter), ((92, 374, 70, 23), "Invite", 0, Key::N), ((170, 374, 100, 23), "Open game", 0, Key::O), ((278, 374, 70, 23), "Browse", 0, Key::J), ((385, 359, 71, 44), "Close", 2, Key::Escape)],
+        Screen::Browse => vec![((104, 376, 82, 42), "Join", 1, Key::Enter), ((210, 386, 90, 23), "Refresh", 0, Key::R), ((465, 375, 71, 44), "Back", 2, Key::Escape)],
+        Screen::Lobby => vec![((104, 390, 60, 23), "Play", 0, Key::Enter), ((172, 390, 70, 23), "Invite", 0, Key::N), ((250, 390, 100, 23), "Open game", 0, Key::O), ((358, 390, 70, 23), "Browse", 0, Key::J), ((465, 375, 71, 44), "Close", 2, Key::Escape)],
     }
 }
 
@@ -584,56 +618,79 @@ pub fn draw_online(app: &App, cv: &mut Canvas) {
     let a = &app.atlas;
     match u.screen {
         Screen::Login => {
-            dialog_ex(app, cv, 100, 70, 391, 278, "Online Play: Log In", (0, 1));
-            cv.rect(133, 118, 325, 150, PINK); bevel(cv, 133, 118, 325, 150, false);
-            field(app, cv, 150, 134, "Name:", &u.name, u.field == 0);
-            field(app, cv, 150, 170, "Password:", &"*".repeat(u.password.len()), u.field == 1);
-            a.gtext(cv, 150, 208, "New here? Pick a name and a password", MAROON);
-            a.gtext(cv, 150, 224, "of 8+ characters, then press Register.", MAROON);
-            if u.to_title { a.gtext(cv, 150, 244, "Esc plays without an account.", MAROON); }
+            dialog_ex(app, cv, 124, 101, 391, 278, "Online Play: Log In", (0, 1));
+            cv.rect(157, 149, 325, 150, PINK); bevel(cv, 157, 149, 325, 150, false);
+            field(app, cv, 174, 165, "Name:", &u.name, u.field == 0);
+            field(app, cv, 174, 201, "Password:", &"*".repeat(u.password.len()), u.field == 1);
+            a.gtext(cv, 174, 239, "New here? Pick a name and a password", MAROON);
+            a.gtext(cv, 174, 255, "of 8+ characters, then press Register.", MAROON);
+            if u.to_title { a.gtext(cv, 174, 275, "Esc plays without an account.", MAROON); }
         }
         Screen::NewGame => {
-            dialog_ex(app, cv, 20, 60, 440, 340, "New Online Game", (0, 1));
-            cv.rect(40, 100, 400, 222, PINK); bevel(cv, 40, 100, 400, 222, false);
-            button(app, cv, (56, 112, 368, 23), if u.open { "Open game: anyone can join" } else { "Invite a player by name" }, 0, in_rect((56, 112, 368, 23), app.mpos));
-            if u.open { a.gtext(cv, 56, 146, "It shows up under Browse for every player.", MAROON); }
-            else { field(app, cv, 56, 142, "Invite:", &u.opp, true); }
-            button(app, cv, (56, 176, 368, 23), &format!("Map: {}", u.map), 0, in_rect((56, 176, 368, 23), app.mpos));
-            button(app, cv, PLACEMENT_BTN, &format!("Placement {}", if u.placement { "On" } else { "Off" }), 0, in_rect(PLACEMENT_BTN, app.mpos));
-            button(app, cv, COMBOS_BTN, "Game combinations...", 0, in_rect(COMBOS_BTN, app.mpos));
-            let sm = combo_summary(&u.opts);
-            let (l1, l2) = sm.split_at(sm.find("  Flag").unwrap_or(sm.len()));
-            a.gtext(cv, 56, 244, l1, MAROON); a.gtext(cv, 56, 260, l2.trim(), MAROON);
-            a.gtext(cv, 56, 284, if u.placement { "Your opponent arranges their team first." } else { "You play the opening turn first." }, MAROON);
-            a.gtext(cv, 56, 300, "Red and blue are set under Game combinations.", MAROON);
+            dialog_ex(app, cv, 100, 70, 440, 340, "New Online Game", (0, 1));
+            cv.rect(120, 110, 400, 222, PINK); bevel(cv, 120, 110, 400, 222, false);
+            button(app, cv, (136, 122, 368, 23), if u.open { "Open game: anyone can join" } else { "Invite a player by name" }, 0, in_rect((136, 122, 368, 23), app.mpos));
+            if u.open { a.gtext(cv, 136, 156, "It shows up under Browse for every player.", MAROON); }
+            else { field(app, cv, 136, 152, "Invite:", &u.opp, true); }
+            button(app, cv, (136, 186, 296, 23), &format!("Map: {}", u.map), 0, in_rect((136, 186, 296, 23), app.mpos));
+            button(app, cv, VIEW_BTN, "View", 0, in_rect(VIEW_BTN, app.mpos));
+            let sw_folder = crate::gamefiles::is_shareware(&app.dir);
+            if sw_folder {
+                button(app, cv, SW_RULES_BTN, if u.sw_rules { "Rules: Shareware" } else { "Rules: Full game" }, 0, in_rect(SW_RULES_BTN, app.mpos));
+            }
+            if sw_folder && u.sw_rules {
+                // the shareware game has no placement and no game combinations: one rule set, 8 people a side
+                a.gtext(cv, 136, 254, "Shareware rules: 8 people a side, one flag", MAROON);
+                a.gtext(cv, 136, 270, "capture wins, no extra options.", MAROON);
+                a.gtext(cv, 136, 294, "You play the opening turn first.", MAROON);
+            } else {
+                let (pb, cb) = if sw_folder { (SW_PLACEMENT_BTN, SW_COMBOS_BTN) } else { (PLACEMENT_BTN, COMBOS_BTN) };
+                button(app, cv, pb, &format!("Placement {}", if u.placement { "On" } else { "Off" }), 0, in_rect(pb, app.mpos));
+                button(app, cv, cb, if sw_folder { "Combinations..." } else { "Game combinations..." }, 0, in_rect(cb, app.mpos));
+                let sm = combo_summary(&u.opts);
+                let (l1, l2) = sm.split_at(sm.find("  Flag").unwrap_or(sm.len()));
+                a.gtext(cv, 136, 254, l1, MAROON); a.gtext(cv, 136, 270, l2.trim(), MAROON);
+                a.gtext(cv, 136, 294, if u.placement { "Your opponent arranges their team first." } else { "You play the opening turn first." }, MAROON);
+                a.gtext(cv, 136, 310, "Red and blue are set under Game combinations.", MAROON);
+            }
         }
         Screen::Combos => {
             crate::newgame::draw_combos_view(app, cv, u.opts.darkness, u.opts.flag_visible, u.opts.people_visible, u.opts.vision_pct, u.opts.prison, u.opts.flag_captures_needed, false);
         }
         Screen::Browse => {
-            dialog_ex(app, cv, 10, 24, 460, 400, "Open Games", (0, 1));
-            a.gtext(cv, 24, 62, "Pick a game and press Enter to join it (you move next).", MAROON);
+            dialog_ex(app, cv, 90, 40, 460, 400, "Open Games", (0, 1));
+            a.gtext(cv, 104, 78, "Pick a game and press Enter to join it (you move next).", MAROON);
             let rows: Vec<(Vec<String>, bool)> = u.open_games.iter().enumerate().map(|(k, g)| {
                 let o = Options::decode(&g.options);
                 let mut tags = vec![]; if g.placement { tags.push("placement".to_string()); } if o.darkness[0] { tags.push("dark".into()); } if o.prison { tags.push("prison".into()); } if o.vision_pct[0] < 100 { tags.push(format!("vision {}%", o.vision_pct[0])); }
                 (vec![g.blue.clone(), g.map.clone(), tags.join(" ")], k == u.open_sel)
             }).collect();
-            list_box(app, cv, 24, 84, 432, 262, &[(8, "Started by"), (146, "Map"), (276, "Options")], &rows, "No open games. Start one with New game and choose Open.");
+            list_box(app, cv, 104, 100, 432, 262, &[(8, "Started by"), (146, "Map"), (276, "Options")], &rows, "No open games. Start one with New game and choose Open.");
         }
         Screen::Lobby => {
-            dialog_ex(app, cv, 10, 24, 460, 400, "Your Online Games", (0, 1));
-            a.gtext(cv, 24, 62, &format!("Logged in as {}.  Pick a game and press Enter (Play).", u.name), MAROON);
+            dialog_ex(app, cv, 90, 40, 460, 400, "Your Online Games", (0, 1));
+            a.gtext(cv, 104, 78, &format!("Logged in as {}.  Pick a game and press Enter (Play).", u.name), MAROON);
             let rows: Vec<(Vec<String>, bool)> = u.games.iter().enumerate().map(|(k, g)| {
                 let opp = if g.blue == u.name { &g.red } else { &g.blue };
                 let st = if g.status == "open" { "OPEN" } else if g.status != "active" { "game over" } else if g.your_turn { "YOUR TURN" } else { "waiting" };
                 (vec![opp.clone(), g.map.clone(), g.turn_no.to_string(), st.to_string()], k == u.sel)
             }).collect();
-            list_box(app, cv, 24, 84, 432, 262, &[(8, "Opponent"), (146, "Map"), (276, "Turn"), (326, "State")], &rows, "No games yet. Invite, Open game or Browse.");
-            a.gtext(cv, 24, 350, &format!("{} game(s)   R refresh   C withdraw open game   L log out", u.games.len()), MAROON);
+            list_box(app, cv, 104, 100, 432, 262, &[(8, "Opponent"), (146, "Map"), (276, "Turn"), (326, "State")], &rows, "No games yet. Invite, Open game or Browse.");
+            a.gtext(cv, 104, 366, &format!("{} game(s)   R refresh   C withdraw open game   L log out", u.games.len()), MAROON);
         }
     }
     let list: Vec<_> = screen_buttons(u.screen).into_iter().map(|b| (b.0, if u.screen == Screen::Login && u.to_title && b.3 == Key::Escape { "Single player" } else { b.1 }, b.2)).collect();
     if u.screen != Screen::Combos { draw_buttons(app, cv, &list); } else { draw_buttons(app, cv, &[]); }
+    if let Some(t) = &u.prev {
+        // the chosen map as the game's global map shows it: every square as its 2 x 2 pattern
+        dialog_ex(app, cv, 100, 80, 440, 311, &u.map, (0, 1));
+        cv.rect(115, 118, 410, 210, PINK); bevel(cv, 115, 118, 410, 210, false);
+        for y in 0..100usize { for x in 0..200usize {
+            let pat = app.atlas.mini_pattern(t.get(x * 100 + y).copied().unwrap_or(46));
+            for k in 0..4 { cv.buf[(123 + y * 2 + k / 2) * W + 120 + x * 2 + k % 2] = app.atlas.pal[pat[k] as usize]; }
+        } }
+        button(app, cv, (285, 340, 69, 42), "OK", 1, true);
+    }
     // no message banner: waiting is a title-only box, problems are a box with OK
     if let Some((w, _)) = &u.busy { message_box(app, cv, &format!("{w}..."), &[], &[]); }
     else if let Some(t) = u.alert() {

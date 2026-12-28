@@ -38,8 +38,31 @@ fn layout(app: &App, u: &UpdateUi) -> Vec<String> {
     lines
 }
 
+/// The path the updated program stands at, from the path the running one reports after the swap.
+fn installed_path(exe: &std::path::Path) -> std::path::PathBuf {
+    let s = exe.to_string_lossy(); let s = s.strip_suffix(" (deleted)").unwrap_or(&s);
+    let p = std::path::PathBuf::from(s.strip_suffix(".old").unwrap_or(s));
+    if p.exists() { p } else { exe.to_path_buf() }
+}
+
+/// The window of the update screen (x, y, width, height) at the place the game's own boxes have, over the map.
+fn window_of(p: &Phase) -> (i32, i32, i32, i32) {
+    let b = |n| { let g = online::box_geometry(3, n); (g.0, g.1, g.2, g.3) };
+    match p { Phase::Ask => WIN, Phase::Downloading(_) => b(1), Phase::Ready => b(2) }
+}
+/// How far that window is moved to stand in the middle of the whole screen.
+fn shift(p: &Phase) -> (i32, i32) { let w = window_of(p); ((W as i32 - w.2) / 2 - w.0, (H as i32 - w.3) / 2 - w.1) }
+
+/// Draws the window at its usual place on a copy of the screen, then copies it to the middle.
 pub fn draw(app: &App, cv: &mut Canvas) {
     let Some(u) = &app.update else { return };
+    let mut t = Canvas { buf: cv.buf.clone() };
+    draw_window(app, &mut t, u);
+    let ((x, y, w, h), (dx, dy)) = (window_of(&u.phase), shift(&u.phase));
+    for yy in y..y + h { for xx in x..x + w { cv.buf[(yy + dy) as usize * W + (xx + dx) as usize] = t.buf[yy as usize * W + xx as usize]; } }
+}
+
+fn draw_window(app: &App, cv: &mut Canvas, u: &UpdateUi) {
     match u.phase {
         Phase::Ask => draw_ask(app, cv, u),
         Phase::Downloading(pct) => {
@@ -204,9 +227,12 @@ impl App {
         std::thread::spawn(move || { let _ = tx.send(match download(&base, &u2, &pr, &ca) { Ok(()) => Msg::Installed, Err(e) if e == "cancelled" => Msg::Cancelled, Err(e) => Msg::Failed(e) }); });
     }
     fn update_restart(&mut self) {
-        if let Ok(exe) = std::env::current_exe() { let _ = std::process::Command::new(exe).args(std::env::args().skip(1)).spawn(); }
+        // on Linux current_exe() follows the running program to the name it was put aside under (<name>.old): start the new one, not that
+        if let Ok(exe) = std::env::current_exe() { let exe = installed_path(&exe); let _ = std::process::Command::new(exe).args(std::env::args().skip(1)).spawn(); }
         std::process::exit(0);
     }
+    /// The pointer as the update window's buttons see it (for their lit look).
+    pub fn update_pointer(&self, p: (i32, i32)) -> (i32, i32) { self.update.as_ref().map_or(p, |u| { let d = shift(&u.phase); (p.0 - d.0, p.1 - d.1) }) }
     pub fn update_wheel(&mut self, dy: i32) {
         let n = self.update.as_ref().map_or(0, |u| layout(self, u).len());
         if let Some(u) = self.update.as_mut() { u.top = (u.top as i32 - 3 * dy).clamp(0, n.saturating_sub(LINES) as i32) as usize; }
@@ -214,6 +240,9 @@ impl App {
     /// Keys and one left click (if any) while the update window is open.
     pub fn update_input(&mut self, keys: &[Key], click: Option<(i32, i32)>) {
         let Some(u) = self.update.as_ref() else { return };
+        // the window is shown moved: bring the pointer to where its buttons are laid out
+        let (dx, dy) = shift(&u.phase);
+        let click = click.map(|p| (p.0 - dx, p.1 - dy));
         let (phase, required, n) = (u.phase.clone(), u.required, layout(self, u).len());
         let scroll = |app: &mut App, d: i32| { if let Some(u) = app.update.as_mut() { u.top = (u.top as i32 + d).clamp(0, n.saturating_sub(LINES) as i32) as usize; } };
         let (ok, cancel, skip) = match phase {

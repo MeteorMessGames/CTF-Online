@@ -293,11 +293,13 @@ dependencies = [
  "ctf-verify",
  "font8x8",
  "minifb",
+ "raw-window-handle",
  "ring",
  "rodio",
  "serde",
  "serde_json",
  "ureq 3.6.0",
+ "x11-dl",
 ]
 
 [[package]]

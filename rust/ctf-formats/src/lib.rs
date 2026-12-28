@@ -10,3 +10,4 @@ pub mod pcx;
 pub mod mapcodec;
 pub mod save;
 pub mod woods;
+pub mod mapedit;

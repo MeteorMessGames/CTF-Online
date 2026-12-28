@@ -13,7 +13,7 @@ const CANCELB: (i32, i32, i32, i32) = (275, 369, 71, 44);
 const HELPB: (i32, i32, i32, i32) = (210, 197, 71, 23);
 fn stealth_row(i: usize) -> (i32, i32, i32, i32) { (178, 120 + 20 * i as i32, 150, 18) }
 fn stance_row(i: usize) -> (i32, i32, i32, i32) { (178, 265 + 20 * i as i32, 150, 18) }
-const PANEL_OK: (i32, i32, i32, i32) = (520, 175, 72, 44);
+pub const PANEL_OK: (i32, i32, i32, i32) = (522, 207, 69, 42);
 
 /// (stealth attribute 0..2, stance 0..3)
 #[derive(Clone, Copy)]
@@ -42,38 +42,30 @@ pub fn draw_dialog(app: &App, cv: &mut Canvas) {
 pub fn draw_panel_text(app: &App, cv: &mut Canvas) {
     let Some(p) = app.vision_pick else { return };
     if !app.vision_on { return; }
-    cv.rect(480, 0, 160, 480, rgb(150, 150, 150));
-    app.atlas.gtext(cv, 540, 30, "VISION", rgb(255, 255, 255)); app.atlas.gtext(cv, 548, 48, "MODE", rgb(255, 255, 255));
-    app.atlas.gtext(cv, 495, 150, "Done with vision mode?", online::MAROON);
+    // (0x2913D writes VISION / MODE at the top too, but the small map then covers it)
+    let grey = rgb(162, 162, 162);
+    cv.rect(480, 0, 1, 480, rgb(0, 0, 0)); cv.rect(481, 0, 159, 3, grey); cv.rect(481, 3, 7, 144, grey); cv.rect(632, 3, 8, 144, grey); cv.rect(481, 147, 159, 333, grey);
+    let a = &app.atlas;
+    let t = "Done with vision mode?"; a.gtext(cv, 559 - a.text_width(t) / 2, 185, t, online::MAROON);
     online::button(app, cv, PANEL_OK, "OK", 1, true);
-    let (red, yel) = (rgb(130, 0, 0), rgb(255, 255, 80));
-    app.atlas.gtext(cv, 490, 262, "Vision mode shows where", red);
-    app.atlas.gtext(cv, 490, 278, "your opponent's men with", red);
-    app.atlas.gtext(cv, 490, 294, "stealth ability of", red);
-    app.atlas.gtext(cv, 490, 310, STEALTH[2 - p.stealth as usize], yel);
-    app.atlas.gtext(cv, 490, 326, "in the stance of", red);
-    app.atlas.gtext(cv, 490, 342, STANCE[p.stance as usize], yel);
-    app.atlas.gtext(cv, 490, 358, "would be visible to you.", red);
+    for (k, l) in ["Vision mode shows where", "your opponent's men with", "stealth ability of", "in the stance of", "would be visible to you."].iter().enumerate() { a.gtext(cv, 487, 295 + 15 * k as i32, l, online::MAROON); }
+    let yel = rgb(255, 255, 0);
+    a.gtext(cv, 587, 325, STEALTH[2 - p.stealth as usize], yel); a.gtext(cv, 582, 340, STANCE[p.stance as usize], yel);
 }
 
 impl App {
     pub fn open_vision(&mut self) { self.vision_dlg = Some(self.vision_pick.unwrap_or(VisionPick { stealth: 1, stance: 3 })); }
 
-    /// Every square where an opponent with the chosen stealth and stance could be seen by one of the current side's people.
-    fn compute_vision(&mut self, p: VisionPick) {
+    /// Every square the original lights up for an opponent with the chosen stealth and stance.
+    pub fn show_vision(&mut self, p: VisionPick) {
         let side = self.side();
-        let pct = self.g.opts.vision_pct[side];
-        let mut cells = vec![false; (ROWS * COLS) as usize];
-        for i in self.mine().collect::<Vec<_>>() {
-            let o = self.g.persons[i].clone();
-            if o.status != Status::Free { continue; }
-            for r in (o.row - 35).max(0)..=(o.row + 35).min(ROWS - 1) { for c in (o.col - 35).max(0)..=(o.col + 35).min(COLS - 1) {
-                let ix = (c * ROWS + r) as usize;
-                if cells[ix] { continue; }
-                if can_see_pct((o.row, o.col), o.stance, o.attrs.vision, (r, c), p.stance, p.stealth, pct, &|a, b| self.g.tile(a, b)) { cells[ix] = true; }
-            } }
-        }
+        let obs: Vec<_> = self.mine().map(|i| &self.g.persons[i]).filter(|o| o.status == Status::Free).map(|o| ((o.row, o.col), o.stance, o.attrs.vision)).collect();
+        let mut cells = ctf_rules::vision_mode_cells(self.g.opts.shareware, side as u8, &obs, p.stance, p.stealth, self.g.opts.vision_pct[side], &|a, b| self.g.tile(a, b));
+        // only the squares inside the water round the map go dark
+        for c in 0..COLS { for r in 0..ROWS { if r == 0 || c == 0 || r == ROWS - 1 || c == COLS - 1 { cells[(c * ROWS + r) as usize] = true; } } }
         self.vision_cells = Some(cells); self.vision_pick = Some(p); self.vision_on = true; self.gmap = true;
+        // the view goes to the selected person (0x2913D, before the picture is drawn)
+        let q = &self.g.persons[self.sel]; self.scroll = ((q.row - VIEW / 2).clamp(-1, ROWS - VIEW), (q.col - VIEW / 2).clamp(0, COLS - VIEW));
     }
     pub fn end_vision(&mut self) { self.vision_on = false; self.vision_cells = None; self.gmap = false; }
 
@@ -83,7 +75,8 @@ impl App {
             match k {
                 Key::E => p.stealth = 2, Key::A => p.stealth = 1, Key::P => p.stealth = 0,
                 Key::S => p.stance = 0, Key::L => p.stance = 1, Key::W => p.stance = 2, Key::R => p.stance = 3,
-                Key::Enter => { let q = *p; self.vision_dlg = None; self.compute_vision(q); return; }
+                Key::Enter => { let q = *p; self.vision_dlg = None; self.show_vision(q); return; }
+                Key::H => { self.open_help(9); return; }
                 Key::Escape | Key::C => { self.vision_dlg = None; return; } // C = Cancel (original: C closed the dialog, Crawling is L)
                 Key::Down => p.stealth = p.stealth.saturating_sub(1), // original: Down moved Average -> Poor
                 Key::Up => p.stealth = (p.stealth + 1).min(2),
@@ -92,8 +85,9 @@ impl App {
         }
     }
     pub fn vision_click(&mut self, pt: (i32, i32)) {
-        if online::in_rect(OKB, pt) { if let Some(q) = self.vision_dlg.take() { self.compute_vision(q); } return; }
+        if online::in_rect(OKB, pt) { if let Some(q) = self.vision_dlg.take() { self.show_vision(q); } return; }
         if online::in_rect(CANCELB, pt) { self.vision_dlg = None; return; }
+        if online::in_rect(HELPB, pt) { self.open_help(9); return; }
         if let Some(p) = self.vision_dlg.as_mut() {
             for i in 0..3 { if online::in_rect(stealth_row(i), pt) { p.stealth = 2 - i as u8; } }
             for i in 0..4 { if online::in_rect(stance_row(i), pt) { p.stance = i as u8; } }

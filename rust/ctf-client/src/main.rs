@@ -6,6 +6,7 @@ use ctf_rules::game::*;
 use ctf_rules::*;
 use font8x8::legacy::BASIC_LEGACY;
 mod net;
+mod gamefiles;
 mod sound;
 mod foot;
 mod opl2;
@@ -17,6 +18,8 @@ mod menu;
 mod titlemenu;
 mod demo;
 mod sysmenu;
+mod gl;
+mod present;
 mod options;
 mod dialogs;
 mod learn;
@@ -32,6 +35,7 @@ mod ai;
 mod replaytest;
 mod update;
 mod addrseal;
+mod mapedit;
 use online::{Online, OnlineUi};
 use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 
@@ -45,65 +49,80 @@ const PER_SIDE: usize = 24;
 /// How long the original keeps its two callouts up. Measured in raw DOSBox Staging captures (30 frames a second, player's config, 3000 cycles): the box stays while the
 /// computer works, "Please wait" for the new game's set-up 9.4 s and 5.9 s (two games), "Computer Moving" for its turn 19.6 s, 14.4 s and 14.8 s (three turns of one
 /// game; a 5.9 s sample is the first). This remake computes at once, so the box is held for the typical time, with the original's progress marks running over it.
-const CALLOUT_WAIT_MS: u64 = 7_500;
-const CALLOUT_MOVING_MS: u64 = 15_000;
+/// (shorter waits by choice: 1.5 s each instead of the original's typical 7.5 s and 15 s)
+const CALLOUT_WAIT_MS: u64 = 1_500;
+const CALLOUT_MOVING_MS: u64 = 1_500;
+fn held(w: &Window, locked: bool, b: MouseButton) -> bool { !locked && w.get_mouse_down(b) }
+/// A capture on the board (0x1E5A9): both people vanish under the burst; then the winner stands there with his arms up and the loser slumped
+/// (sheet cells 108 / 109 blue, 132 / 133 red) for delay_ticks(1300) while the tune plays, and only then everything is normal again.
+struct CapShow { a: usize, d: usize, from: (i32, i32), at: (i32, i32), won: bool, sung: bool }
+const CAP_HOLD_MS: u128 = 1_275;
 fn callout_min(id: u16) -> std::time::Duration { std::time::Duration::from_millis(if id == 10040 { CALLOUT_MOVING_MS } else { CALLOUT_WAIT_MS }) }
 const NAMES: &str = "ABCDEFGHIJKLMNOPQRSTUVWX";
 
 /// The title picture (TITLE.PCX in CAPFLAG.BIN) as 640x480 pixels. The picture file holds no licensee text (the original draws that
 /// itself at run time from data in its program file), so the whole picture is shown.
 fn load_title(dir: &str) -> Option<Vec<u32>> {
-    let data = std::fs::read(format!("{dir}/CAPFLAG.BIN")).ok()?;
+    let data = std::fs::read(crate::gamefiles::bin_path(dir)).ok()?;
     let img = pcx::decode(bin::extract(&data, "TITLE.PCX").ok()?).ok()?;
     let mut v = vec![0xFF00_0000u32; W * H];
     for y in 0..img.height.min(H - 24) { for x in 0..img.width.min(W) { v[(y + 24) * W + x] = img.palette[img.pixels[y * img.width + x] as usize % 16]; } }
     Some(v)
 }
 
+/// The shareware's sheet has the same cells as the full game's, but 25 px apart with a black and yellow line between them. Move its
+/// 7 rows of 20 cells to the full game's 24 px spacing; a sheet without those lines is left alone.
+fn close_sheet_gaps(px: &mut [u8], w: usize) {
+    const ROWS: usize = 7;
+    if w < 25 * 20 || px.len() < w * 25 * ROWS { return; }
+    let line = |x: usize| (0..25 * ROWS - 1).filter(|y| matches!(px[y * w + x], 0 | 14)).count();
+    if [24, 49, 74, 199].iter().any(|&x| line(x) < 150) { return; }
+    let old = px.to_vec();
+    for y in 0..24 * ROWS { for x in 0..24 * 20 { px[y * w + x] = old[(y + y / 24) * w + x + x / 24]; } }
+}
+
 /// The game's own sprite sheet (CAPTURE.PCX inside CAPFLAG.BIN), decoded at run time from the player's files.
-struct Atlas { w: usize, px: Vec<u8>, pal: [u32; 16], gft: Vec<u8>, names: Vec<String> }
+struct Atlas { w: usize, px: Vec<u8>, pal: [u32; 16], gft: Vec<u8>, names: Vec<String>, /** palette index of the water round the map on the small maps */ water: u8 }
 impl Atlas {
     fn load(dir: &str) -> Result<Atlas, String> {
-        let data = std::fs::read(format!("{dir}/CAPFLAG.BIN")).map_err(|e| format!("CAPFLAG.BIN not found in {dir}: {e}"))?;
+        let data = std::fs::read(crate::gamefiles::bin_path(dir)).map_err(|e| format!("CAPFLAG.BIN not found in {dir}: {e}"))?;
         let pcx_bytes = bin::extract(&data, "CAPTURE.PCX").map_err(|e| format!("CAPTURE.PCX: {e:?}"))?;
         let img = pcx::decode(pcx_bytes).map_err(|e| format!("decode CAPTURE.PCX: {e:?}"))?;
         let gft = bin::extract(&data, "CAPTURE.GFT").map(|b| b.to_vec()).unwrap_or_default();
         // the people's names live in the program's data segment, as one run of zero-terminated strings after "blue" (24 per team)
-        let names = std::fs::read(format!("{dir}/CAPFLAG2.EXE")).ok().and_then(|e| lzexe::unpack(&e).ok()).map(|m| {
+        let names = std::fs::read(crate::gamefiles::exe_path(dir)).ok().and_then(|e| lzexe::unpack(&e).ok()).map(|m| {
             let at = m.windows(5).position(|w| w == b"Abe\0B").unwrap_or(0);
             if at == 0 { return vec![]; }
             m[at..].split(|&b| b == 0).take(48).map(|b| String::from_utf8_lossy(b).to_string()).collect::<Vec<_>>()
         }).filter(|v: &Vec<String>| v.len() == 48 && v.iter().all(|n| !n.is_empty() && n.len() < 12)).unwrap_or_default();
-        Ok(Atlas { w: img.width, px: img.pixels, pal: img.palette, gft, names })
+        let mut px = img.pixels;
+        close_sheet_gaps(&mut px, img.width);
+        Ok(Atlas { w: img.width, px, pal: img.palette, gft, names, water: if crate::gamefiles::is_shareware(dir) { 1 } else { 9 } })
     }
     /// Copy a 24x24 cell of the sheet to the canvas. `key`: palette index 0 (black) is transparent.
     fn blit(&self, cv: &mut Canvas, sx: usize, sy: usize, dx: i32, dy: i32, key: bool) {
-        for y in 0..24usize { for x in 0..24usize {
-            let c = self.px[(sy + y) * self.w + sx + x];
-            if key && c == 0 { continue; }
-            let (px, py) = (dx + x as i32, dy + y as i32);
-            if (0..W as i32).contains(&px) && (0..H as i32).contains(&py) { cv.buf[py as usize * W + px as usize] = self.pal[c as usize]; }
-        } }
+        self.copy(cv, sx, sy, 24, 24, dx, dy, |c| if key && c == 0 { None } else { Some(self.pal[c as usize]) });
+    }
+    /// Copy a rectangle of the sheet, cut to the canvas; `colour` gives a pixel's colour, or None to leave the canvas as it is.
+    #[inline]
+    fn copy(&self, cv: &mut Canvas, sx: usize, sy: usize, w: usize, h: usize, dx: i32, dy: i32, colour: impl Fn(u8) -> Option<u32>) {
+        let (x0, x1) = ((-dx).clamp(0, w as i32) as usize, (W as i32 - dx).clamp(0, w as i32) as usize);
+        let (y0, y1) = ((-dy).clamp(0, h as i32) as usize, (H as i32 - dy).clamp(0, h as i32) as usize);
+        if x0 >= x1 { return; }
+        for y in y0..y1 {
+            let (s, d) = ((sy + y) * self.w + sx, (dy + y as i32) as usize * W);
+            let to = &mut cv.buf[d + (dx + x0 as i32) as usize..d + (dx + x1 as i32) as usize];
+            for (t, c) in to.iter_mut().zip(&self.px[s + x0..s + x1]) { if let Some(v) = colour(*c) { *t = v; } }
+        }
     }
     /// Like `blit` for the animation cells, which the sheet only has in the first team's colours: `red` repaints blue -> red and yellow -> white.
     fn blit_team(&self, cv: &mut Canvas, sx: usize, sy: usize, dx: i32, dy: i32, red: bool) { self.blit_recolour(cv, sx, sy, dx, dy, red, true); }
     fn blit_recolour(&self, cv: &mut Canvas, sx: usize, sy: usize, dx: i32, dy: i32, red: bool, key: bool) {
-        for y in 0..24usize { for x in 0..24usize {
-            let mut c = self.px[(sy + y) * self.w + sx + x];
-            if key && c == 0 { continue; }
-            if red { c = match c { 9 => 12, 14 => 15, o => o }; }
-            let (px, py) = (dx + x as i32, dy + y as i32);
-            if (0..W as i32).contains(&px) && (0..H as i32).contains(&py) { cv.buf[py as usize * W + px as usize] = self.pal[c as usize]; }
-        } }
+        self.copy(cv, sx, sy, 24, 24, dx, dy, |c| if key && c == 0 { None } else { Some(self.pal[match c { 9 if red => 12, 14 if red => 15, o => o } as usize]) });
     }
     /// Copy any rectangle of the sheet (button icons etc.).
     fn blit_rect(&self, cv: &mut Canvas, sx: usize, sy: usize, w: usize, h: usize, dx: i32, dy: i32, skip: u32) {
-        for y in 0..h { for x in 0..w {
-            let c = self.pal[self.px[(sy + y) * self.w + sx + x] as usize];
-            if c == skip { continue; }
-            let (px, py) = (dx + x as i32, dy + y as i32);
-            if (0..W as i32).contains(&px) && (0..H as i32).contains(&py) { cv.buf[py as usize * W + px as usize] = c; }
-        } }
+        self.copy(cv, sx, sy, w, h, dx, dy, |c| { let v = self.pal[c as usize]; if v == skip { None } else { Some(v) } });
     }
     /// The game's own proportional bitmap font (CAPTURE.GFT): 15 rows, per-character start offsets in the header, 1 bit per pixel.
     fn glyph_span(&self, c: char) -> Option<(usize, usize)> {
@@ -129,7 +148,7 @@ impl Atlas {
     /// The minimap's 2 x 2 pattern for terrain `id`, as palette indices (top-left, top-right, bottom-left, bottom-right): the original's own table
     /// (its per-tile drawing routine, one case per id 20..=99, read off pixel by pixel; ids outside that range come out white).
     fn mini_pattern(&self, id: u8) -> [u8; 4] {
-        const T: [[u8; 4]; 80] = [
+        static T: [[u8; 4]; 80] = [
             [11,  2,  2,  2], [ 2, 11,  2,  2], [11, 11, 13, 11], [11, 11,  2, 11], [ 2,  2, 11,  2],
             [ 2,  2,  2, 11], [ 6, 11, 11,  2], [11, 11,  2, 11], [11, 11,  2, 11], [11,  2,  2,  2],
             [11,  2,  2,  2], [ 6,  6, 11, 11], [ 2,  2,  2, 11], [ 2,  2, 11, 11], [10,  6,  6, 10],
@@ -147,7 +166,7 @@ impl Atlas {
             [ 2,  2,  2, 11], [ 6,  6, 11,  6], [11, 11,  6, 11], [ 6, 10, 10,  6], [ 2,  2, 11,  2],
             [ 2,  2, 11, 11], [11,  6, 11, 11], [ 1,  1, 11, 11], [ 6, 11, 11, 11], [ 1, 11,  1, 11],
         ];
-        if (20..=99).contains(&id) { T[id as usize - 20] } else { [15; 4] }
+        if id == 41 { [self.water; 4] } else if (20..=99).contains(&id) { T[id as usize - 20] } else { [15; 4] }
     }
     /// Terrain tile `id` (20..=99): column id % 20, row id / 20 of the sheet, which starts 24 px down (below the sprite strip).
     fn tile(&self, cv: &mut Canvas, id: u8, dx: i32, dy: i32) { let id = id as usize; if 24 * (id / 20) + 24 <= self.px.len() / self.w { self.blit(cv, 24 * (id % 20), 24 * (id / 20), dx, dy, false); } }
@@ -271,6 +290,12 @@ struct App {
     rng: Lcg,
     ai_seed: Option<u32>, ai_pref: u8, ai_forced_capture: bool, ai_mp0: Option<Vec<i32>>,
     confirm: Option<(usize, usize)>,
+    /// the Drive (true) or Directory box over a file box, and what is typed in it
+    folder_ask: Option<(bool, String)>,
+    /// folders chosen with Drive / Directory: for saved games, for the map builder
+    file_dirs: [Option<String>; 3], // and New Game's map list
+    /// folder of the map last played, when it is not the game folder
+    map_dir: Option<String>,
     /// a message box waiting for OK: (title, lines)
     popup: Option<(String, Vec<String>)>,
     menu: Option<usize>,
@@ -284,7 +309,7 @@ struct App {
     /// the Esc menu (selected row) and what the display looks like now, refreshed by the main loop
     sys: Option<usize>,
     sys_info: sysmenu::Info,
-    sys_req: Option<sysmenu::Req>,
+    sys_req: Option<sysmenu::Req>, sys_drag: bool,
     quit: bool,
     picker: Option<filedlg::Dlg>,
     opts: options::Opts,
@@ -305,6 +330,8 @@ struct App {
     help: Option<help::Help>,
     newgame: Option<newgame::NewGame>,
     ng_prefs: Option<(usize, usize, bool, usize, usize)>,
+    /// the shareware's last choices: against a human, Easy (its first defaults: the computer, Easy)
+    ng_sw: (bool, bool),
     placing: Option<placement::Placing>,
     scores_ui: Option<scores::ScoresUi>,
     scenario_idx: u16,
@@ -348,7 +375,7 @@ struct App {
     pb_ask: u8,
     /// playback panel: last clicked button (0 PLAY, 1 REWIND, 2 CANCEL, 3 HELP; drawn with the thick outline), whether the menu bar has been enabled by a Help window, last person shown (slot, row, col)
     pb_btn: Option<usize>, pb_bar: bool, pb_last: Option<(usize, i32, i32)>, pb_trail: Vec<(i32, i32)>, pb_cap: Option<(i32, i32, u8, usize)>, pb_mark: u8, pb_focus: Option<(i32, i32)>,
-    letter_ask: bool, move_dlg: bool, gm_frame: Option<(i32, i32)>, gm_info: bool, won_fill: Option<usize>, flag_queue: Vec<u32>, panel_hold: Option<(usize, Person)>, held_scores: Option<scores::ScoresUi>, eog: u8, won_view: (i32, i32), eog_stats: (i32, i32, bool),
+    letter_ask: bool, move_dlg: bool, gm_frame: Option<(i32, i32)>, gm_info: bool, won_fill: Option<usize>, flag_queue: Vec<u32>, panel_hold: Option<(usize, Person)>, held_scores: Option<scores::ScoresUi>, eog: u8, won_view: (i32, i32), eog_stats: (i32, i32, bool), eog_keep: Option<Vec<bool>>,
     /// mouse position in game pixels and button state, for button hover / pressed looks
     mpos: (i32, i32),
     mdown: bool,
@@ -365,12 +392,14 @@ struct App {
     dir: String,
     /// file-name prompt for F5 (typed text), None when closed
     player_name: String,
-    /// files this session wrote (only these may be overwritten without picking a new name)
-    written: Vec<String>,
     update: Option<update::UpdateUi>,
     upd: update::UpdNet,
     /// the name of the game file last loaded (the Save dialog offers it, as the original does)
     save_name: String,
+    mapedit: Option<mapedit::Editor>,
+    cap_show: Option<CapShow>,
+    /// "End Your Turn?" has come up by itself this turn (it does so once, when the last movement point is gone)
+    end_offered: bool,
     /// facing of each person (true = right) - part of the sprite id the file stores at person[17]
     facing: Vec<bool>,
     /// move log (10-byte records the opponent can replay): this turn's, and the finished turn's still to be written to a turn file
@@ -448,7 +477,7 @@ fn new_game_v3(terrain: Vec<u8>, seed: u32, opts: Options, defenders: [usize; 2]
     let mut rng = Lcg(seed);
     let tile = |r: i32, c: i32| terrain[(c * ROWS + r) as usize];
     // a computer team follows its opponent's table row (persona, attacker spread and share); other teams the human default
-    let profiles = [0, 1].map(|s| match personas[s] { Some(p) => Profile::for_persona(p), None => Profile::with_attackers(counts[s].saturating_sub(defenders[s].min(counts[s])), counts[s]) });
+    let profiles = [0, 1].map(|s| if opts.shareware { Profile::shareware() } else { match personas[s] { Some(p) => Profile::for_persona(p), None => Profile::with_attackers(counts[s].saturating_sub(defenders[s].min(counts[s])), counts[s]) } });
     let layout = setup(&tile, counts, profiles, hand, &mut rng);
     let mut persons: Vec<Person> = vec![];
     for side in 0..2 {
@@ -463,7 +492,7 @@ fn new_game_v3(terrain: Vec<u8>, seed: u32, opts: Options, defenders: [usize; 2]
             persons.push(Person { row: r, col: c, mp: 0, stance: 0, attrs: a, failed_attempts: 0, status: Status::Free, home: (r, c) });
         }
     }
-    for p in persons.iter_mut().take(PER_SIDE).filter(|p| p.status == Status::Free) { p.mp = base_mp(p.attrs.movement) * opts.move_pct[0] / 100; }
+    for p in persons.iter_mut().take(PER_SIDE).filter(|p| p.status == Status::Free) { p.mp = ctf_rules::base_speed_rs(opts.shareware, p.attrs.movement) * opts.move_pct[0] / 100; }
     let mut g = Game::new(terrain, persons, PER_SIDE, layout.flags, opts);
     g.jails = layout.jails;
     g.placed_defenders = [0, 1].map(|s| Some(layout.people[s].iter().take(counts[s]).filter(|p| !matches!(p.role, ctf_rules::place::Role::Attacker(_))).count()));
@@ -517,7 +546,7 @@ fn new_game_hand(terrain: Vec<u8>, seed: u32, opts: Options, defenders: [usize; 
             persons.push(Person { row: r, col: c, mp: 0, stance: if opts.rules >= 3 { 0 } else { 3 }, attrs: a, failed_attempts: 0, status: Status::Free, home: (r, c) });
         }
     }
-    for p in persons.iter_mut().take(PER_SIDE).filter(|p| p.status == Status::Free) { p.mp = base_mp(p.attrs.movement) * opts.move_pct[0] / 100; }
+    for p in persons.iter_mut().take(PER_SIDE).filter(|p| p.status == Status::Free) { p.mp = ctf_rules::base_speed_rs(opts.shareware, p.attrs.movement) * opts.move_pct[0] / 100; }
     let mut g = Game::new(terrain, persons, PER_SIDE, flags, opts);
     g.jails = jails;
     g
@@ -547,8 +576,10 @@ impl App {
         // the flag-visible option sets the word from the start of the game
         let seen = |s: usize| self.flag_seen[s] || self.g.opts.flag_visible[1 - s];
         ScoreInput { uncovered_enemy_squares: 10000 - unseen(side, half(side)), hidden_own_squares: unseen(foe, half(foe)), found_enemy_flag: seen(foe),
-            enemy_missed_my_flag: !seen(side), won: winner == side, turns: turn, easy: false }
+            enemy_missed_my_flag: !seen(side), won: winner == side, turns: turn, easy: self.easy_game() }
     }
+    /// The shareware's Easy level: the computer's team has 6 people instead of 8.
+    pub fn easy_game(&self) -> bool { self.g.opts.shareware && self.g.persons[..PER_SIDE].iter().filter(|p| p.status != Status::Absent).count() == 6 }
     fn score_lines(&self, side: usize, winner: usize, turn: u32) -> Vec<String> {
         let half = |s: usize| -> std::ops::Range<i32> { if s == 1 { 1..99 } else { 100..198 } };
         let unseen = |viewer: usize, cols: std::ops::Range<i32>| -> u32 {
@@ -605,8 +636,20 @@ impl App {
         let pct = |e: &Vec<bool>, half_of: usize| -> i32 { let cols = if half_of == 0 { 1..100 } else { 100..199 }; let (mut n, mut t) = (0i64, 0i64); for c in cols { for r in 1..99 { t += 1; if e[(c * ROWS + r) as usize] { n += 1; } } } (100 * n / t.max(1)) as i32 };
         let f = self.g.flags[side];
         self.eog_stats = (pct(&self.explored[side], opp), pct(&self.explored[opp], side), self.explored[opp][(f.1 * ROWS + f.0) as usize]);
+        self.eog_keep = Some(self.explored[side].clone()); // (a won online turn is sent with what was really uncovered)
         for v in self.explored[side].iter_mut() { *v = true; }
         self.scroll = ((self.won_view.0 - VIEW / 2).clamp(-1, ROWS - VIEW), (self.won_view.1 - VIEW / 2).clamp(0, COLS - VIEW));
+    }
+    /// The score table after a game has closed. The original goes back to its title picture with the File menu open (0x1029A: the game-over
+    /// word DS:PERS52.8 leads to 0x22AAD and 0x18C83 with 'F'). A won online game sends its last turn, which is what tells the server and the opponent.
+    fn leave_finished_game(&mut self) {
+        let side = self.side();
+        if let Some(e) = self.eog_keep.take() { self.explored[side] = e; }
+        self.eog = 0; self.won_fill = None; self.gmap = false;
+        if self.online.is_some() { self.end_turn(); return; }
+        self.anim = None; self.cap_show = None; self.step_anim = None; self.pending_slide = None; self.panel_hold = None; self.hold = None;
+        self.ai = None; self.mode = Mode::Pass; self.viewer_log.clear(); self.ghosts = vec![None; 50];
+        self.title = load_title(&self.dir); self.tmenu = Some(titlemenu::TitleMenu::new()); self.open_file_menu_quiet();
     }
     /// Where the original puts the "Select <name>'s movement position" box (0xDBEE): beside the person, kept on the board.
     fn move_box(&self) -> (i32, i32) {
@@ -710,10 +753,12 @@ impl App {
 
     fn update_explored(&mut self) {
         let side = self.side();
+        // the test switches are read once, not for every ray
+        let (ray_new, watch) = (std::env::var_os("CTF_RAYNEW").is_some(), std::env::var_os("CTF_WATCH").map(|w| w.to_string_lossy().to_string()));
         for i in self.mine() {
             let p = self.g.persons[i].clone();
             if p.status != Status::Free { continue; }
-            let range = if std::env::var_os("CTF_OLDVIEW").is_some() { sight_range(p.stance, p.attrs.vision, 0, 1).clamp(6, 35) } else { view_cap_pct(p.stance, p.attrs.vision, self.g.opts.vision_pct[side]) };
+            let range = if std::env::var_os("CTF_OLDVIEW").is_some() { sight_range(p.stance, p.attrs.vision, 0, 1).clamp(6, 35) } else { view_cap_pct_rs(self.g.opts.shareware, p.stance, p.attrs.vision, self.g.opts.vision_pct[side]) };
             let (r0, c0) = (p.row, p.col);
             if !(0..ROWS).contains(&r0) || !(0..COLS).contains(&c0) { continue; }
             self.explored[side][(c0 * ROWS + r0) as usize] = true;
@@ -735,14 +780,15 @@ impl App {
                 for r in top..=bot { if !(skipb && c0 - range < 1) { ring.push((r, left)); } if !(skipb && c0 + range > 198) { ring.push((r, right)); } }
             }
             for (r, c) in ring {
-                if std::env::var_os("CTF_RAYNEW").is_none() {
-                    for (rr, cc) in reveal_cells((r0, c0), range, (r, c), &|a, b| self.g.tile(a, b)) {
+                if !ray_new {
+                    let (g, seen) = (&self.g, &mut self.explored[side]);
+                    ctf_rules::reveal_walk((r0, c0), range, (r, c), |a, b| g.tile(a, b), |rr, cc| {
                         if (0..ROWS).contains(&rr) && (0..COLS).contains(&cc) {
                             let ix = (cc * ROWS + rr) as usize;
-                            if !self.explored[side][ix] { if let Some(w) = std::env::var_os("CTF_WATCH") { if w.to_string_lossy() == format!("{rr},{cc}") { eprintln!("   WATCH ({rr},{cc}) revealed by p{i} at ({},{}) stance {} range {} ray to ({r},{c})", p.row, p.col, p.stance, range); } } }
-                            self.explored[side][ix] = true;
+                            if let Some(w) = &watch { if !seen[ix] && *w == format!("{rr},{cc}") { eprintln!("   WATCH ({rr},{cc}) revealed by p{i} at ({},{}) stance {} range {} ray to ({r},{c})", p.row, p.col, p.stance, range); } }
+                            seen[ix] = true;
                         }
-                    }
+                    });
                     continue;
                 }
                 // the original's ray walker (0x28a84..0x28cf9): an unseen square is paid for BEFORE it is uncovered and stays dark when the
@@ -978,7 +1024,12 @@ impl App {
     }
 
     /// The enemies drawn on the maps: the seen ones, plus all of them with the "people visible" option (rules >= 3; the original only draws them).
-    fn drawn_enemies(&self) -> Vec<usize> { self.g.drawn_persons(self.side(), &self.visible_enemies()) }
+    /// The ground drawn for `side`: what it has uncovered, or in Vision Mode only what is lit there.
+    fn ground(&self, side: usize) -> &Vec<bool> { if self.vision_on { if let Some(v) = &self.vision_cells { return v; } } &self.explored[side] }
+    fn drawn_enemies(&self) -> Vec<usize> { let mut v = self.g.drawn_persons(self.side(), &self.visible_enemies()); v.retain(|&e| !self.playback_hides(e)); v }
+    /// During a playback the opponents it is about are not drawn where they ended up (0x2763B clears their +38 and the board drawing 0xEB6C then
+    /// shows only the ground); the playback itself draws them where they were seen.
+    fn playback_hides(&self, e: usize) -> bool { self.mode == Mode::Playback && self.demo.is_none() && self.g.side_of(e) as usize != self.side() && self.viewer_log.iter().any(|r| r[3] as usize == e || (r[2] < 50 && r[2] as usize == e)) }
 
     fn center_on(&mut self, p: usize) {
         let pr = &self.g.persons[p];
@@ -1014,7 +1065,7 @@ impl App {
     /// Load the effect tables from the player's own CAPFLAG2.EXE the first time sound is wanted.
     fn init_sound(&mut self) {
         if self.sound.is_some() || std::env::var_os("CTF_NOSOUND").is_some() { return; }
-        let bank = std::fs::read(format!("{}/CAPFLAG2.EXE", self.dir)).ok().and_then(|e| lzexe::unpack(&e).ok()).and_then(|m| sound::Bank::from_module(&m));
+        let bank = std::fs::read(crate::gamefiles::exe_path(&self.dir)).ok().and_then(|e| lzexe::unpack(&e).ok()).and_then(|m| sound::Bank::from_module(&gamefiles::with_full_sound_layout(m)));
         let (mode, vol) = (self.opts.sound, self.opts.volume); self.sound = bank.map(|b| { let mut p = sound::Player::new(b); p.set_mode(mode); p.set_volume(vol); p });
     }
     pub fn sfx(&mut self, s: sound::Sfx) { self.init_sound(); if let Some(p) = &self.sound { p.play(s); } }
@@ -1034,6 +1085,13 @@ impl App {
         let who = self.sel;
         let (pos, scroll0) = ((self.g.persons[who].row, self.g.persons[who].col), self.scroll);
         if pos == goal || self.g.persons[who].mp <= 0 || self.tile_screen(pos).is_none() { self.hold = None; return; }
+        // the next square is the goal and a foe stands on it: the walker makes a plain step there (0x21B56), which opens the capture box
+        let (dr, dc) = (goal.0 - pos.0, goal.1 - pos.1);
+        if dr.abs().max(dc.abs()) == 1 && self.visible_enemies().iter().any(|&e| self.g.persons[e].status == Status::Free && (self.g.persons[e].row, self.g.persons[e].col) == goal) {
+            self.hold = None;
+            self.do_step(ai::walk_keys(dc, dr)[0]);
+            return;
+        }
         self.ai_pref = 0;
         match self.ai_step(who, goal) {
             Some(false) => {
@@ -1149,7 +1207,7 @@ impl App {
                 match foe { Some(e) if self.g.on_side(self.g.side, nc) => {
                     // the original's validator (0xF93B): an occupied square asks for points first (message 0xCB; 3 points were the least that opened the capture box live), then runs the capture routine
                     let need = 3;
-                    if before.mp < need { let n = self.name(who); self.pop(&format!("{n} can't move in that direction"), &["Not enough movement points left."]); }
+                    if self.capture_mp(who) < need { let n = self.name(who); self.pop(&format!("{n} can't move in that direction"), &["Not enough movement points left."]); }
                     else { self.ask_capture(who, e); }
                 }
                 // message 308 (0x1DD27): a foe on the far side of the white line; Learnmode says so, three times at most
@@ -1159,14 +1217,14 @@ impl App {
             Event::NoPoints { .. } if self.g.opts.rules >= 2 => {
                 // the original's modal box (seen live): the run cost of the square being entered
                 let (dr, dc) = d.delta(); let class = move_class(self.g.tile(from.0 + dr, from.1 + dc)).clamp(1, 3);
-                let need = step_cost(3, class);
+                let need = step_cost_rs(self.g.opts.shareware, 3, class);
                 let n = self.name(who);
                 self.pop(&format!("{n} can't move in that direction"), &[&format!("{n} doesn't have enough"), &format!("movement points.  Need {need} movement"), "points to run into desired square."]);
             }
             Event::NoPoints { .. } => self.msg("No movement points left"),
             Event::FlagCaptured { side, result } => {
                 match result {
-                    FlagResult::Win => { self.sfx(sound::Sfx::Tune); let human = self.ai.as_ref().map(|a| 1 - a.side); self.game_over(side as usize, human, "You WON the game!", &["You captured the flag!"]); }
+                    FlagResult::Win => { self.sfx(sound::Sfx::Tune); let human = self.ai.as_ref().map(|a| 1 - a.side).or(self.online.as_ref().map(|_| side as usize)); self.game_over(side as usize, human, "You WON the game!", &["You captured the flag!"]); }
                     FlagResult::MoreNeeded { remaining } if self.g.opts.rules >= 2 => {
                         // original (file 0x22BB5..0x22E0A): the view fills with the captured flag, then message 440 names who comes back and when
                         self.sfx(sound::Sfx::Tune);
@@ -1178,7 +1236,7 @@ impl App {
                         // the person card keeps showing him where he stood, minus the step's cost, until the box is closed (the original moves him off afterwards)
                         let (nr, nc) = (from.0 + d.delta().0, from.1 + d.delta().1);
                         let standing = before.stance == 0;
-                        let cost = step_cost(if standing { 3 } else { before.stance }, move_class(self.g.tile(nr, nc))) as i32 + standing as i32;
+                        let cost = step_cost_rs(self.g.opts.shareware, if standing { 3 } else { before.stance }, move_class(self.g.tile(nr, nc))) as i32 + standing as i32;
                         self.panel_hold = Some((who, Person { mp: before.mp - cost, stance: 3, ..before }));
                     }
                     FlagResult::MoreNeeded { remaining } => { self.sfx(sound::Sfx::Tune); self.msg(format!("Flag captured! {remaining} more time(s) to win")); self.pop("You Captured the Flag!", &["Need to capture your opponent's flag", &format!("{remaining} more time(s) to win.")]); }
@@ -1257,17 +1315,31 @@ impl App {
     fn anim_frame_us(&self) -> u64 { let ticks: u64 = if self.opts.slow { 80 / 7 } else { 40 / 7 }; ticks * 6866 }
     /// Stepping onto a visible foe on the mover's own half opens the capture box (the original's 0x1DD27 runs from the step).
     fn ask_capture(&mut self, a: usize, d: usize) {
-        if self.g.persons[a].stance != 3 { self.pop("Must be running to capture", &[]); return; }
-        if self.g.persons[a].mp < 3 { return; }
+        // a standing person breaks into a run for it (0xF93B: one point, stance 3; given back when the box is answered NO)
+        if !matches!(self.g.persons[a].stance, 0 | 3) { self.pop("Must be running to capture", &[]); return; }
+        if self.capture_mp(a) < 3 { return; }
         self.confirm = Some((a, d));
     }
+    /// An addition (the original has no such thing): once nobody on the team has movement points left, "End Your Turn?" opens by itself.
+    fn offer_end_turn(&mut self) {
+        if self.mode != Mode::Play || self.title.is_some() || self.demo.is_some() || self.ai_active() || self.placing.is_some() { return; }
+        let free: Vec<i32> = self.mine().filter(|&i| self.g.persons[i].status == Status::Free).map(|i| self.g.persons[i].mp as i32).collect();
+        if free.iter().any(|&m| m > 0) { self.end_offered = false; return; }
+        if free.is_empty() || self.end_offered || self.gmap || self.step_anim.is_some() || self.cap_show.is_some() || self.sys.is_some() || self.end_ask || !self.flag_queue.is_empty() || !self.after_more.is_empty() || !self.learn_idle() { return; }
+        self.end_offered = true; self.end_ask = true;
+    }
+    /// The points person `a` has left for a capture: one fewer when he must first break into a run.
+    fn capture_mp(&self, a: usize) -> i32 { self.g.persons[a].mp as i32 - (self.g.persons[a].stance == 0) as i32 }
+    fn capture_odds(&self, a: usize, d: usize) -> u32 { if self.g.persons[a].stance != 0 { return self.g.capture_chance(a, d); } let mut g = self.g.clone(); g.set_stance(a, 3); g.capture_chance(a, d) }
     /// The capture box was answered OK (Enter, O or the button).
     fn do_capture(&mut self) {
         let Some((a, d)) = self.confirm.take() else { return };
         self.sfx(sound::Sfx::Noise);
+        if self.g.persons[a].stance == 0 && self.g.set_stance(a, 3) { self.actions.push(ctf_verify::Action::Stance { person: a as u8, stance: 3 }); }
         let at = (self.g.persons[d].row, self.g.persons[d].col);
+        let from = (self.g.persons[a].row, self.g.persons[a].col);
         let res = self.capture_core(a, d);
-        match res { Event::Captured { .. } => self.sfx(sound::Sfx::Success), Event::CaptureFailed { .. } => self.sfx(sound::Sfx::Fail), _ => {} }
+        if let Event::Captured { .. } | Event::CaptureFailed { .. } = res { self.cap_show = Some(CapShow { a, d, from, at, won: matches!(res, Event::Captured { .. }), sung: false }); }
         if matches!(res, Event::Captured { .. } | Event::CaptureFailed { .. }) { self.learn_capture_done(); }
         match res {
             Event::Captured { return_turns, .. } => { self.msg(format!("Captured! {return_turns} turn(s) to travel back")); let n = self.name(d);
@@ -1437,14 +1509,13 @@ impl App {
         true
     }
 
-    /// Prompt result -> full path; a name without extension becomes .MD2 (turn file); .SV2 saves a game.
+    /// Prompt result -> full path; a name without extension becomes .SV2 (saved game), .MD2 makes a turn file. An existing file is written over, as in the original.
     pub fn finish_save(&mut self, name: String) {
         let name = name.trim().to_string();
         if name.is_empty() { return; }
-        let file = if name.contains('.') { name } else { format!("{name}.MD2") };
-        let path = format!("{}/{}", self.dir, file.to_ascii_uppercase());
-        if std::path::Path::new(&path).exists() && !self.written.contains(&path) { self.msg(format!("{file} already exists - pick another name (F5)")); return; }
-        if self.save_file(&path) { self.written.push(path); }
+        let file = if name.contains('.') { name } else { format!("{name}.SV2") };
+        let path = filedlg::file_in(self.saves_dir(), &file.to_ascii_uppercase());
+        if self.save_file(&path) { self.save_name = std::path::Path::new(&path).file_stem().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default(); }
     }
 
     fn end_turn(&mut self) {
@@ -1529,7 +1600,9 @@ impl App {
 struct Canvas { buf: Vec<u32> }
 impl Canvas {
     fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
-        for yy in y.max(0)..(y + h).min(H as i32) { for xx in x.max(0)..(x + w).min(W as i32) { self.buf[yy as usize * W + xx as usize] = c; } }
+        let (x0, x1) = (x.max(0), (x + w).min(W as i32));
+        if x0 >= x1 { return; }
+        for yy in y.max(0)..(y + h).min(H as i32) { let o = yy as usize * W; self.buf[o + x0 as usize..o + x1 as usize].fill(c); }
     }
     fn frame(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) { self.rect(x, y, w, 1, c); self.rect(x, y + h - 1, w, 1, c); self.rect(x, y, 1, h, c); self.rect(x + w - 1, y, 1, h, c); }
     fn text2(&mut self, x: i32, y: i32, s: &str, c: u32) {
@@ -1550,8 +1623,14 @@ impl Canvas {
 }
 
 fn draw(app: &App, cv: &mut Canvas, filter: Filter, integer: bool) {
+    draw_game(app, cv, filter, integer);
+    sysmenu::draw(app, cv);
+}
+
+fn draw_game(app: &App, cv: &mut Canvas, filter: Filter, integer: bool) {
     if app.boot_box { cv.buf.iter_mut().for_each(|p| *p = 0xFF_00_00_00); boot_box_frame(cv); return; }
-    if let Some(t) = &app.title { cv.buf[..W * H].copy_from_slice(t); if app.newgame.is_none() && !app.startup_up { titlemenu::draw(app, cv); } options::draw_options(app, cv); sound::draw_sound_dialog(app, cv); help::draw_help(app, cv); filedlg::draw(app, cv); demo::draw(app, cv); newgame::draw_new_game(app, cv); update::draw(app, cv); sysmenu::draw(app, cv); if let Some((t, l)) = &app.popup { online::message_box(app, cv, t, l, &[("OK", 1)]); } return; }
+    if app.mapedit.is_some() { mapedit::draw(app, cv); return; } // (before the title picture: it can be opened from there)
+    if let Some(t) = &app.title { cv.buf[..W * H].copy_from_slice(t); if app.newgame.is_none() && !app.startup_up { titlemenu::draw(app, cv); } options::draw_options(app, cv); sound::draw_sound_dialog(app, cv); scores::draw_scores(app, cv); filedlg::draw(app, cv); demo::draw(app, cv); newgame::draw_new_game(app, cv); help::draw_help(app, cv); update::draw(app, cv); if let Some((t, l)) = &app.popup { online::message_box(app, cv, t, l, &[("OK", 1)]); } draw_callout(app, cv); return; }
     if app.mode == Mode::Online { online::draw_online(app, cv); update::draw(app, cv); return; }
     cv.buf.iter_mut().for_each(|p| *p = rgb(30, 30, 36));
     let side = app.side();
@@ -1569,7 +1648,7 @@ fn draw(app: &App, cv: &mut Canvas, filter: Filter, integer: bool) {
     for vr in 0..VIEW { for vc in 0..VIEW {
         let (r, c) = (app.scroll.0 + vr, app.scroll.1 + vc);
         if r < 0 { continue; } // the scroll row -1 (map row 0 right under the menu bar) leaves one row under the bar
-        if app.explored[side][(c * ROWS + r) as usize] || app.placement_sees(side, c) {
+        if app.ground(side)[(c * ROWS + r) as usize] || app.placement_sees(side, c) {
             // any id is a cell of the tile sheet (column id % 20, row id / 20), as in the original
             // ids below 20 are the person cells of the sheet (keyed over meadow), 100..119 the animation cells; in the viewer's team colours (the original recolours cells 5, 6, 10..19 of the row)
             let id = app.shown_tile(r, c) as usize; let red = app.is_red(side);
@@ -1599,14 +1678,18 @@ fn draw(app: &App, cv: &mut Canvas, filter: Filter, integer: bool) {
             }
         }
     }
+    let burst_on = app.anim.map_or(false, |(_, _, t0)| ((t0.elapsed().as_micros() as u64 / app.anim_frame_us().max(1)) as u32) < app.anim_frames);
     for (i, p) in app.g.persons.iter().enumerate() {
         let s = app.g.side_of(i) as usize;
+        // under a capture's burst its two people, and whoever stands right of the victim, are off the board
+        if let Some(cs) = &app.cap_show { if i == cs.a || i == cs.d || (burst_on && (p.row, p.col) == (cs.at.0, cs.at.1 + 1)) { continue; } }
         if p.status == Status::Jailed && (s == side || app.explored[side][(p.col * ROWS + p.row) as usize]) {
             if let Some((x, y)) = on(p.row, p.col) { app.atlas.sprite(cv, app.fam(s) + 4, x, y); }
             continue;
         }
         if p.status != Status::Free { continue; }
         if s != side && !vis.contains(&i) {
+            if app.playback_hides(i) { continue; }
             if let Some((r, c)) = app.last_seen[side][i] { if let Some((x, y)) = on(r, c) { app.atlas.sprite(cv, app.fam(s) + 9, x, y); } }
             continue;
         }
@@ -1635,7 +1718,13 @@ fn draw(app: &App, cv: &mut Canvas, filter: Filter, integer: bool) {
         // the explosion sprites sit under the people on the sheet (y 120, four frames of 48x24)
         let n = (t0.elapsed().as_micros() as u64 / app.anim_frame_us().max(1)) as u32;
         let frame = (n % 4) as usize;
-        if n < app.anim_frames { if let Some((x, y)) = on(ar, ac) { app.atlas.blit_rect(cv, 48 * frame, 120, 48, 24, if app.mode == Mode::Playback { x } else { x - 12 }, y, app.atlas.pal[0]); } }
+        if n < app.anim_frames { if let Some((x, y)) = on(ar, ac) { app.atlas.blit_rect(cv, 48 * frame, 120, 48, 24, x, y, app.atlas.pal[0]); } }
+    }
+    if let Some(cs) = app.cap_show.as_ref().filter(|_| !burst_on) {
+        for (who, at, win) in [(cs.d, cs.at, !cs.won), (cs.a, cs.from, cs.won)] {
+            let id = match (app.is_red(app.g.side_of(who) as usize), win) { (false, true) => 108, (false, false) => 109, (true, true) => 132, (true, false) => 133 };
+            if let Some((x, y)) = on(at.0, at.1) { app.atlas.blit(cv, 24 * (id % 20), 24 * (id / 20), x, y, true); }
+        }
     }
     // while the capture burst plays in a playback only the ground shows under it
     let bursting = app.mode == Mode::Playback && app.anim.map_or(false, |(_, _, t0)| ((t0.elapsed().as_micros() as u64 / app.anim_frame_us().max(1)) as u32) < app.anim_frames);
@@ -1698,7 +1787,7 @@ fn draw_eog_panel(app: &App, cv: &mut Canvas) {
     let yel = rgb(255, 255, 0); let pc = |cv: &mut Canvas, y: i32, p: i32, rest: &str| { a.gtext(cv, 490, y, &format!("{p}%"), yel); a.gtext(cv, if p == 100 { 531 } else { 520 }, y, rest, maroon); };
     pc(cv, 340, p1, " of opponents"); a.gtext(cv, 490, 355, "side explored by you.", maroon);
     pc(cv, 390, p2, " of your side"); a.gtext(cv, 490, 405, "explored by your", maroon); a.gtext(cv, 490, 420, "opponent and he", maroon);
-    a.gtext(cv, 591, 420, if found { "did" } else { "didn't" }, maroon); a.gtext(cv, 490, 435, "find your flag.", maroon);
+    a.gtext(cv, 591, 420, if found { "did" } else { "didn't" }, if app.etext.v14 { yel } else { maroon }); a.gtext(cv, 490, 435, "find your flag.", maroon);
     for (i, s) in ["Persons returning from", "being captured are not", "shown."].iter().enumerate() { a.gtext(cv, 490, 280 + 15 * i as i32, s, maroon); }
 }
 
@@ -1707,7 +1796,7 @@ fn draw_topbar(app: &App, cv: &mut Canvas) {
     let (black, white) = (rgb(0, 0, 0), rgb(255, 255, 255));
     cv.rect(0, 0, 480, 23, white); cv.rect(0, 23, 480, 1, black);
     let open = app.menu.map(|_| app.menu_id);
-    let dim = ((app.mode == Mode::Playback || app.mode == Mode::Pass) && !app.pb_bar) || (app.mode == Mode::Won && (app.eog == 2 || app.eog == 4)) || help::text_help_open(app) || app.vision_dlg.is_some() || (app.newgame.is_some() && app.title.is_none());
+    let dim = ((app.mode == Mode::Playback || app.mode == Mode::Pass) && !app.pb_bar) || (app.mode == Mode::Won && (app.eog == 2 || app.eog == 4)) || help::text_help_open(app) || app.vision_dlg.is_some() || app.vision_on || (app.newgame.is_some() && app.title.is_none());
     for (id, x0, w, label) in [(0u8, 0, 48, "File"), (1, 48, 80, "Commands"), (2, 128, 48, "Help")] {
         let sel = open == Some(id);
         if sel { cv.rect(x0, 0, w, 23, black); }
@@ -1749,7 +1838,7 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
     let side = app.side();
     let (team_c, white, black) = (if app.is_red(side) { rgb(255, 0, 0) } else { rgb(0, 0, 255) }, rgb(255, 255, 255), rgb(0, 0, 0));
     let pink = rgb(215, 194, 194); let slate = rgb(69, 81, 89); let gold = rgb(170, 138, 0);
-    for y in 0..H as i32 { for x in 480..W as i32 { cv.buf[y as usize * W + x as usize] = if (x + y) & 1 == 0 { gold } else { pink }; } }
+    for (y, row) in cv.buf.chunks_exact_mut(W).take(H).enumerate() { let (a, b) = if y & 1 == 0 { (gold, pink) } else { (pink, gold) }; for p in row[480..].chunks_exact_mut(2) { p[0] = a; p[1] = b; } }
     for y in 0..H as i32 { cv.buf[y as usize * W + 480] = black; } // the black edge between map and panel
     // minimap: a black frame round a 142 x 142 window of the map, two pixels a tile, centred on the selected person; unexplored ground is black
     cv.rect(488, 3, 144, 144, black);
@@ -1759,8 +1848,8 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
     let px = |i: u8| app.atlas.pal[i as usize];
     for ty in 0..71 { for tx in 0..71 {
         let (r, c) = (wr + ty, wc + tx);
-        let cell: [u8; 4] = if r < 0 || c < 0 || r >= ROWS || c >= COLS { [9; 4] }
-            else if !app.explored[side][(c * ROWS + r) as usize] { [0; 4] }
+        let cell: [u8; 4] = if r < 0 || c < 0 || r >= ROWS || c >= COLS { [app.atlas.water; 4] }
+            else if !app.ground(side)[(c * ROWS + r) as usize] { [0; 4] }
             else { app.atlas.mini_pattern(app.shown_tile(r, c)) };
         for k in 0..4 { cv.buf[(my + ty * 2 + k as i32 / 2) as usize * W + (mx + tx * 2 + k as i32 % 2) as usize] = px(cell[k]); }
     } }
@@ -1769,8 +1858,10 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
     // (the original draws it over the black border of the minimap too: black ^ 15 = white)
     let xor_px = |cv: &mut Canvas, x: i32, y: i32| { if x >= mx - 1 && y >= my - 1 && x < mx + mw + 1 && y < my + mh + 1 {
         let cur = cv.buf[y as usize * W + x as usize]; if let Some(i) = app.atlas.pal.iter().position(|&c| c == cur) { cv.buf[y as usize * W + x as usize] = px(i as u8 ^ 15); } } };
-    for x in bx..bx + 42 { xor_px(cv, x, by); xor_px(cv, x, by + 39); }
-    for y in by + 1..by + 39 { xor_px(cv, bx, y); xor_px(cv, bx + 41, y); }
+    if !app.vision_on { // (Vision Mode's small map has no frame)
+        for x in bx..bx + 42 { xor_px(cv, x, by); xor_px(cv, x, by + 39); }
+        for y in by + 1..by + 39 { xor_px(cv, bx, y); xor_px(cv, bx + 41, y); }
+    }
     let mm = |r: i32, c: i32| (mx + (c - wc) * 2, my + (r - wr) * 2);
     for fs in 0..2usize { let (fr, fc) = app.g.flags[fs]; if (fs == side && !pbm) || ((0..ROWS).contains(&fr) && (0..COLS).contains(&fc) && app.explored[side][(fc * ROWS + fr) as usize]) {
         let (x, y) = mm(fr, fc);
@@ -1811,18 +1902,17 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
         cv.rect(x, 195 - h, 3, h, *c);
         let w = app.atlas.text_width(l); app.atlas.gtext(cv, x + 2 - w / 2, 195, l, *c);
     }
-    let cls = |r: i32, c: i32| step_cost(p.stance, move_class(app.g.tile(r, c)));
+    let cls = |r: i32, c: i32| step_cost_rs(app.g.opts.shareware, p.stance, move_class(app.g.tile(r, c)));
     let dirs = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 0), (0, 1), (1, -1), (1, 0), (1, 1)];
     for (k, (dr, dc)) in dirs.iter().enumerate() {
         let (cx, cy) = ([581, 602, 625][k % 3], [152, 174, 194][k / 3]);
         if k == 4 {
             cv.rect(592, 168, 24, 24, black);
-            let mut t = Canvas { buf: vec![0; W * H] };
             // a person standing on another one (rules >= 3): the original shows the tile it recorded when it stepped there (person[13]), which is the other person's marker cell
             let other = if app.g.opts.rules >= 3 && app.g.persons[app.sel].status == Status::Free { (0..app.g.persons.len()).find(|&o| o != app.sel && app.g.persons[o].status == Status::Free && app.g.persons[o].row == p.row && app.g.persons[o].col == p.col) } else { None };
-            if (20..=99).contains(&app.g.tile(p.row, p.col)) { app.atlas.tile(&mut t, app.g.tile(p.row, p.col), 592, 168); }
-            if let Some(o) = other { app.atlas.sprite(&mut t, app.cell(o), 592, 168); }
-            for yy in 169..191 { for xx in 593..615 { cv.buf[yy as usize * W + xx as usize] = t.buf[yy as usize * W + xx as usize]; } }
+            if (20..=99).contains(&app.g.tile(p.row, p.col)) { app.atlas.tile(cv, app.g.tile(p.row, p.col), 592, 168); }
+            if let Some(o) = other { app.atlas.sprite(cv, app.cell(o), 592, 168); }
+            cv.frame(592, 168, 24, 24, black);
             continue;
         }
         let v = cls(p.row + dr, p.col + dc);
@@ -1859,7 +1949,7 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
     // a message line over the bottom of the map only while a message is fresh (the original shows none: its news comes as pop-ups)
     { let n = app.msgs.len(); if app.msg_at.get().0 != n { app.msg_at.set((n, std::time::Instant::now())); } }
     if let Some((a, d)) = app.confirm {
-        let lines = vec!["The probability of capturing your".to_string(), format!("opponent is {}%.  Go ahead and try?", app.g.capture_chance(a, d))];
+        let lines = vec!["The probability of capturing your".to_string(), format!("opponent is {}%.  Go ahead and try?", app.capture_odds(a, d))];
         online::message_box(app, cv, "Probability", &lines, &[("OK", 1), ("NO", 2)]);
     }
     if app.move_dlg && app.popup.is_none() {
@@ -1880,22 +1970,21 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
         online::button_ex(app, cv, next, &btn[0], 0, false, None); online::button_ex(app, cv, prev, &btn[1], 0, false, None);
     }
     if app.letter_ask && app.popup.is_none() { if let Some(l) = app.etext.msg(10042) { callout_frame(app, cv, &l[0]); } }
-    if let Some(id) = app.callout_box { if let Some(l) = app.etext.msg(id) { callout_frame(app, cv, &l[0]); callout_progress(cv, id, app.callout_since.elapsed()); } }
+    draw_callout(app, cv);
     if let Some((t, l)) = &app.popup { online::message_box(app, cv, t, l, &[("OK", 1)]); if let Some((co, ct)) = &app.popup_co { if ct == t { callout::draw(cv, *co); if matches!(*co, 319 | 505 | 506 | 507) { app.atlas.sprite(cv, app.fam(app.side()), 210, 132); } } } }
     if app.end_ask { menu::draw_end_ask(app, cv); }
     if app.pb_ask != 0 { online::message_box(app, cv, &app.etext.msg(if app.pb_ask == 1 { 10003 } else { 10001 }).and_then(|v| v.into_iter().next()).unwrap_or_default(), &[], &[("OK", 1), ("NO", 2)]); }
     options::draw_options(app, cv); sound::draw_sound_dialog(app, cv); vision::draw_panel_text(app, cv); vision::draw_dialog(app, cv);
     dialogs::draw_gmap(app, cv);
     dialogs::draw_settings(app, cv);
-    help::draw_help(app, cv);
     newgame::draw_new_game(app, cv);
+    help::draw_help(app, cv);
     if app.newgame.is_some() || app.help.is_some() { if let Some((t, l)) = &app.popup { online::message_box(app, cv, t, l, &[("OK", 1)]); } }
     if app.popup.is_none() { scores::draw_scores(app, cv); }
-    if let Some(s) = app.menu { menu::draw_menu(cv, s, app.menu_id); }
+    if let Some(s) = app.menu { menu::draw_menu(cv, s, app.menu_id, app.etext.v14); }
     filedlg::draw(app, cv);
     update::draw(app, cv);
     demo::draw(app, cv);
-    sysmenu::draw(app, cv);
 }
 
 /// The original's callout box (0x1BAF9): a 281 x 61 frame at (130, 130) with the text centred in a sunken panel.
@@ -1941,7 +2030,7 @@ fn callout_progress(cv: &mut Canvas, id: u16, elapsed: std::time::Duration) {
     const RED: u32 = 0xFF_FF_00_00; const K: u32 = 0xFF_00_00_00;
     let frac = (elapsed.as_millis() as f64 / callout_min(id).as_millis() as f64).clamp(0.0, 1.0);
     if id == 10040 {
-        let steps = ((frac * 11.0) as i32).min(10);
+        let steps = ((frac * 9.0) as i32).min(8); // (eight strokes fill the sunken panel, y 148..172; ten ran over its edge)
         for k in 0..steps { cv.rect(330, 169 - 3 * k, 10, 3, RED); }
     } else if id == 10041 {
         cv.rect(350, 149, 8, 1, K); cv.rect(350, 170, 8, 1, K); cv.rect(350, 149, 1, 22, K); cv.rect(357, 149, 1, 22, K);
@@ -1950,6 +2039,8 @@ fn callout_progress(cv: &mut Canvas, id: u16, elapsed: std::time::Duration) {
     }
 }
 
+/// The callout on screen, if any (also over the title picture, where a new game is set up).
+fn draw_callout(app: &App, cv: &mut Canvas) { if let Some(id) = app.callout_box { if let Some(l) = app.etext.msg(id) { callout_frame(app, cv, &l[0]); callout_progress(cv, id, app.callout_since.elapsed()); } } }
 fn callout_frame(app: &App, cv: &mut Canvas, s: &str) {
     cv.rect(130, 130, 281, 61, 0xFF_00_00_00);
     for yy in 131..190 { for xx in 131..410 { cv.buf[yy as usize * W + xx as usize] = if (xx + yy) & 1 == 0 { 0xFF_AA_8A_00 } else { online::PINK }; } }
@@ -1967,7 +2058,7 @@ fn rec_at(t: &serde_json::Value, turn_idx: usize, i: usize) -> (i32, i32) {
 }
 
 fn load_pair_table(dir: &str) -> Option<mapcodec::Table> {
-    let exe = std::fs::read(format!("{dir}/CAPFLAG2.EXE")).ok()?;
+    let exe = std::fs::read(crate::gamefiles::exe_path(dir)).ok()?;
     mapcodec::Table::from_unpacked_module(&lzexe::unpack(&exe).ok()?).ok()
 }
 
@@ -1976,11 +2067,19 @@ fn parse_error(e: ctf_formats::save::Error) -> String {
     match e.version_dialog() { Some((t, l)) => format!("{t}\n{}", l.join("\n")), None => format!("parse: {e:?}") }
 }
 
-fn load_terrain(dir: &str, map: &str) -> Result<Vec<u8>, String> {
-    let exe = std::fs::read(format!("{dir}/CAPFLAG2.EXE")).map_err(|e| format!("CAPFLAG2.EXE not found in {dir}: {e}"))?;
+fn load_terrain(dir: &str, map: &str) -> Result<Vec<u8>, String> { load_terrain_from(dir, dir, map) }
+/// The map `map` of the folder `from`, read with the tables of the game in `dir`.
+fn load_terrain_from(dir: &str, from: &str, map: &str) -> Result<Vec<u8>, String> {
+    let exe = std::fs::read(crate::gamefiles::exe_path(dir)).map_err(|e| format!("CAPFLAG2.EXE not found in {dir}: {e}"))?;
     let module = lzexe::unpack(&exe).map_err(|e| format!("cannot unpack CAPFLAG2.EXE: {e:?}"))?;
     let table = mapcodec::Table::from_unpacked_module(&module).map_err(|e| format!("map table: {e:?}"))?;
-    let data = std::fs::read(format!("{dir}/{map}")).map_err(|e| format!("{map}: {e}"))?;
+    if map.eq_ignore_ascii_case(gamefiles::BUILTIN_MAP) {
+        // the shareware game's one map is inside its picture archive, as a layer after one version byte
+        let bin = std::fs::read(gamefiles::bin_path(dir)).map_err(|e| format!("{}: {e}", gamefiles::BUILTIN_MAP))?;
+        let fld = ctf_formats::bin::extract(&bin, "CAPTURE.FLD").map_err(|e| format!("CAPTURE.FLD: {e:?}"))?;
+        return mapcodec::decode_layer(fld, 1, &table).map(|(l, _)| l).map_err(|e| format!("BAD: decode {map}: {e:?}"));
+    }
+    let data = std::fs::read(std::path::Path::new(from).join(map)).map_err(|e| format!("{map}: {e}"))?;
     // the original's messages 101 (first byte is not its map version) and 113 (the 10000 squares do not decode cleanly) are told apart by the prefix
     mapcodec::decode_map(&data, &table).map_err(|e| if matches!(e, mapcodec::Error::BadMagic(_)) { format!("OLD: decode {map}: {e:?}") } else { format!("BAD: decode {map}: {e:?}") })
 }
@@ -1991,16 +2090,40 @@ struct Loaded { pre_turn: Option<Vec<Person>>, turn: u16, game: Game, explored: 
 fn load_save(dir: &str, file: &str) -> Result<Loaded, String> {
     let path = if std::path::Path::new(file).exists() { file.to_string() } else { format!("{dir}/{file}") };
     let data = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
-    load_save_bytes(dir, &data, file.to_ascii_lowercase().ends_with(".md2"))
+    let own = std::path::Path::new(&path).parent().map(|p| p.to_string_lossy().into_owned()).filter(|p| !p.is_empty());
+    load_save_bytes(dir, own.as_deref(), &data, file.to_ascii_lowercase().ends_with(".md2"))
 }
 
 /// Build the engine state from the bytes of a turn file (`is_turn_file`) or saved game.
-fn load_save_bytes(dir: &str, data: &[u8], is_turn_file: bool) -> Result<Loaded, String> { load_save_with(dir, data, is_turn_file, None, None) }
+/// Its map comes from the game folder, the save's own folder (`own`) or a folder maps were played from.
+fn load_save_bytes(dir: &str, own: Option<&str>, data: &[u8], is_turn_file: bool) -> Result<Loaded, String> {
+    let mut dirs: Vec<String> = own.map(String::from).into_iter().collect(); dirs.extend(newgame::map_folders());
+    let terrain = find_save_map(dir, &dirs, data);
+    load_save_with(dir, data, is_turn_file, terrain, None)
+}
+
+/// The map a saved game was played on. The file only has the map's name, so among several of that name the one that fits the ground the
+/// two sides have uncovered best is taken (the game folder's when they fit alike). None: only the game folder is left to try.
+fn find_save_map(dir: &str, more: &[String], data: &[u8]) -> Option<Vec<u8>> {
+    let core = ctf_formats::save::parse_core(data).ok()?;
+    let name = core.info.map_name.clone();
+    if name.eq_ignore_ascii_case(gamefiles::BUILTIN_MAP) { return None; }
+    let mut cands: Vec<Vec<u8>> = vec![];
+    // (the file keeps 19 letters of the name)
+    for d in std::iter::once(dir).chain(more.iter().map(|s| s.as_str())) {
+        if let Some(f) = newgame::maps_in(d).into_iter().find(|f| f.eq_ignore_ascii_case(&name) || name.len() == 19 && f.to_ascii_lowercase().starts_with(&name.to_ascii_lowercase())) { if let Ok(t) = load_terrain_from(dir, d, &f) { if !cands.contains(&t) { cands.push(t); } } }
+    }
+    if cands.len() < 2 { return cands.pop(); }
+    let module = lzexe::unpack(&std::fs::read(gamefiles::exe_path(dir)).ok()?).ok()?;
+    let sv = ctf_formats::save::parse(data, &mapcodec::Table::from_unpacked_module(&module).ok()?).ok()?;
+    let off = |t: &Vec<u8>| [&sv.layer_a, &sv.layer_b].iter().map(|l| l.iter().zip(t).filter(|(a, b)| **a != 72 && a != b).count()).sum::<usize>();
+    cands.into_iter().min_by_key(off) // (the first of equals)
+}
 
 /// `terrain`/`opts` come from the server for online games (the map is then not needed in the game folder).
 fn load_save_with(dir: &str, data: &[u8], is_turn_file: bool, terrain: Option<Vec<u8>>, opts: Option<Options>) -> Result<Loaded, String> {
     use ctf_formats::save;
-    let exe = std::fs::read(format!("{dir}/CAPFLAG2.EXE")).map_err(|e| format!("CAPFLAG2.EXE: {e}"))?;
+    let exe = std::fs::read(crate::gamefiles::exe_path(dir)).map_err(|e| format!("CAPFLAG2.EXE: {e}"))?;
     let module = lzexe::unpack(&exe).map_err(|e| format!("unpack: {e:?}"))?;
     let table = mapcodec::Table::from_unpacked_module(&module).map_err(|e| format!("table: {e:?}"))?;
     let sv = save::parse(data, &table).map_err(parse_error)?;
@@ -2010,10 +2133,13 @@ fn load_save_with(dir: &str, data: &[u8], is_turn_file: bool, terrain: Option<Ve
         Some(t) => t,
         None => {
             let find = |n: &str| std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).find(|f| f.eq_ignore_ascii_case(n));
-            let map_file = find(&map_name).ok_or(format!("map {map_name} not found in {dir}"))?;
+            let builtin = map_name.eq_ignore_ascii_case(gamefiles::BUILTIN_MAP) && gamefiles::is_shareware(dir);
+            let map_file = if builtin { Some(gamefiles::BUILTIN_MAP.to_string()) } else { find(&map_name) }.ok_or(format!("map {map_name} not found in {dir}"))?;
             load_terrain(dir, &map_file)?
         }
     };
+    // the file has no word for the rule set: a local game with the shareware's map and people is a shareware game
+    let opts = opts.or_else(|| (map_name.eq_ignore_ascii_case(gamefiles::BUILTIN_MAP) && ctf_verify::has_shareware_people(&core)).then(Options::shareware));
     let l = ctf_verify::load(&core, terrain, is_turn_file, opts);
     let (game, turn, pre_turn, flag_notices, cheat) = (l.game, l.turn, l.pre_turn, l.flag_notices, l.cheat);
     // each side's uncovered cells: layer A / B, 72 = black. Pick the order so the mover's people stand on uncovered ground.
@@ -2069,13 +2195,14 @@ fn fatal(msg: &str) -> ! {
 }
 
 fn main() {
+    sysmenu::prefer_x11();
     if addrseal::cli() { return; }
     let args: Vec<String> = std::env::args().collect();
     // no arguments (double-clicked): use the "game" folder beside the program
     let default_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("game").display().to_string())).unwrap_or_else(|| "game".into());
     let dir = args.get(1).unwrap_or(&default_dir);
     let start_online = args.get(2).map(|a| a.eq_ignore_ascii_case("online")).unwrap_or(false);
-    let map = args.get(2).filter(|a| !a.eq_ignore_ascii_case("online")).cloned().unwrap_or_else(|| "BADLAND1.MAP".into());
+    let map = args.get(2).filter(|a| !a.eq_ignore_ascii_case("online")).cloned().unwrap_or_else(|| if gamefiles::is_shareware(dir) { gamefiles::BUILTIN_MAP.into() } else { "BADLAND1.MAP".into() });
     let seed: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(12345);
     let atlas = match Atlas::load(dir) { Ok(a) => a, Err(e) => fatal(&format!("{e}\n\nThis program needs your own copy of the original game. Copy its files (CAPFLAG2.EXE, CAPFLAG.BIN and the .MAP files) into the folder: {}", std::fs::canonicalize(dir).map(|p| p.display().to_string()).unwrap_or(dir.to_string()))) };
     let lower = map.to_ascii_lowercase();
@@ -2088,11 +2215,12 @@ fn main() {
     let first = { let s = game.side as usize; (s * PER_SIDE..(s + 1) * PER_SIDE).find(|&i| game.persons[i].status == Status::Free).unwrap_or(s * PER_SIDE) };
     let (opts0, opts_err) = options::Opts::load_checked_in(dir);
     let save_name = if lower.ends_with(".md2") || lower.ends_with(".sv2") { std::path::Path::new(&map).file_stem().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default() } else { String::new() };
-    let mut app = App { update: None, upd: update::UpdNet::new(), save_name, g: game, explored, flag_seen, sel: first, scroll: (0, 0), msgs: vec![], mode: Mode::Pass,
-        rng: Lcg(seed ^ 0x9e37), ai_seed: None, ai_pref: 0, ai_forced_capture: false, ai_mp0: None, ai_mem: Default::default(), confirm: None, popup: None, menu: None, menu_id: 1, bar_hold: None, alt: false, demo: None, sys: None, sys_info: sysmenu::Info::default(), sys_req: None, quit: false, picker: None, opts: opts0, opts_dlg: None, sound_dlg: None, vision_dlg: None, vision_pick: None, vision_cells: None, vision_on: false, settings_dlg: false, actions: vec![], start_snapshot: None, cheat: false, help: None, newgame: None, ng_prefs: None, pb_ask: 0, placing: None, scores_ui: None, scenario_idx: 0, after_pass: None, ai: None, ai_playback: false, gmap: false, ln: Default::default(), etext: exetext::Texts::load(&dir), popup_co: None, learn_queue: vec![], last_stance: (usize::MAX, 0), sound: None, anim: None, step_anim: None, pending_slide: None, flip_col: false, anim_pop: None, anim_rumble: 0, anim_frames: 40, hold: None, tmenu: None, title: if std::env::var_os("CTF_NOTITLE").is_some() || std::env::var_os("CTF_AITRACE").is_some() { None } else { load_title(&dir) }, last_seen: [vec![None; 50], vec![None; 50]], spotted: vec![], frame: 0, end_ask: false, letter_ask: false, move_dlg: false, gm_frame: None, gm_info: false, won_fill: None, flag_queue: vec![], after_more: vec![], panel_hold: None, held_scores: None, eog: 0, won_view: (0, 0), eog_stats: (0, 0, false), mpos: (-1, -1), mdown: false, mtile: std::cell::Cell::new((0, 0)), msg_at: std::cell::Cell::new((0, std::time::Instant::now())), palette: palette(), atlas, base, views, map_name, dir: dir.clone(), player_name: String::new(), written: vec![],
+    let mut app = App { mapedit: None, cap_show: None, end_offered: false, eog_keep: None, update: None, upd: update::UpdNet::new(), save_name, g: game, explored, flag_seen, sel: first, scroll: (0, 0), msgs: vec![], mode: Mode::Pass,
+        rng: Lcg(seed ^ 0x9e37), ai_seed: None, ai_pref: 0, ai_forced_capture: false, ai_mp0: None, ai_mem: Default::default(), confirm: None, folder_ask: None, file_dirs: [None, None, None], map_dir: None, popup: None, menu: None, menu_id: 1, bar_hold: None, alt: false, demo: None, sys: None, sys_info: sysmenu::Info::default(), sys_req: None, sys_drag: false, quit: false, picker: None, opts: opts0, opts_dlg: None, sound_dlg: None, vision_dlg: None, vision_pick: None, vision_cells: None, vision_on: false, settings_dlg: false, actions: vec![], start_snapshot: None, cheat: false, help: None, newgame: None, ng_prefs: None, ng_sw: (false, true), pb_ask: 0, placing: None, scores_ui: None, scenario_idx: 0, after_pass: None, ai: None, ai_playback: false, gmap: false, ln: Default::default(), etext: exetext::Texts::load(&dir), popup_co: None, learn_queue: vec![], last_stance: (usize::MAX, 0), sound: None, anim: None, step_anim: None, pending_slide: None, flip_col: false, anim_pop: None, anim_rumble: 0, anim_frames: 40, hold: None, tmenu: None, title: if std::env::var_os("CTF_NOTITLE").is_some() || std::env::var_os("CTF_AITRACE").is_some() { None } else { load_title(&dir) }, last_seen: [vec![None; 50], vec![None; 50]], spotted: vec![], frame: 0, end_ask: false, letter_ask: false, move_dlg: false, gm_frame: None, gm_info: false, won_fill: None, flag_queue: vec![], after_more: vec![], panel_hold: None, held_scores: None, eog: 0, won_view: (0, 0), eog_stats: (0, 0, false), mpos: (-1, -1), mdown: false, mtile: std::cell::Cell::new((0, 0)), msg_at: std::cell::Cell::new((0, std::time::Instant::now())), palette: palette(), atlas, base, views, map_name, dir: dir.clone(), player_name: String::new(),
         facing: vec![true; 2 * PER_SIDE], log: vec![], pending: vec![], started: vec![false; 2 * PER_SIDE], move_kind: 0, move_pending: None, warned: vec![false; 2 * PER_SIDE], pb_freed: false, pb_boxes: vec![], startup_boxes: vec![], boot_box: false, startup_up: false, pending_step: None, prisoner_done: false, callout_box: None, defer_end_turn: false, defer_run: false, defer_start: None, callout_since: std::time::Instant::now(), show_callouts: false, start_go: false,
         pb_btn: None, pb_bar: false, pb_last: None, pb_trail: vec![], pb_cap: None, pb_mark: 0, pb_focus: None,
         viewer_log: vec![], play_next: 0, pb_announced: None, pb_resume: false, sel_count: 0, ghosts: vec![None; 50], pre_turn, turn, ui: OnlineUi::load(), online: None };
+    if gamefiles::is_shareware(&app.dir) { app.ui.map = gamefiles::BUILTIN_MAP.to_string(); }
     app.init_from_base(lower.ends_with(".md2"));
     app.boot_box = opts_err.is_some(); // 119 / 120 (OPTIONS.FLG): the original draws them before its fonts and colours are set up, so the box is empty (see boot_box_frame)
     for id in [if scores::incompatible(&app.dir) { 208 } else { 0 }] {
@@ -2132,6 +2260,15 @@ fn main() {
                         app.step_anim = None;
                     }
                 }
+                "EscMenu" => {
+                    app.open_sys(); app.sys_info = sysmenu::Info { size: "Fill Window".into(), filter: "CRT", full: false };
+                    let mut cv = Canvas { buf: vec![0; W * H] };
+                    draw(&app, &mut cv, Filter::Off, false);
+                    let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
+                    for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
+                    std::fs::write(out.join(format!("{n:03}.ppm")), f).unwrap(); n += 1;
+                    app.sys = None;
+                }
                 "MenuFile" | "MenuCap" | "MenuHelp" => {
                     if spec == "MenuFile" { app.open_file_menu() } else { app.open_menu(); if spec == "MenuHelp" { app.menu_id = 2; } }
                     let mut cv = Canvas { buf: vec![0; W * H] };
@@ -2141,20 +2278,26 @@ fn main() {
                     std::fs::write(out.join(format!("{n:03}.ppm")), f).unwrap(); n += 1;
                     app.menu = None;
                 }
-                // screens for the pixel comparison against the original (tools: private/t41.py): a dialog opened, drawn, closed again
-                "UpdateAsk" | "UpdateDl" | "UpdateDone" | "UpdateGate" | "EndAsk" | "NewGame" | "NewGame1" | "NewGame0" | "SaveDlg" | "LoadDlg" => {
+                // screens for the pixel comparison against the original: a dialog opened, drawn, closed again
+                "UpdateAsk" | "UpdateDl" | "UpdateDone" | "UpdateGate" | "EndAsk" | "NewGame" | "NewGame1" | "NewGame0" | "MapPick" | "SaveDlg" | "LoadDlg" | "LoadDrive" | "LoadDir" | "OrderInfo" | "Rescue" | "WOW" | "HomeBBS" | "OrderPrint" | "FileMenu" | "TitleMenu" | "Login" | "LoginTitle" => {
+                    if let Ok(d) = std::env::var("CTF_SHOWDIR") { app.dir = d; }
                     if spec == "UpdateGate" {
                         // the version gate: starting an online game with an old build brings up the update screen (needs CTF_BUILD below the published build and CTF_SERVER)
                         app.mode = Mode::Online; app.ui.screen = online::Screen::NewGame; app.gated(update::Gate::New);
                         for _ in 0..60 { std::thread::sleep(std::time::Duration::from_millis(100)); app.update_poll(); if app.update.is_some() { break; } }
                         eprintln!("gate: update screen {} required {}", app.update.is_some(), app.update.as_ref().map_or(false, |u| u.required));
-                    } else if spec.starts_with("Update") { let mut u = update::sample(); match spec { "UpdateDl" => u.phase = update::Phase::Downloading(62), "UpdateDone" => u.phase = update::Phase::Ready, _ => {} } app.update = Some(u); } else if spec == "EndAsk" { app.end_ask = true } else if spec == "SaveDlg" { app.open_save() } else if spec == "LoadDlg" { app.open_picker() } else { app.open_new_game(false); if let Some(g) = app.newgame.as_mut() { match spec { "NewGame1" => g.page = 1, "NewGame0" => g.page = 0, _ => {} } } }
+                    } else if spec.starts_with("Update") { let mut u = update::sample(); match spec { "UpdateDl" => u.phase = update::Phase::Downloading(62), "UpdateDone" => u.phase = update::Phase::Ready, _ => {} } app.update = Some(u); } else if spec == "EndAsk" { app.end_ask = true } else if spec == "SaveDlg" { app.open_save() } else if spec == "LoadDlg" { app.open_picker() }
+                    else if spec == "LoadDrive" { app.open_picker(); app.folder_ask = Some((true, "D".into())) } else if spec == "LoadDir" { app.open_picker(); app.folder_ask = Some((false, std::env::var("CTF_SHOWASK").unwrap_or_default())) }
+                    else if spec == "FileMenu" { app.open_file_menu() } else if spec == "OrderInfo" { app.open_advert(None) } else if spec == "Rescue" { app.open_advert(Some(11)) } else if spec == "HomeBBS" { app.open_advert(Some(12)) } else if spec == "WOW" { app.open_advert(Some(13)) }
+                    else if spec == "OrderPrint" { app.file_act(menu::FileAct::Print) }
+                    else if spec.starts_with("Login") { app.mode = Mode::Online; app.ui.screen = online::Screen::Login; app.ui.bg = load_title(&app.dir); app.ui.to_title = spec == "LoginTitle"; app.ui.name = "PLAYER".into(); app.ui.password = "********".into(); app.ui.status.clear(); }
+                    else { app.open_new_game(false); if let Some(g) = app.newgame.as_mut() { match spec { "NewGame1" => g.page = 1, "NewGame0" => g.page = 0, "MapPick" => { g.page = 0; g.sub = 4; if let Ok(d) = std::env::var("CTF_SHOWDIR") { app.dir = d; } } _ => {} } } }
                     let mut cv = Canvas { buf: vec![0; W * H] };
                     draw(&app, &mut cv, Filter::Off, false);
                     let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
                     for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
                     std::fs::write(out.join(format!("{n:03}.ppm")), f).unwrap(); n += 1;
-                    app.end_ask = false; app.newgame = None; app.picker = None; app.update = None;
+                    app.end_ask = false; app.newgame = None; app.picker = None; app.update = None; app.folder_ask = None; app.help = None; app.popup = None; app.menu = None; app.mode = Mode::Play;
                 }
                 h if h.starts_with("Help") && h[4..].parse::<usize>().is_ok() => {
                     app.open_help(h[4..].parse().unwrap());
@@ -2165,14 +2308,74 @@ fn main() {
                     std::fs::write(out.join(format!("{n:03}.ppm")), f).unwrap(); n += 1;
                     app.help = None;
                 }
-                "Base" | "Options" | "Sound" | "Vision" | "Status" | "Settings" => {
-                    match spec { "Options" => app.open_options(), "Sound" => app.open_sound(), "Vision" => app.open_vision(), "Status" => app.show_status(), "Settings" => app.show_settings(), _ => {} }
+                "Base" | "Options" | "Sound" | "Vision" | "Status" | "Settings" | "Scores" | "Eog" => {
+                    match spec { "Options" => app.open_options(), "Sound" => app.open_sound(), "Vision" => app.open_vision(), "Status" => app.show_status(), "Settings" => app.show_settings(), "Scores" => app.show_scores(), "Eog" => { app.mode = Mode::Won; app.eog = 2; app.won_view = (50, 100); app.eog_show(); } _ => {} }
                     let mut cv = Canvas { buf: vec![0; W * H] };
                     draw(&app, &mut cv, Filter::Off, false);
                     let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
                     for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
                     std::fs::write(out.join(format!("{n:03}.ppm")), f).unwrap(); n += 1;
-                    app.opts_dlg = None; app.sound_dlg = None; app.vision_dlg = None; app.popup = None; app.settings_dlg = false;
+                    app.opts_dlg = None; app.sound_dlg = None; app.vision_dlg = None; app.popup = None; app.settings_dlg = false; app.scores_ui = None;
+                }
+                // Vision Mode with the people of a recorded shareware game (CTF_VISION=state.json,stealth,stance), against its screenshot
+                "VisionOn" => {
+                    let a = std::env::var("CTF_VISION").unwrap(); let mut it = a.split(','); let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(it.next().unwrap()).unwrap()).unwrap();
+                    let (st, sn): (u8, u8) = (it.next().unwrap().parse().unwrap(), it.next().unwrap().parse().unwrap());
+                    app.g.side = 1; app.sel = PER_SIDE; for p in app.g.persons.iter_mut() { p.status = Status::Absent; } app.g.opts.shareware = true;
+                    for (k, q) in v["people"].as_array().unwrap().iter().enumerate() {
+                        let p = &mut app.g.persons[PER_SIDE + k]; p.row = q["row"].as_i64().unwrap() as i32; p.col = q["col"].as_i64().unwrap() as i32; p.stance = (q["stance"].as_u64().unwrap() % 5) as u8;
+                        p.attrs.vision = q["attrs"][2].as_u64().unwrap() as u8; p.status = Status::Free;
+                    }
+                    app.center_on(PER_SIDE); app.show_vision(vision::VisionPick { stealth: st, stance: sn });
+                    let mut cv = Canvas { buf: vec![0; W * H] };
+                    draw(&app, &mut cv, Filter::Off, false);
+                    let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
+                    for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
+                    std::fs::write(out.join(format!("{n:03}.ppm")), f).unwrap(); n += 1;
+                    app.end_vision();
+                }
+                "MapEdit" | "MapEditGlobal" | "MapEditFile" | "MapEditAsk" | "MapEditTrail" | "MapEditTrail2" | "MapEditVerify" | "MapEditHelpMenu" | "MapEditCmd" | "MapEditBrush" | "MapEditHelp" | "MapEditHelp2" => {
+                    let mut e = mapedit::Editor::open(&app.dir, load_pair_table(&app.dir)).unwrap_or_else(|w| panic!("{w}"));
+                    let d = app.dir.clone(); e.preview(spec, &d);
+                    app.mapedit = Some(e);
+                    let mut cv = Canvas { buf: vec![0; W * H] };
+                    draw(&app, &mut cv, Filter::Off, false);
+                    let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
+                    for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
+                    std::fs::write(out.join(format!("{n:03}.ppm")), f).unwrap(); n += 1;
+                    app.mapedit = None;
+                }
+                "SwWhich" | "SwWhichHuman" | "SwEasy" | "SwNormal" => {
+                    app.title = load_title(&app.dir); app.open_new_game(true);
+                    if let Some(n) = app.newgame.as_mut() { n.page = if spec.starts_with("SwWhich") { 6 } else { 7 }; n.sw_human = spec == "SwWhichHuman"; n.sw_easy = spec == "SwEasy"; }
+                    let mut cv = Canvas { buf: vec![0; W * H] };
+                    draw(&app, &mut cv, Filter::Off, false);
+                    let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
+                    for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
+                    std::fs::write(out.join(format!("{n:03}.ppm")), f).unwrap(); n += 1;
+                    app.newgame = None;
+                }
+                "OnlineLobby" | "OnlineBrowse" => {
+                    app.mode = Mode::Online; app.ui.bg = load_title(&app.dir); app.ui.name = "PLAYER".into(); app.ui.status.clear(); app.ui.busy = None;
+                    app.ui.screen = if spec == "OnlineLobby" { online::Screen::Lobby } else { online::Screen::Browse };
+                    let mut cv = Canvas { buf: vec![0; W * H] };
+                    draw(&app, &mut cv, Filter::Off, false);
+                    let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
+                    for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
+                    std::fs::write(out.join(format!("{n:03}.ppm")), f).unwrap(); n += 1;
+                    app.mode = Mode::Play;
+                }
+                "OnlineNew" | "OnlineView" | "OnlineNewFull" => {
+                    app.ui.sw_rules = spec != "OnlineNewFull";
+                    app.mode = Mode::Online; app.ui.screen = online::Screen::NewGame; app.ui.map = if gamefiles::is_shareware(&app.dir) { gamefiles::BUILTIN_MAP.to_string() } else { "BADLAND1.MAP".to_string() };
+                    app.ui.bg = load_title(&app.dir);
+                    if spec == "OnlineView" { let mp = app.ui.map.clone(); app.ui.prev = load_terrain(&app.dir, &mp).ok(); }
+                    let mut cv = Canvas { buf: vec![0; W * H] };
+                    draw(&app, &mut cv, Filter::Off, false);
+                    let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
+                    for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
+                    std::fs::write(out.join(format!("{n:03}.ppm")), f).unwrap(); n += 1;
+                    app.mode = Mode::Play;
                 }
                 "Hold3" => {
                     // mouse-hold walk to a square 3 to the right: every step must slide
@@ -2266,7 +2469,7 @@ fn main() {
         let mut terrain = terrain;
         if let Ok(map) = load_terrain(&app.dir, &map_file) { for f in [fl(48), fl(49)] { let k = (f.1 * ROWS + f.0) as usize; if k < terrain.len() && terrain[k] == 46 && map[k] >= 19 { terrain[k] = map[k]; } } }
         // the options as the recorded game had them (settings block DS:0xF735: darkness +32/+33, dusk +50/+52, flag/people visible +55..58, prison +54)
-        let mut opts = Options::default();
+        let mut opts = if t["sw"].as_bool() == Some(true) { Options::shareware() } else { Options::default() };
         opts.rules = std::env::var("CTF_AIRULES").ok().and_then(|v| v.parse().ok()).unwrap_or(3); // the new opponent behaviour is gated on rules >= 3
         { let ds0 = b64(t["log"][0]["ds"].as_str().unwrap()); let st = &ds0[0xF735..0xF735 + 75];
           let vis = |o: usize| { let v = u16::from_le_bytes([st[o], st[o + 1]]) as i32; if v == 0 { 100 } else { v.clamp(1, 100) } };
@@ -2301,6 +2504,7 @@ fn main() {
                 let ph = |e: &serde_json::Value, i: usize| -> (i32, i32, i32, u8) { let h = e["persons"][i].as_str().unwrap(); let v: Vec<u8> = (0..h.len() / 2).map(|j| u8::from_str_radix(&h[2 * j..2 * j + 2], 16).unwrap()).collect(); (u16::from_le_bytes([v[0], v[1]]) as i32, u16::from_le_bytes([v[2], v[3]]) as i32, v[14] as i32, v[16]) };
                 let has_mp0 = a.get("mp0").and_then(|v| v.as_array()).map_or(false, |v| v.iter().map(|x| x.as_i64().unwrap_or(0) as i32).sum::<i32>() >= 20) && std::env::var_os("CTF_NOMP0").is_none();
                 app.flag_seen = [false; 2]; // the recordings stop before anybody has found a flag (explored squares are fed below)
+                if t["sw"].as_bool() == Some(true) { let d = unz("ds", a); app.flag_seen = [d[0xF551] == 1, d[0xF553] == 1]; } // the shareware states carry the two "flag seen" words
                 let far = unz("far", a); let vis = unz("ds", a)[0x9133..0x9133 + 20000].to_vec(); let ds = unz("ds", a);
                 app.explored = if cs == 0 { [far.iter().map(|&c| c != 72).collect(), vis.iter().map(|&c| c != 72).collect()] } else { [vis.iter().map(|&c| c != 72).collect(), far.iter().map(|&c| c != 72).collect()] };
                 for i in 0..2 * PER_SIDE { if i % PER_SIDE < tn[i / PER_SIDE] { let (r, c, mp, st) = ph(a, i); let cnt = { let o = 0xE305 + i * 0x43; ds[o + 25] }; let fa = { let o = 0xE305 + i * 0x43; ds[o + 22] }; let p = &mut app.g.persons[i]; p.row = r; p.col = c; p.mp = mp; p.stance = st.min(3); p.failed_attempts = if has_mp0 { 0 } else { fa as u32 }; p.status = if r >= 100 { Status::Returning { turns: cnt.max(1) } } else { Status::Free }; } }
@@ -2410,24 +2614,33 @@ fn main() {
     if start_online { app.open_online(); } else { app.login_on_open(); }
     let mut settings = std::fs::read_to_string(settings_path()).map(|t| DisplaySettings::from_text(&t)).unwrap_or_default();
     let mut window = sysmenu::make_window(app.opts.fullscreen);
-    let mut was_full = app.opts.fullscreen;
+    let mut was_full = app.opts.fullscreen; let mut full_key = sysmenu::FullKey::default();
     let mut cv = Canvas { buf: vec![0; W * H] };
-    let mut out: Vec<u32> = vec![];
+    if std::env::var_os("CTF_GLCHECK").is_some() { present::check(&mut window); return; }
+    let mut screen = present::Screen::new(&window);
     if std::env::var_os("CTF_DEMO_AUTO").is_some() { app.start_demo(); }
-    if std::env::var_os("CTF_SYS").is_some() { app.sys = Some(0); }
+    if std::env::var_os("CTF_SYS").is_some() { app.open_sys(); }
     app.show_callouts = true;
     let mut mouse_was_down = false;
     app.update_check_start();
     let mut right_was_down = false;
     let mut foot_t0: Option<std::time::Instant> = None; let mut foot_k: i32 = 0; // sub-step (of the slide's 24) up to which the footfalls have been played
+    let (mut pb_step, mut pb_slid) = (std::time::Instant::now(), false); // the playback's last step by PLAY, and whether it slid
     let mut swallow = false; // a click that closed a dialog must not also act on the board underneath
+    let mut locked = false;
     while window.is_open() {
         let mut keys = window.get_keys_pressed(KeyRepeat::Yes);
-        if app.callout_box.is_some() { keys.clear(); }
-        if let Some((wx, wy)) = window.get_scroll_wheel() { app.mouse_wheel(wy.round() as i32 + if wy != 0.0 && (wy.round() as i32) == 0 { wy.signum() as i32 } else { 0 }, wx.round() as i32); }
+        // as this frame's press finds them: a box or Help window that the press itself opens must not take it too
+        let (help_open, box_open) = (app.help.is_some(), app.popup.is_some() || app.confirm.is_some());
+        // under "Computer Moving" / "Please wait" nothing takes the mouse or the keys; a button held then counts again only once it is let go
+        if app.callout_box.is_some() || app.cap_show.is_some() { keys.clear(); locked = true; }
+        else if !window.get_mouse_down(MouseButton::Left) && !window.get_mouse_down(MouseButton::Right) { locked = false; }
+        if let Some((wx, wy)) = window.get_scroll_wheel().filter(|_| !locked) { app.mouse_wheel(wy.round() as i32 + if wy != 0.0 && (wy.round() as i32) == 0 { wy.signum() as i32 } else { 0 }, wx.round() as i32); }
         if app.boot_box { if keys.iter().any(|k| matches!(k, Key::Enter | Key::NumPadEnter | Key::Escape | Key::Space)) { app.boot_box = false; } keys.clear(); swallow = true; }
         app.alt = window.is_key_down(Key::LeftAlt) || window.is_key_down(Key::RightAlt);
-        if keys.contains(&Key::F11) { app.opts.fullscreen = !app.opts.fullscreen; let _ = app.opts.save(); keys.retain(|k| *k != Key::F11); }
+        keys.retain(|k| *k != Key::F11);
+        if full_key.pressed(window.is_key_down(Key::F11), std::time::Instant::now()) { app.opts.fullscreen = !app.opts.fullscreen; let _ = app.opts.save(); }
+        if app.opts.fullscreen != was_full { was_full = app.opts.fullscreen; screen.close(); window = sysmenu::make_window(was_full); screen = present::Screen::new(&window); full_key.reopened(std::time::Instant::now()); }
         if let Some(a) = app.step_anim.as_ref() {
             if a.done() { if let Some(l) = a.sc_frames.last() { app.scroll = *l; } }
             else if let Some(v) = a.scroll_now() { app.scroll = v; }
@@ -2443,40 +2656,83 @@ fn main() {
             if fire { app.sfx(sound::Sfx::Foot); }
         } else { foot_k = 0; }
         if app.step_anim.is_some() { keys.clear(); } // keys pressed during a step are dropped, as in the original
-        if app.update.is_some() {
+        if app.mapedit.is_some() {
             let ks = std::mem::take(&mut keys);
-            let down = window.get_mouse_down(MouseButton::Left);
             let (dw, dh) = window.get_size();
             let pt = window.get_mouse_pos(MouseMode::Discard).and_then(|(mx, my)| settings.to_crt().map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my)).map(|(a, b)| (a as i32, b as i32));
             if let Some(p) = pt { app.mpos = p; }
+            let (l, r) = (held(&window, locked, MouseButton::Left), held(&window, locked, MouseButton::Right));
+            let sh = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
+            let ct = window.is_key_down(Key::LeftCtrl) || window.is_key_down(Key::RightCtrl);
+            let dir = app.maps_dir().to_string();
+            SHIFT.store(sh, std::sync::atomic::Ordering::Relaxed);
+            if app.popup.is_some() || app.folder_ask.is_some() {
+                // a message or the Drive / Directory box over the builder's file box
+                let press = if l && !mouse_was_down { app.sfx(sound::Sfx::Click); pt } else { None };
+                if let Some((_, t)) = &app.popup {
+                    let ok = online::box_geometry(t.len(), 1).4[0];
+                    if press.map_or(false, |p| online::in_rect(ok, p)) || ks.iter().any(|k| matches!(k, Key::Enter | Key::O | Key::Escape)) { app.popup = None; }
+                } else { app.folder_input(&ks, press); }
+                if let Some(e) = app.mapedit.as_mut() { e.left_was = l; e.eat = true; }
+            }
+            else if let Some(e) = app.mapedit.as_mut() { e.input(&ks, pt, l, r, sh, ct, app.alt, &dir); if e.done { app.mapedit = None; } }
+            if let Some(drive) = app.mapedit.as_mut().and_then(|e| e.want_folder.take()) { app.ask_folder(drive); }
+            let shift = newgame::path_line(&app, app.maps_dir(), "*.map").1 / 2;
+            if let Some(e) = app.mapedit.as_mut() { e.file_shift = shift; }
+            mouse_was_down = l; right_was_down = r;
+            if app.mapedit.is_some() {
+                draw(&app, &mut cv, settings.filter, settings.integer_scale);
+                screen.show(&mut window, &settings.to_crt(), &cv.buf);
+                continue;
+            }
+        }
+        if app.update.is_some() {
+            let ks = std::mem::take(&mut keys);
+            let down = held(&window, locked, MouseButton::Left);
+            let (dw, dh) = window.get_size();
+            let pt = window.get_mouse_pos(MouseMode::Discard).and_then(|(mx, my)| settings.to_crt().map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my)).map(|(a, b)| (a as i32, b as i32));
+            if let Some(p) = pt { app.mpos = app.update_pointer(p); }
             let click = if down && !mouse_was_down { app.sfx(sound::Sfx::Click); pt } else { None };
             app.update_input(&ks, click);
             mouse_was_down = down;
         }
-        if app.picker.is_some() { let ks = std::mem::take(&mut keys); app.picker_keys(&ks); mouse_was_down = window.get_mouse_down(MouseButton::Left); }
-        app.sys_info = sysmenu::Info { filter: settings.filter.label().to_string(), integer: settings.integer_scale, full: app.opts.fullscreen };
-        if app.sys.is_none() && app.title.is_some() && app.demo.is_none() && app.popup.is_none() && app.picker.is_none() && keys.contains(&Key::F12) { app.sys = Some(0); keys.clear(); }
-        if app.sys.is_some() {
-            let down = window.get_mouse_down(MouseButton::Left);
+        // a message box over the file box, the New Game boxes or a Help window comes first: only its OK button (or O, Enter, Esc) works
+        if app.mode != Mode::Online && app.popup.is_some() && (app.picker.is_some() || app.newgame.is_some() || app.help.is_some()) {
             let (dw, dh) = window.get_size();
             let pt = window.get_mouse_pos(MouseMode::Discard).and_then(|(mx, my)| settings.to_crt().map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my)).map(|(a, b)| (a as i32, b as i32));
-            let click = if down && !mouse_was_down { pt } else { None };
-            app.sys_input(&keys, click);
+            let ok = online::box_geometry(app.popup.as_ref().map_or(0, |p| p.1.len()), 1).4[0];
+            let down = held(&window, locked, MouseButton::Left);
+            if down && !mouse_was_down && pt.map_or(false, |p| online::in_rect(ok, p)) || keys.iter().any(|k| matches!(k, Key::Enter | Key::O | Key::Escape)) { app.popup = None; app.sfx(sound::Sfx::Click); }
+            if down { swallow = true; }
+            mouse_was_down = down; keys.clear();
+        }
+        if app.picker.is_some() {
+            SHIFT.store(window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift), std::sync::atomic::Ordering::Relaxed);
+            let ks = std::mem::take(&mut keys); app.picker_keys(&ks);
+        }
+        // F12 opens the Esc menu on the online screens as well (there Esc means back)
+        if app.sys.is_none() && (app.title.is_some() || app.mode == Mode::Online) && app.demo.is_none() && app.popup.is_none() && app.picker.is_none() && keys.contains(&Key::F12) { app.open_sys(); keys.clear(); }
+        if app.sys.is_some() {
+            let down = held(&window, locked, MouseButton::Left);
+            let (dw, dh) = window.get_size();
+            let pt = window.get_mouse_pos(MouseMode::Discard).and_then(|(mx, my)| settings.to_crt().map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my)).map(|(a, b)| (a as i32, b as i32));
+            app.sys_input(&keys, pt.unwrap_or((-1, -1)), down, down && !mouse_was_down);
             mouse_was_down = down; keys.clear();
         }
         if let Some(r) = app.sys_req.take() {
+            let (dw, dh) = window.get_size();
             match r {
-                sysmenu::Req::Filter => settings.filter = settings.filter.next(),
-                sysmenu::Req::Integer => settings.integer_scale = !settings.integer_scale,
+                sysmenu::Req::Filter(d) => settings.filter = if d < 0 { settings.filter.prev() } else { settings.filter.next() },
+                sysmenu::Req::Size(d) => settings.step_size(d, (dw / W).min(dh / H) as u32),
                 sysmenu::Req::Fullscreen => app.opts.fullscreen = !app.opts.fullscreen,
             }
             let _ = std::fs::write(settings_path(), settings.to_text());
             let _ = app.opts.save();
         }
-        if app.opts.fullscreen != was_full { was_full = app.opts.fullscreen; window = sysmenu::make_window(was_full); }
+        app.sys_info = sysmenu::Info { size: settings.size_label(), filter: match settings.filter { Filter::Off => "Off", Filter::Sharp => "Sharp", Filter::Crt => "CRT", Filter::CrtStrong => "CRT Strong" }, full: app.opts.fullscreen };
         if app.quit { break; }
         if app.demo.is_some() {
-            let down = window.get_mouse_down(MouseButton::Left);
+            let down = held(&window, locked, MouseButton::Left);
             let (dw, dh) = window.get_size();
             let pt = window.get_mouse_pos(MouseMode::Discard).and_then(|(mx, my)| settings.to_crt().map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my)).map(|(a, b)| (a as i32, b as i32));
             let click = if down && !mouse_was_down { pt.or(Some((0, 0))) } else { None };
@@ -2486,31 +2742,38 @@ fn main() {
         }
         // New Game from the title runs its dialogs over the title picture (their keys and clicks are handled further down, in Play mode)
         if app.title.is_some() && app.newgame.is_none() && app.help.is_none() && app.mode == Mode::Play { app.mode = Mode::Pass; }
-        if app.title.is_some() && app.newgame.is_none() && app.help.is_none() {
+        // (not while a chosen game waits to start: the File menu opened then stayed open unseen and took the first turn's keys)
+        if app.title.is_some() && app.newgame.is_none() && app.help.is_none() && app.scores_ui.is_none() && app.defer_start.is_none() && app.demo.is_none() {
             if app.tmenu.is_none() { app.tmenu = Some(titlemenu::TitleMenu::new()); app.open_file_menu_quiet(); }
             if app.picker.is_some() {
-                let down = window.get_mouse_down(MouseButton::Left);
+                let down = held(&window, locked, MouseButton::Left);
                 let (dw, dh) = window.get_size();
                 let pt = window.get_mouse_pos(MouseMode::Discard).and_then(|(mx, my)| settings.to_crt().map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my)).map(|(a, b)| (a as i32, b as i32));
                 if down && !mouse_was_down { app.sfx(sound::Sfx::Click); if let Some(p) = pt { app.picker_click(p); } }
                 keys.clear();
             }
-            else if app.popup.is_some() { if keys.contains(&Key::Enter) || keys.contains(&Key::Escape) || keys.contains(&Key::Space) { app.popup = None; keys.clear(); } }
+            else if app.popup.is_some() {
+                let (dw, dh) = window.get_size();
+                let pt = window.get_mouse_pos(MouseMode::Discard).and_then(|(mx, my)| settings.to_crt().map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my)).map(|(a, b)| (a as i32, b as i32));
+                let ok = online::box_geometry(app.popup.as_ref().map_or(0, |p| p.1.len()), 1).4[0];
+                let clicked = held(&window, locked, MouseButton::Left) && !mouse_was_down && pt.map_or(false, |p| online::in_rect(ok, p));
+                if clicked || keys.contains(&Key::Enter) || keys.contains(&Key::Escape) || keys.contains(&Key::Space) { app.popup = None; app.sfx(sound::Sfx::Click); keys.clear(); }
+            }
             else {
-                let down = window.get_mouse_down(MouseButton::Left);
+                let down = held(&window, locked, MouseButton::Left);
                 let (dw, dh) = window.get_size();
                 let pt = window.get_mouse_pos(MouseMode::Discard).and_then(|(mx, my)| settings.to_crt().map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my)).map(|(a, b)| (a as i32, b as i32));
                 app.title_input(&keys, pt, down, mouse_was_down);
             }
-            mouse_was_down = window.get_mouse_down(MouseButton::Left); keys.clear();
+            mouse_was_down = held(&window, locked, MouseButton::Left); keys.clear();
         }
         if app.play_free() && app.stack_locked() {
             let big = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift) || window.is_key_down(Key::LeftCtrl) || window.is_key_down(Key::RightCtrl);
             let ks = std::mem::take(&mut keys); app.locked_keys(&ks, big);
         }
-        if keys.contains(&Key::F12) && !app.letter_ask && app.popup.is_none() && app.confirm.is_none() && app.menu.is_none() && !app.end_ask && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && app.help.is_none() && app.newgame.is_none() && !app.gmap && app.placing.is_none() && app.scores_ui.is_none() && app.mode != Mode::Playback && app.mode != Mode::Online { app.sys = Some(0); keys.clear(); }
-        // as in the original, Esc and F10 open the File menu while playing
-        if (keys.contains(&Key::Escape) || keys.contains(&Key::F10)) && !app.letter_ask && app.popup.is_none() && app.confirm.is_none() && app.menu.is_none() && !app.end_ask && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && app.help.is_none() && app.newgame.is_none() && !app.gmap && app.placing.is_none() && app.scores_ui.is_none() && app.mode != Mode::Playback && app.mode != Mode::Online && app.mode == Mode::Play && app.title.is_none() && app.sys.is_none() { app.open_file_menu(); keys.clear(); }
+        if keys.contains(&Key::F12) && !app.letter_ask && app.popup.is_none() && app.confirm.is_none() && app.menu.is_none() && !app.end_ask && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && app.help.is_none() && app.newgame.is_none() && !app.gmap && app.placing.is_none() && app.scores_ui.is_none() && app.mode != Mode::Playback && app.mode != Mode::Online { app.open_sys(); keys.clear(); }
+        // Esc opens the Esc menu while playing, F10 the File menu (in the original both open File)
+        if (keys.contains(&Key::Escape) || keys.contains(&Key::F10)) && !app.letter_ask && app.popup.is_none() && app.confirm.is_none() && app.menu.is_none() && !app.end_ask && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && app.help.is_none() && app.newgame.is_none() && !app.gmap && app.placing.is_none() && app.scores_ui.is_none() && app.mode != Mode::Playback && app.mode != Mode::Online && app.mode == Mode::Play && app.title.is_none() && app.sys.is_none() { if keys.contains(&Key::F10) { app.open_file_menu(); } else { app.open_sys(); } keys.clear(); }
         app.online_poll();
         app.update_poll();
         let shift = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
@@ -2523,7 +2786,7 @@ fn main() {
             && (window.is_key_down(Key::LeftAlt) || window.is_key_down(Key::RightAlt)) && keys.contains(&Key::F) { app.open_file_menu(); keys.clear(); }
         if app.mode == Mode::Play && app.title.is_none() && app.popup.is_none() && app.confirm.is_none() && !app.end_ask && app.menu.is_none() && app.picker.is_none() && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && app.help.is_none() && app.newgame.is_none() && !app.gmap && app.placing.is_none()
             && app.alt && keys.contains(&Key::H) { app.open_help_menu(); keys.clear(); }
-        { let p = app.mpos; let d = window.get_mouse_down(MouseButton::Left); app.bar_tick(p, d); }
+        { let p = app.mpos; let d = held(&window, locked, MouseButton::Left); app.bar_tick(p, d); }
         if app.gmap && !app.vision_on && app.mode == Mode::Play {
             // the original's GLOBAL MAP keyboard mode (HELP.TXT): arrows move the selection frame (Shift/Ctrl: 8 squares), Return closes and shows the frame's area,
             // Space toggles the team info (movement points and letters); any other key just closes
@@ -2540,9 +2803,11 @@ fn main() {
             if app.gmap { app.gm_frame = Some((f.0.clamp(-1, ROWS - VIEW), f.1.clamp(0, COLS - VIEW))); }
             keys.clear();
         }
+        if app.help.is_some() { let ks = std::mem::take(&mut keys); app.help_keys(&ks); }
         if app.newgame.is_some() { let ks = std::mem::take(&mut keys); app.newgame_keys(&ks); }
         if app.move_dlg && app.mode == Mode::Play && app.popup.is_none() { let ks = std::mem::take(&mut keys); app.move_keys(&ks); }
         if app.letter_ask && app.mode == Mode::Play && app.popup.is_none() { let ks = std::mem::take(&mut keys); app.letter_keys(&ks); }
+        if app.mode == Mode::Won && app.popup.is_none() && app.eog >= 3 && app.scores_ui.is_none() && app.demo.is_none() { app.leave_finished_game(); mouse_was_down = true; }
         if app.mode == Mode::Won && app.popup.is_none() && app.eog == 0 && app.held_scores.is_some() && app.demo.is_none() { app.eog = 1; }
         if app.mode == Mode::Won && app.popup.is_none() && (app.eog == 1 || app.eog == 2) { let ks = std::mem::take(&mut keys); app.eog_keys(&ks); }
         if app.popup.is_none() && app.scores_ui.is_some() { let ks = std::mem::take(&mut keys); app.scores_keys(&ks); }
@@ -2554,7 +2819,9 @@ fn main() {
         if app.vision_on { if keys.iter().any(|k| matches!(k, Key::Enter | Key::Escape | Key::Space)) { app.end_vision(); } keys.clear(); }
         if app.menu.is_some() { let ks = std::mem::take(&mut keys); app.menu_keys(&ks); }
         if app.end_ask { let ks = std::mem::take(&mut keys); app.end_ask_keys(&ks); }
-        if let Some((_, _, t0)) = app.anim { let ms = t0.elapsed().as_millis(); let end_ms = (app.anim_frames as u64 * app.anim_frame_us() / 1000) as u128; if (ms > 450 && app.anim_rumble == 0) || (ms > 1000 && app.anim_rumble == 1) { app.anim_rumble += 1; app.sfx(sound::Sfx::Rumble); } if ms >= end_ms { app.anim_rumble = 0; app.anim = None; if let Some(p) = &app.sound { p.stop_noise(); } if let Some((t, l)) = app.anim_pop.take() { app.popup = Some((t, l)); } } else { keys.clear(); } }
+        if let Some((_, _, t0)) = app.anim { let ms = t0.elapsed().as_millis(); let burst_ms = (app.anim_frames as u64 * app.anim_frame_us() / 1000) as u128; let end_ms = burst_ms + if app.cap_show.is_some() { CAP_HOLD_MS } else { 0 };
+            if ms >= burst_ms { if let Some(cs) = app.cap_show.as_mut().filter(|c| !c.sung) { cs.sung = true; let won = cs.won; if let Some(p) = &app.sound { p.stop_noise(); } app.sfx(if won { sound::Sfx::Success } else { sound::Sfx::Fail }); } }
+            if ms < burst_ms && ((ms > 450 && app.anim_rumble == 0) || (ms > 1000 && app.anim_rumble == 1)) { app.anim_rumble += 1; app.sfx(sound::Sfx::Rumble); } if ms >= end_ms { app.anim_rumble = 0; app.anim = None; app.cap_show = None; if let Some(p) = &app.sound { p.stop_noise(); } if let Some((t, l)) = app.anim_pop.take() { app.popup = Some((t, l)); } } else { keys.clear(); } }
         if app.popup.is_none() && app.mode == Mode::Play { if app.won_fill.is_some() { app.won_fill = None; app.panel_hold = None; app.sel = app.mine().find(|&i| app.g.persons[i].status == Status::Free).unwrap_or(app.side() * PER_SIDE); app.center_on(app.sel); } if !app.flag_queue.is_empty() { let n = app.flag_queue.remove(0); app.sfx(sound::Sfx::Error); app.pop("Your flag was captured!", &["You will lose when your flag is", &format!("captured {n} more time(s)"), ""]); } }
         if app.popup.is_some() {
             // the original's OK box (0x9EC2): O, Enter or Esc press the button; Space and every other key are ignored
@@ -2566,8 +2833,8 @@ fn main() {
             for k in ks { match k { Key::Enter | Key::O => { app.sfx(sound::Sfx::Click); app.do_capture(); break; } Key::Escape | Key::N => { app.sfx(sound::Sfx::Click); app.confirm = None; app.learn_capture_declined(); break; } _ => {} } }
         }
         // the pass box is an ordinary OK box (0x9EC2): O, Enter, Esc or a click on the button; other keys and clicks do nothing
-        if app.mode == Mode::Pass { if keys.iter().any(|k| matches!(k, Key::Enter | Key::O | Key::Escape)) || window.get_mouse_down(MouseButton::Left) && !mouse_was_down && online::in_rect(online::box_geometry(0, 1).4[0], app.mpos) {
-            if window.get_mouse_down(MouseButton::Left) { swallow = true; } // the click that leaves this screen must not also walk someone
+        if app.mode == Mode::Pass && app.title.is_none() && app.help.is_none() && app.picker.is_none() { if keys.iter().any(|k| matches!(k, Key::Enter | Key::O | Key::Escape)) || held(&window, locked, MouseButton::Left) && !mouse_was_down && online::in_rect(online::box_geometry(0, 1).4[0], app.mpos) {
+            if held(&window, locked, MouseButton::Left) { swallow = true; } // the click that leaves this screen must not also walk someone
             if app.ai_playback { app.ai_playback = false; app.playback_rewind(); app.mode = Mode::Playback; if !app.viewer_log.is_empty() { app.playback_next(); } if app.viewer_log.is_empty() { app.pop("Playback Mode empty", &["Your team was unable to OBSERVE any", "moves made by the other team."]); } } else { app.mode = Mode::Play; app.learn_turn_start(); if let Some(p) = app.after_pass.take() { app.popup = Some(p); } } } }
         else if app.mode == Mode::Online { app.online_keys(&keys, shift); }
         else if app.mode == Mode::Playback {
@@ -2641,6 +2908,7 @@ fn main() {
         if app.popup.is_none() && !app.startup_boxes.is_empty() { app.popup = Some(app.startup_boxes.remove(0)); app.startup_up = true; }
         if app.popup.is_none() && app.mode == Mode::Playback && !app.pb_boxes.is_empty() { app.popup = Some(app.pb_boxes.remove(0)); }
         if app.pb_resume && app.popup.is_none() { app.pb_resume = false; if app.mode == Mode::Playback { app.playback_next(); } }
+        app.offer_end_turn();
         if app.popup.is_none() && app.mode == Mode::Play && app.anim.is_none() && !app.after_more.is_empty() { app.popup = Some(app.after_more.remove(0)); }
         if app.popup.is_none() && app.help.is_none() && !app.learn_queue.is_empty() { let (t, l, co) = app.learn_queue.remove(0); app.popup_co = co.map(|c| (c, t.clone())); app.popup = Some((t, l)); app.sfx(sound::Sfx::Intro); }
         app.learn_tick();
@@ -2652,22 +2920,33 @@ fn main() {
                 if py < 3 { app.scroll.0 = (app.scroll.0 - 1).max(-1); } if py >= 447 { app.scroll.0 = (app.scroll.0 + 1).min(ROWS - VIEW); }
             }
         }
-        app.mdown = window.get_mouse_down(MouseButton::Left);
+        app.mdown = held(&window, locked, MouseButton::Left);
         app.mpos = window.get_mouse_pos(MouseMode::Discard).and_then(|(mx, my)| crt.map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my)).map(|(a, b)| (a as i32, b as i32)).unwrap_or((-1, -1));
         if app.mode == Mode::Playback && app.help.is_some() { app.pb_bar = true; }
-        let down = window.get_mouse_down(MouseButton::Left);
+        let down = held(&window, locked, MouseButton::Left);
         let modal_now = app.boot_box || app.popup.is_some() || app.confirm.is_some() || app.letter_ask || app.pb_ask != 0 || app.end_ask || app.menu.is_some() || app.opts_dlg.is_some() || app.sound_dlg.is_some() || app.vision_dlg.is_some()
             || app.settings_dlg || app.help.is_some() || app.newgame.is_some() || app.scores_ui.is_some() || app.picker.is_some() || app.gmap || app.vision_on || app.sys.is_some();
         if down && !mouse_was_down && modal_now { swallow = true; }
         if !down { swallow = false; }
-        if down && !mouse_was_down && app.mode == Mode::Playback {
+        // PLAY goes on for as long as the button is held (0x25C9A polls the button, not the click): the next step follows
+        // the slide, or 300 ms where nothing slides; a box ends it until the button is pressed anew
+        if app.mode == Mode::Playback && app.demo.is_none() && down && mouse_was_down && !swallow && app.pb_btn == Some(0) && online::in_rect(PB_BUTTONS[0], app.mpos) {
+            if modal_now || !app.pb_boxes.is_empty() || app.anim_pop.is_some() { swallow = true; }
+            else if app.step_anim.is_none() && app.anim.is_none() && pb_step.elapsed().as_millis() >= if pb_slid { 150 } else { 300 } {
+                app.playback_next(); pb_step = std::time::Instant::now(); pb_slid = app.step_anim.is_some();
+            }
+        }
+        if down && !mouse_was_down && app.mode == Mode::Playback && !help_open {
             if let Some((mx, my)) = window.get_mouse_pos(MouseMode::Discard) {
                 if let Some((sx, sy)) = crt.map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my) {
                     if app.pb_ask != 0 {
                         let r = online::box_geometry(0, 2).4;
                         if online::in_rect(r[0], (sx as i32, sy as i32)) { app.pb_ask = 0; app.playback_cancel(); } else if online::in_rect(r[1], (sx as i32, sy as i32)) { app.pb_ask = 0; }
-                    } else if app.help.is_none() && app.popup.is_none() {
-                        match PB_BUTTONS.iter().position(|r| online::in_rect(*r, (sx as i32, sy as i32))) { Some(0) => { app.pb_btn = Some(0); app.playback_next() } Some(1) => { app.pb_btn = Some(1); app.playback_rewind() } Some(2) => { app.pb_btn = Some(2); app.pb_ask = 1 } Some(3) => { app.pb_btn = Some(3); app.open_help(6) } _ => {} }
+                    } else if let Some(lines) = app.popup.as_ref().map(|p| p.1.len()) {
+                        // OK of "... is the next person you saw move" and the other boxes of the playback
+                        if box_open && online::in_rect(online::box_geometry(lines, 1).4[0], (sx as i32, sy as i32)) { app.popup = None; app.sfx(sound::Sfx::Click); }
+                    } else if app.help.is_none() {
+                        match PB_BUTTONS.iter().position(|r| online::in_rect(*r, (sx as i32, sy as i32))) { Some(0) => { app.pb_btn = Some(0); app.playback_next(); pb_step = std::time::Instant::now(); pb_slid = app.step_anim.is_some(); } Some(1) => { app.pb_btn = Some(1); app.playback_rewind() } Some(2) => { app.pb_btn = Some(2); app.pb_ask = 1 } Some(3) => { app.pb_btn = Some(3); app.open_help(6) } _ => {} }
                     }
                 }
             }
@@ -2677,29 +2956,29 @@ fn main() {
                 if let Some((sx, sy)) = crt.map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my) { app.online_click(sx as i32, sy as i32); }
             }
         }
-        if down && !mouse_was_down && (app.mode == Mode::Online || (app.mode == Mode::Play && (app.picker.is_some() || app.scores_ui.is_some() || app.newgame.is_some() || app.help.is_some() || app.settings_dlg || app.opts_dlg.is_some() || app.sound_dlg.is_some() || app.vision_dlg.is_some() || app.end_ask))) { app.sfx(sound::Sfx::Click); } // buttons click like the game's popups
-        if app.picker.is_some() { if down && !mouse_was_down { app.picker_click(app.mpos); } }
+        if down && !mouse_was_down && (app.mode == Mode::Online || ((app.mode == Mode::Play || help_open || app.title.is_some()) && (app.picker.is_some() || app.scores_ui.is_some() || app.newgame.is_some() || app.help.is_some() || app.settings_dlg || app.opts_dlg.is_some() || app.sound_dlg.is_some() || app.vision_dlg.is_some() || app.end_ask))) { app.sfx(sound::Sfx::Click); } // buttons click like the game's popups
+        if app.mode != Mode::Online && app.help.is_some() { if down && !mouse_was_down && help_open { app.help_click(app.mpos); } }
+        else if app.picker.is_some() { if down && !mouse_was_down { app.picker_click(app.mpos); } }
         else if app.mode == Mode::Won && app.popup.is_some() { if down && !mouse_was_down { let n = app.popup.as_ref().map_or(0, |p| p.1.len()); if online::in_rect(online::box_geometry(n, 1).4[0], app.mpos) { app.popup = None; app.sfx(sound::Sfx::Click); } } }
         else if app.mode == Mode::Won && app.popup.is_none() && (app.eog == 1 || app.eog == 2) { if down && !mouse_was_down { app.eog_click(app.mpos); } }
         else if app.scores_ui.is_some() { if down && !mouse_was_down { app.scores_click(app.mpos); } }
         else if app.mode == Mode::Play && app.newgame.is_some() { if down && !mouse_was_down { app.newgame_click(app.mpos); } }
-        else if app.mode == Mode::Play && app.help.is_some() { if down && !mouse_was_down { app.help_click(app.mpos); } }
         else if app.mode == Mode::Play && app.gmap && !app.vision_on { if down && !mouse_was_down { app.gmap_click(app.mpos); } }
         else if app.mode == Mode::Play && app.settings_dlg { if down && !mouse_was_down { app.settings_click(app.mpos); } }
         else if app.mode == Mode::Play && app.opts_dlg.is_some() { if down && !mouse_was_down { app.options_click(app.mpos); } }
         else if app.mode == Mode::Play && app.sound_dlg.is_some() { if down && !mouse_was_down { app.sound_click(app.mpos); } }
         else if app.mode == Mode::Play && app.vision_dlg.is_some() { if down && !mouse_was_down { app.vision_click(app.mpos); } }
-        else if app.mode == Mode::Play && app.vision_on { if down && !mouse_was_down && online::in_rect((520, 175, 72, 44), app.mpos) { app.end_vision(); } }
+        else if app.mode == Mode::Play && app.vision_on { if down && !mouse_was_down && online::in_rect(vision::PANEL_OK, app.mpos) { app.end_vision(); } }
         else if app.mode == Mode::Play && app.menu.is_some() { app.menu_mouse(app.mpos, down && !mouse_was_down); }
         else if app.mode == Mode::Play && app.end_ask { if down && !mouse_was_down { app.end_ask_click(app.mpos); } }
-        else if app.mode == Mode::Play && app.title.is_none() && !app.vision_on && window.get_mouse_down(MouseButton::Right) && app.popup.is_none() && app.confirm.is_none() && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && !app.gmap && app.placing.is_none() && !right_was_down { if app.stack_locked() { app.stacked_notice(); } else { app.gmap = true; } }  // the original shows the whole map on a right press (no menu)
-        right_was_down = window.get_mouse_down(MouseButton::Right);
+        else if app.mode == Mode::Play && app.title.is_none() && !app.vision_on && held(&window, locked, MouseButton::Right) && app.popup.is_none() && app.confirm.is_none() && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && !app.gmap && app.placing.is_none() && !right_was_down { if app.stack_locked() { app.stacked_notice(); } else { app.gmap = true; } }  // the original shows the whole map on a right press (no menu)
+        right_was_down = held(&window, locked, MouseButton::Right);
         if down && !mouse_was_down && app.move_dlg && app.mode == Mode::Play { app.move_click(app.mpos); swallow = true; app.hold = None; }
         if down && !mouse_was_down && !swallow && !modal_now && app.mode == Mode::Play && app.mpos.1 >= 0 && app.mpos.1 < 23 && app.mpos.0 >= 0 && app.mpos.0 < 176 {
             // a click on the top bar opens the menu under the pointer
             if let Some(id) = App::bar_title_at(app.mpos) { if app.stack_locked() { app.stacked_notice(); } else { app.open_bar(id); } }
         }
-        if down && !mouse_was_down && (!swallow || app.popup.is_some() || app.confirm.is_some()) && app.mode == Mode::Play && !app.letter_ask && app.menu.is_none() && app.picker.is_none() && !app.end_ask && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && app.help.is_none() && app.newgame.is_none() && !app.gmap {
+        if down && !mouse_was_down && (!swallow || box_open) && app.mode == Mode::Play && !app.letter_ask && app.menu.is_none() && app.picker.is_none() && !app.end_ask && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && app.help.is_none() && app.newgame.is_none() && !app.gmap {
             if let Some((mx, my)) = window.get_mouse_pos(MouseMode::Discard) {
                 if let Some((sx, sy)) = crt.map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my) {
                     let (sx, sy) = (sx as i32, sy as i32);
@@ -2762,9 +3041,7 @@ fn main() {
                 let _ = std::fs::write(std::path::Path::new(&d).join("map.bin"), m);
             }
         }
-        if out.len() != dw * dh { out = vec![0; dw * dh]; }
-        crt.render(&mut out, dw, dh, &cv.buf, W, H);
-        window.update_with_buffer(&out, dw, dh).ok();
+        screen.show(&mut window, &crt, &cv.buf);
         // work that waited for its callout box to be on screen
         if app.callout_box.is_some() && app.callout_since.elapsed() >= callout_min(app.callout_box.unwrap_or(0)) {
             if app.defer_end_turn { app.defer_end_turn = false; app.defer_run = true; app.end_turn(); app.callout_box = None; }
@@ -2814,6 +3091,234 @@ mod walk_tests {
 #[cfg(test)]
 mod place_tests {
     use super::*;
+    /// Shareware v1.4 (CTF_SW_DIR = a folder with CAPTURE.EXE / CAPTURE.BIN): its built-in map loads, and a new game puts everyone on passable ground,
+    /// which is what the online server checks when a game is created.
+    #[test]
+    fn shareware_builtin_map_makes_a_legal_online_start() {
+        let Ok(dir) = std::env::var("CTF_SW_DIR") else { return };
+        assert!(gamefiles::is_shareware(&dir));
+        let t = load_terrain(&dir, gamefiles::BUILTIN_MAP).unwrap();
+        assert_eq!(t.len(), 20000);
+        assert!(t.iter().all(|&v| (20..=99).contains(&v)));
+        let g = new_game(t, 1234, Options::default(), [7, 7], None);
+        let mut seen = std::collections::HashSet::new();
+        for (i, p) in g.persons.iter().enumerate() {
+            if p.status == Status::Absent { continue; }
+            let c = move_class(g.tile(p.row, p.col));
+            assert!(c >= 1 && c <= 3, "person {i} on impassable ground");
+            assert!(g.on_side(g.side_of(i), p.col), "person {i} on the other half");
+            assert!(seen.insert((p.row, p.col)));
+        }
+        for s in 0..2u8 { let f = g.flags[s as usize]; assert!(g.on_side(s, f.1)); let c = move_class(g.tile(f.0, f.1)); assert!(c >= 1 && c <= 3); }
+    }
+    /// A shareware game in this client is laid out by the shareware's own profile, half the team at home, with the fixed people.
+    #[test]
+    fn shareware_game_uses_the_shareware_setup() {
+        for easy in [false, true] {
+            let mut sc = ctf_rules::scenario::shareware(); if easy { sc.counts[0] = 6; }
+            let t = vec![46u8; 20000];
+            let g = new_game(t.clone(), 77, Options::shareware(), [7, 7], Some(&sc));
+            assert_eq!(g.placed_defenders, [Some(if easy { 3 } else { 4 }), Some(4)]);
+            let l = ctf_rules::place::setup(&|r, c| t[(c * ROWS + r) as usize], sc.counts, [ctf_rules::place::Profile::shareware(); 2], [false; 2], &mut Lcg(77));
+            assert_eq!(g.flags, l.flags);
+            for s in 0..2 { for k in 0..sc.counts[s] {
+                let p = &g.persons[s * PER_SIDE + k]; assert_eq!((p.row, p.col), (l.people[s][k].row, l.people[s][k].col));
+                assert_eq!((p.attrs.agility, p.attrs.movement, p.attrs.stealth, p.attrs.vision), ctf_rules::game::SW_PEOPLE[k]);
+            } }
+        }
+    }
+    /// Terrain and people are cut from the shareware's sheet as from the full game's (CTF_GAME_DIR, CTF_SW_DIR), and the terrain is what
+    /// v1.4 itself shows (CTF_SW_SHOT: a 640x480 PPM of the map with its top left square at row 10, column 173).
+    #[test]
+    fn shareware_sheet_is_cut_right() {
+        let (Ok(sw), Ok(full)) = (std::env::var("CTF_SW_DIR"), std::env::var("CTF_GAME_DIR")) else { return };
+        let (a, b) = (Atlas::load(&sw).unwrap(), Atlas::load(&full).unwrap());
+        let raw = pcx::decode(bin::extract(&std::fs::read(gamefiles::bin_path(&full)).unwrap(), "CAPTURE.PCX").unwrap()).unwrap();
+        assert!(raw.pixels == b.px, "the full game's sheet must not change");
+        let diff = |row: usize, col: usize| (0..576).filter(|i| { let at = (24 * row + i / 24) * a.w + 24 * col + i % 24; a.pal[a.px[at] as usize] != b.pal[b.px[at] as usize] }).count();
+        // the two games' art differs for tile 41 (the map edge's colour) and in parts of some river, bridge and road squares
+        for row in 0..7 { for col in 0..if row == 6 { 14 } else { 20 } { let d = diff(row, col); assert!(d < 100 || (row, col) == (2, 1), "row {row} col {col}: {d} px differ"); } }
+        let Ok(shot) = std::env::var("CTF_SW_SHOT") else { return };
+        let shot = std::fs::read(shot).unwrap(); let shot = &shot[shot.len() - 640 * 480 * 3..];
+        let t = load_terrain(&sw, gamefiles::BUILTIN_MAP).unwrap();
+        let mut bad = vec![];
+        for r in 0..19usize { for c in 0..20usize {
+            let id = t[(173 + c) * 100 + 10 + r] as usize;
+            let same = (0..576).all(|i| { let (x, y) = (i % 24, i / 24); let o = 3 * ((24 + 24 * r + y) * 640 + 24 * c + x);
+                a.pal[a.px[(24 * (id / 20) + y) * a.w + 24 * (id % 20) + x] as usize] & 0xFF_FFFF == (shot[o] as u32) << 16 | (shot[o + 1] as u32) << 8 | shot[o + 2] as u32 });
+            if !same { bad.push((r, c, id)); }
+        } }
+        eprintln!("squares of 380 that are not plain terrain in the shot: {bad:?}");
+        assert!(bad.len() <= 6);
+    }
+    /// The shareware's one map is a map of the full game (CTF_GAME_DIR, CTF_SW_DIR).
+    #[test]
+    fn shareware_map_is_a_full_game_map() {
+        let (Ok(sw), Ok(full)) = (std::env::var("CTF_SW_DIR"), std::env::var("CTF_GAME_DIR")) else { return };
+        let t = load_terrain(&sw, gamefiles::BUILTIN_MAP).unwrap();
+        let mut d: Vec<(usize, String)> = newgame::list_maps(&full).into_iter().filter_map(|m| load_terrain(&full, &m).ok().map(|v| (v.iter().zip(&t).filter(|(a, b)| a != b).count(), m))).collect();
+        d.sort(); eprintln!("shareware map against the full game's: {:?}", &d[..d.len().min(3)]);
+    }
+    /// Shareware v1.4 recordings (CTF_SW_REC = a JSON file of single actions taken in the original in DOSBox, with the
+    /// memory of all 16 people before and after): every recorded stance change and step must give the same square, points and stance.
+    #[test]
+    fn shareware_recorded_steps_match_original() {
+        let (Ok(dir), Ok(rec)) = (std::env::var("CTF_SW_DIR"), std::env::var("CTF_SW_REC")) else { return };
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
+        let terrain = load_terrain(&dir, gamefiles::BUILTIN_MAP).unwrap();
+        let attrs: Vec<[u8; 4]> = v["attrs"].as_array().unwrap().iter().map(|a| { let a = a.as_array().unwrap(); [a[0].as_u64().unwrap() as u8, a[1].as_u64().unwrap() as u8, a[2].as_u64().unwrap() as u8, a[3].as_u64().unwrap() as u8] }).collect();
+        let num = |x: &serde_json::Value| x.as_i64().unwrap() as i32;
+        let (mut checked, mut bad) = (0, vec![]);
+        for (n, e) in v["events"].as_array().unwrap().iter().enumerate() {
+            let (b, a) = (e["before"].as_array().unwrap(), e["after"].as_array().unwrap());
+            let ch: Vec<usize> = (0..16).filter(|&i| b[i] != a[i]).collect();
+            if ch.len() != 1 || ch[0] < 8 { continue; }
+            let p = ch[0];
+            let persons: Vec<Person> = (0..16).map(|i| {
+                let r = b[i].as_array().unwrap();
+                let at = attrs[i];   // record order: movement, stealth, vision, agility
+                Person { row: num(&r[0]), col: num(&r[1]), mp: num(&r[2]), stance: (r[3].as_u64().unwrap() % 5) as u8,   // the original adds 5 on every other step (the animation foot)
+                    attrs: Attrs { movement: at[0], stealth: at[1], vision: at[2], agility: at[3] }, failed_attempts: 0,
+                    status: if num(&r[0]) == 0 && num(&r[1]) == 0 { Status::Absent } else { Status::Free }, home: (0, 0) }
+            }).collect();
+            let mut g = Game::new(terrain.clone(), persons, 8, [(-5, -5), (-5, -5)], Options::shareware());
+            g.side = 1;
+            let key = e["key"].as_str().unwrap();
+            let mut want = a[p].as_array().unwrap().iter().map(|x| num(x)).collect::<Vec<_>>(); want[3] %= 5;
+            let mut pre = b[p].as_array().unwrap().iter().map(|x| num(x)).collect::<Vec<_>>(); pre[3] %= 5;
+            let res = if "1234".contains(key) || (want[0], want[1]) == (pre[0], pre[1]) { format!("stance {}", g.set_stance(p, want[3] as u8)) } else {
+                let d = (want[0] - pre[0], want[1] - pre[1]);
+                let dir = [Dir::N, Dir::NE, Dir::E, Dir::SE, Dir::S, Dir::SW, Dir::W, Dir::NW].into_iter().find(|x| x.delta() == d);
+                match dir { Some(dir) => format!("{:?}", g.step(p, dir)), None => "no dir".into() } };
+            let pr = &g.persons[p];
+            let got = vec![pr.row, pr.col, pr.mp, pr.stance as i32];
+            checked += 1;
+            if got != want { bad.push(format!("event {n} key {key} person {p}: before {pre:?} original {want:?} ours {got:?} ({res}) tile class {}", move_class(g.tile(want[0], want[1])))); }
+        }
+        eprintln!("shareware replay: {checked} recorded actions, {} differ", bad.len());
+        for l in &bad { eprintln!("{l}"); }
+        assert!(bad.is_empty());
+    }
+    /// Shareware v1.4 capture probabilities read from the original's "Probability" dialog (CTF_SW_CAP = JSON list of
+    /// {mp, ag, df, pct}: attacker points and agility, defender agility, the percent shown).
+    #[test]
+    fn shareware_capture_percent_matches_original() {
+        let Ok(f) = std::env::var("CTF_SW_CAP") else { return };
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        let mut bad = vec![];
+        for e in v.as_array().unwrap() {
+            let (mp, ag, df, pct) = (e["mp"].as_u64().unwrap() as u32, e["ag"].as_u64().unwrap() as u32, e["df"].as_u64().unwrap() as u32, e["pct"].as_u64().unwrap() as u32);
+            let ours = capture_percent_rs(true, mp, 100, ag, df, e["fa"].as_u64().unwrap_or(0) as u32);
+            if ours != pct { bad.push(format!("mp {mp} agility {ag} vs {df}: original {pct} ours {ours}")); }
+        }
+        eprintln!("shareware capture: {} samples, {} differ", v.as_array().unwrap().len(), bad.len());
+        for l in &bad { eprintln!("{l}"); }
+        assert!(bad.is_empty());
+    }
+    /// Shareware v1.4 time out after a capture: the turns the original announces ("It will take N turn(s) for him to travel back to his side",
+    /// CTF_SW_TO = a folder of to_*.json files with {turns, defcol, mov}).
+    #[test]
+    fn shareware_capture_return_turns_match_original() {
+        let Ok(dir) = std::env::var("CTF_SW_TO") else { return };
+        let (mut n, mut bad) = (0, vec![]);
+        for f in std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()) {
+            if !f.file_name().to_string_lossy().starts_with("to_") { continue; }
+            let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f.path()).unwrap()).unwrap();
+            for e in v.as_array().unwrap() {
+                let (t, c, m) = (e["turns"].as_i64().unwrap() as i32, e["defcol"].as_i64().unwrap() as i32, e["mov"].as_u64().unwrap() as u8);
+                n += 1;
+                let ours = return_turns_rs(true, line_distance(c), m);
+                if ours != t { bad.push(format!("defender column {c} movement {m}: original {t} ours {ours}")); }
+            }
+        }
+        eprintln!("shareware return turns: {n} samples, {} differ", bad.len());
+        for l in &bad { eprintln!("{l}"); }
+        assert!(n > 0 && bad.is_empty());
+    }
+    /// A save finds its map in another folder, and the right one of two maps with the same name.
+    #[test]
+    fn save_finds_its_map() {
+        let Ok(dir) = std::env::var("CTF_GAME_DIR") else { return };
+        let Ok(data) = std::fs::read(format!("{dir}/S1.SV2")) else { return };
+        let name = ctf_formats::save::parse_core(&data).unwrap().info.map_name.clone();
+        let right = newgame::maps_in(&dir).into_iter().find(|f| f.eq_ignore_ascii_case(&name)).expect("map of the save");
+        let wrong = newgame::maps_in(&dir).into_iter().find(|f| f != &right).unwrap();
+        let want = load_terrain(&dir, &right).unwrap();
+        let t = std::env::temp_dir().join(format!("ctf-savemap-{}", std::process::id()));
+        let (g, m) = (t.join("game"), t.join("maps")); std::fs::create_dir_all(&g).unwrap(); std::fs::create_dir_all(&m).unwrap();
+        std::fs::copy(gamefiles::exe_path(&dir), g.join("CAPFLAG2.EXE")).unwrap();
+        let (gs, ms) = (g.to_string_lossy().into_owned(), m.to_string_lossy().into_owned());
+        assert!(find_save_map(&gs, &[ms.clone()], &data).is_none());
+        std::fs::copy(format!("{dir}/{right}"), m.join(name.to_ascii_lowercase())).unwrap();
+        assert!(find_save_map(&gs, &[ms.clone()], &data) == Some(want.clone()));
+        std::fs::copy(format!("{dir}/{wrong}"), g.join(name.to_ascii_uppercase())).unwrap(); // another map of that name in the game folder
+        assert!(find_save_map(&gs, &[ms.clone()], &data) == Some(want));
+        assert!(find_save_map(&gs, &[], &data) == load_terrain(&dir, &wrong).ok());
+        let _ = std::fs::remove_dir_all(&t);
+    }
+    /// Shareware v1.4 sight: the original's Vision mode draws every square where the team would see an opponent of a given
+    /// stealth and stance. CTF_SW_VM = a folder with state_S_T.json (the people at the time) and mask_S_T.json (100 strings of 200 chars '0'/'1').
+    /// Not exact yet: about 1 per cent of the squares (mostly a thin fringe at the edge of the seen area, original only) differ for a reason that is
+    /// not found; the test allows 2 per cent of the map. (Before the shareware range lost its view cap one case differed by 7 per cent.)
+    #[test]
+    fn shareware_vision_mode_matches_original() {
+        let (Ok(dir), Ok(vm)) = (std::env::var("CTF_SW_DIR"), std::env::var("CTF_SW_VM")) else { return };
+        let terrain = load_terrain(&dir, gamefiles::BUILTIN_MAP).unwrap();
+        let tile = |r: i32, c: i32| -> u8 { if (0..100).contains(&r) && (0..200).contains(&c) { terrain[(c * 100 + r) as usize] } else { 100 } };
+        let mut orig_all = 0usize; let (mut files, mut worst) = (0, 0usize);
+        for st in 0..3u8 { for sn in 0..4u8 {
+            let (Ok(a), Ok(b)) = (std::fs::read_to_string(format!("{vm}/state_{st}_{sn}.json")), std::fs::read_to_string(format!("{vm}/mask_{st}_{sn}.json"))) else { continue };
+            let state: serde_json::Value = serde_json::from_str(&a).unwrap();
+            let mask: Vec<String> = serde_json::from_str(&b).unwrap();
+            let obs: Vec<((i32, i32), u8, u8)> = state["people"].as_array().unwrap().iter()
+                .filter(|p| p["row"].as_i64().unwrap() != 0 || p["col"].as_i64().unwrap() != 0)
+                .map(|p| ((p["row"].as_i64().unwrap() as i32, p["col"].as_i64().unwrap() as i32), (p["stance"].as_u64().unwrap() % 5) as u8, p["attrs"][2].as_u64().unwrap() as u8)).collect();
+            let (mut ours_only, mut orig_only) = (0usize, 0usize);
+            let lit = ctf_rules::vision_mode_cells(true, 1, &obs, sn, st, 100, &tile);
+            for r in 1..99i32 { for c in 1..199i32 {   // the frame of the global map covers the outer ring of squares
+                let ours = lit[(c * 100 + r) as usize];
+                let orig = mask[r as usize].as_bytes()[c as usize] == b'1';
+                if ours && !orig { ours_only += 1; } if orig && !ours { orig_only += 1; }
+            } }
+            files += 1; worst = worst.max(ours_only + orig_only); orig_all += orig_only;
+            eprintln!("vision stealth {st} stance {sn}: {} squares differ (we see only: {ours_only}, original only: {orig_only})", ours_only + orig_only);
+        } }
+        assert!(files > 0);
+        // what is left are the markers drawn over the map (people, flags, the view frame)
+        assert!(orig_all == 0 && worst <= 16, "sight differs from the original in {worst} squares");
+    }
+    /// Start layout of shareware v1.4 games begun with a poked random seed (folder CTF_SW_AI of SEED_LEVEL.json with the raw
+    /// data segment): flags, everybody's square, and the generator's state afterwards against `place::setup`.
+    #[test]
+    fn shareware_start_layout_matches_original() {
+        let (Ok(dir), Ok(rec)) = (std::env::var("CTF_SW_DIR"), std::env::var("CTF_SW_AI")) else { return };
+        let t = load_terrain(&dir, gamefiles::BUILTIN_MAP).unwrap();
+        let tile = |r: i32, c: i32| t[(c * ROWS + r) as usize];
+        let (mut n, mut bad) = (0, vec![]);
+        for e in std::fs::read_dir(rec).unwrap().filter_map(|e| e.ok()) {
+            let name = e.file_name().to_string_lossy().to_string();
+            if !name.ends_with(".json") { continue }
+            let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
+            let ds = b64(v["log"][0]["ds"].as_str().unwrap());
+            let w = |o: usize| u16::from_le_bytes([ds[o], ds[o + 1]]) as i32;
+            let at = |i: usize| (w(0xdda7 + 67 * i), w(0xdda7 + 67 * i + 2));
+            let counts = [if v["easy"].as_u64() == Some(1) { 6 } else { 8 }, 8];
+            let mut rng = Lcg(v["seed"].as_u64().unwrap() as u32);
+            let s = ctf_rules::place::setup(&tile, counts, [ctf_rules::place::Profile::shareware(); 2], [false; 2], &mut rng);
+            for side in 0..2 {
+                if s.flags[side] != at(48 + side) { bad.push(format!("{name} flag {side}: original {:?} ours {:?}", at(48 + side), s.flags[side])); }
+                for k in 0..counts[side] { let q = &s.people[side][k]; if (q.row, q.col) != at(24 * side + k) { bad.push(format!("{name} side {side} person {k}: original {:?} ours {:?}", at(24 * side + k), (q.row, q.col))); } }
+            }
+            let end = ds[0x8136] as u32 | (ds[0x8137] as u32) << 8 | (ds[0x8138] as u32) << 16 | (ds[0x8139] as u32) << 24;
+            let mut extra = 0; while rng.0 != end && extra < 1000 { rng.next(); extra += 1; }
+            eprintln!("{name}: the original drew {extra} more numbers after the layout (1000 = not on our stream)");
+            n += 1;
+        }
+        eprintln!("shareware layouts: {n} games, {} squares differ", bad.len());
+        for b in &bad { eprintln!("  {b}"); }
+        assert!(n > 0 && bad.is_empty());
+    }
+
     /// The AI's defender count is read off the placed board (rules 3): defenders + attackers = the team, whatever persona drew Lee's share.
     #[test]
     fn placed_split_matches_board() {

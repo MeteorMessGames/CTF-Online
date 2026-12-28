@@ -1,42 +1,67 @@
-//! The Esc menu: display filter, whole-number scaling, fullscreen, volume, sound mode and quit. (The original has no such menu;
-//! it was a DOS program.) F12 opens it anywhere; Esc or F12 again resumes. While playing, Esc and F10 open the File menu as in the original.
+//! The Esc menu: picture size, filter, fullscreen, volume, sound and quit, in the look of the game's own boxes. (The original has no such
+//! menu; it was a DOS program.) Esc opens it on the title screen and while playing, F12 on the online screens too; Esc or F12 closes it.
 use super::*;
 
 #[derive(Default, Clone)]
-pub struct Info { pub filter: String, pub integer: bool, pub full: bool }
+pub struct Info { pub size: String, pub filter: &'static str, pub full: bool }
 #[derive(Clone, Copy, PartialEq)]
-pub enum Req { Filter, Integer, Fullscreen }
+pub enum Req { Size(i32), Filter(i32), Fullscreen }
 
-fn mx(app: &App) -> i32 { if app.title.is_some() { 210 } else { 48 } }
-const MW: i32 = 330; const RH: i32 = 19; const N: usize = 7;
-const HOT: [char; N] = ['R', 'F', 'W', 'U', 'V', 'O', 'Q'];
-
-/// (label, hot letter, current value) as the in-game drop-down shows them.
-fn rows(app: &App) -> Vec<(String, char, String)> {
-    let onoff = |b: bool| if b { "on" } else { "off" }.to_string();
-    let l = ["Resume game", "Filter", "Whole-number scaling", "Fullscreen", "Volume", "Sound", "Quit game"];
-    let v = [String::new(), app.sys_info.filter.clone(), onoff(app.sys_info.integer), onoff(app.sys_info.full), format!("{}%", app.opts.volume),
-        ["PC speaker", "Soundblaster", "Off"][app.opts.sound as usize % 3].to_string(), String::new()];
-    (0..N).map(|i| (l[i].to_string(), HOT[i], v[i].clone())).collect()
-}
+// the rows in the order the arrow keys take them; Resume and Quit are the two buttons at the bottom
+const SIZE: usize = 0; const FILTER: usize = 1; const FULL: usize = 2; const VOLUME: usize = 3; const SOUND: usize = 4; const RESUME: usize = 5; const QUIT: usize = 6;
+const LABELS: [&str; 5] = ["Picture Size", "Filter", "Fullscreen", "Volume", "Sound"];
+const X: i32 = 150; const Y: i32 = 62; const W_: i32 = 340; const H_: i32 = 356;
+const PX: i32 = X + 24; const PY: i32 = Y + 44; const PW: i32 = W_ - 48; const RH: i32 = 38;
+const VX: i32 = PX + 120; const VW: i32 = PW - 134; // where a row's value stands
+const TRACK: (i32, i32) = (VX + 6, 104); // the volume slider: x, width
+const BTN_RESUME: (i32, i32, i32, i32) = (X + 60, Y + H_ - 62, 90, 44);
+const BTN_QUIT: (i32, i32, i32, i32) = (X + W_ - 150, Y + H_ - 62, 90, 44);
+fn row_y(i: usize) -> i32 { PY + 8 + RH * i as i32 }
+fn arrow_box(i: usize, left: bool) -> (i32, i32, i32, i32) { (if left { VX } else { VX + VW - 18 }, row_y(i) + 10, 18, 18) }
 
 pub fn draw(app: &App, cv: &mut Canvas) {
     let Some(sel) = app.sys else { return };
-    let r = rows(app);
-    let list: Vec<(&str, char, &str)> = r.iter().map(|(a, b, c)| (a.as_str(), *b, c.as_str())).collect();
-    menu::draw_list(cv, mx(app), 0, MW, &list, sel);
+    online::dialog(app, cv, X, Y, W_, H_, "Game Menu");
+    let ph = 5 * RH + 16;
+    cv.rect(PX, PY, PW, ph, online::PINK); online::bevel(cv, PX, PY, PW, ph, false);
+    let vals = [app.sys_info.size.clone(), app.sys_info.filter.to_string(), if app.sys_info.full { "On" } else { "Off" }.to_string(), format!("{}%", app.opts.volume),
+        ["PC Speaker", "Soundblaster", "Off"][app.opts.sound as usize % 3].to_string()];
+    for (i, t) in vals.iter().enumerate() {
+        let (y, on) = (row_y(i), sel == i);
+        if on { cv.rect(PX + 6, y + 3, PW - 12, 32, online::MAROON); }
+        let (tc, vc) = if on { (online::WHITE, online::WHITE) } else { (online::MAROON, 0xFF_00_00_00) };
+        app.atlas.gtext(cv, PX + 18, y + 12, LABELS[i], tc);
+        let tw = app.atlas.text_width(t);
+        if i == VOLUME {
+            let (tx, w) = TRACK; let k = w * app.opts.volume as i32 / 100;
+            cv.rect(tx, y + 16, w, 6, online::SLATE); cv.rect(tx, y + 16, k, 6, if on { 0xFF_FF_FF_52 } else { 0xFF_00_7D_00 });
+            cv.rect(tx + k - 5, y + 10, 10, 18, online::PINK); online::bevel(cv, tx + k - 5, y + 10, 10, 18, true);
+            app.atlas.gtext(cv, VX + VW - 8 - tw, y + 12, t, vc);
+        } else {
+            for left in [true, false] {
+                let (bx, by, bw, bh) = arrow_box(i, left);
+                cv.rect(bx, by, bw, bh, online::PINK); online::bevel(cv, bx, by, bw, bh, true);
+                for k in 0..5 { let h = if left { k } else { 4 - k }; cv.rect(bx + 6 + k, by + 9 - h, 1, 2 * h + 1, 0xFF_00_00_00); }
+            }
+            app.atlas.gtext(cv, VX + (VW - tw) / 2, y + 12, t, vc);
+        }
+    }
+    online::button(app, cv, BTN_RESUME, "Resume", 1, sel == RESUME);
+    online::button(app, cv, BTN_QUIT, "Quit", 2, sel == QUIT);
 }
 
 impl App {
+    pub fn open_sys(&mut self) { self.sys = Some(RESUME); self.sys_drag = false; self.sfx(sound::Sfx::Click); }
     fn sys_do(&mut self, i: usize, dir: i32) {
         match i {
-            0 => self.sys = None,
-            1 => self.sys_req = Some(Req::Filter),
-            2 => self.sys_req = Some(Req::Integer),
-            3 => self.sys_req = Some(Req::Fullscreen),
-            4 => { let v = (self.opts.volume as i32 + if dir == 0 { 10 } else { dir * 10 }).clamp(0, 100); if dir == 0 && self.opts.volume == 100 { self.opts.volume = 0 } else { self.opts.volume = v as u8 } self.apply_volume(); }
-            5 => { let m = ((self.opts.sound as i32 + if dir == 0 { 1 } else { dir } + 3) % 3) as u8; self.set_sound_mode(m); }
-            _ => self.quit = true,
+            SIZE => { self.sys_req = Some(Req::Size(dir)); self.sfx(sound::Sfx::Click); }
+            FILTER => { self.sys_req = Some(Req::Filter(dir)); self.sfx(sound::Sfx::Click); }
+            FULL => { self.sys_req = Some(Req::Fullscreen); self.sfx(sound::Sfx::Click); }
+            VOLUME => { self.opts.volume = (self.opts.volume as i32 + dir * 5).clamp(0, 100) as u8; self.apply_volume(); }
+            SOUND => { let m = (self.opts.sound as i32 + dir).rem_euclid(3) as u8; self.set_sound_mode(m); }
+            RESUME => { self.sys = None; self.sfx(sound::Sfx::Click); }
+            // a running game asks first, as File > Exit does
+            _ => { self.sys = None; if self.title.is_some() || self.mode == Mode::Online { self.quit = true; } else { self.file_act(menu::FileAct::Exit); } }
         }
     }
     fn apply_volume(&mut self) {
@@ -45,35 +70,82 @@ impl App {
         if let Some(p) = &self.sound { p.set_volume(self.opts.volume); }
         self.sfx(sound::Sfx::Beep);
     }
-    pub fn sys_input(&mut self, keys: &[Key], click: Option<(i32, i32)>) {
+    /// One frame of the menu: the keys, the pointer, and whether the button is down and was just pressed.
+    pub fn sys_input(&mut self, keys: &[Key], p: (i32, i32), down: bool, press: bool) {
         for k in keys {
             let Some(s) = self.sys else { return };
             match k {
-                Key::Escape | Key::F12 => self.sys = None,
-                Key::Up => self.sys = Some((s + N - 1) % N),
-                Key::Down | Key::Tab => self.sys = Some((s + 1) % N),
+                Key::Escape | Key::F12 => { self.sys = None; self.sys_drag = false; return; }
+                Key::Up => self.sys = Some(match s { SIZE => RESUME, RESUME | QUIT => SOUND, _ => s - 1 }),
+                Key::Down => self.sys = Some(match s { RESUME | QUIT => SIZE, _ => s + 1 }),
+                Key::Tab => self.sys = Some((s + 1) % 7),
+                Key::Left | Key::Right if s >= RESUME => self.sys = Some(RESUME + QUIT - s),
                 Key::Left => self.sys_do(s, -1),
-                Key::Right => self.sys_do(s, 1),
-                Key::Enter | Key::Space => self.sys_do(s, 0),
-                k => if let Some(ch) = key_char(*k) { if let Some(i) = HOT.iter().position(|h| h.eq_ignore_ascii_case(&ch)) { self.sys = Some(i); self.sys_do(i, 0); } },
+                Key::Right | Key::Enter | Key::NumPadEnter | Key::Space => self.sys_do(s, 1),
+                _ => {}
             }
         }
-        if let Some(p) = click {
-            let inside = p.0 >= mx(self) && p.0 < mx(self) + MW && p.1 >= 0 && p.1 < N as i32 * RH + 2;
-            if inside { let i = ((p.1 - 1).max(0) / RH) as usize; if i < N { self.sys = Some(i); self.sys_do(i, 0); } } else { self.sys = None; }
+        if self.sys.is_none() { return; }
+        if press {
+            if online::in_rect(BTN_RESUME, p) { self.sys_do(RESUME, 1); return; }
+            if online::in_rect(BTN_QUIT, p) { self.sys_do(QUIT, 1); return; }
+            for i in 0..5 {
+                if !online::in_rect((PX + 6, row_y(i), PW - 12, RH), p) { continue; }
+                self.sys = Some(i);
+                if i == VOLUME { self.sys_drag = p.0 >= TRACK.0 - 8 && p.0 < TRACK.0 + TRACK.1 + 8; }
+                else if online::in_rect(arrow_box(i, true), p) { self.sys_do(i, -1); }
+                else if p.0 >= VX + 18 { self.sys_do(i, 1); } // the value itself or its right arrow
+            }
+        }
+        if self.sys_drag {
+            if down { if p.0 >= 0 { self.opts.volume = ((p.0 - TRACK.0).clamp(0, TRACK.1) * 100 / TRACK.1) as u8; } } // off the picture there is no position
+            else { self.sys_drag = false; self.apply_volume(); }
         }
     }
 }
+
+/// F11, read from the window itself. A held key counts once: the window that fullscreen opens sees it as pressed anew (key repeat),
+/// and the picture flipped back and forth.
+#[derive(Default)]
+pub struct FullKey { quiet_until: Option<std::time::Instant> }
+impl FullKey {
+    pub fn pressed(&mut self, down: bool, now: std::time::Instant) -> bool {
+        if !down { return false; }
+        let first = self.quiet_until.map_or(true, |t| now >= t);
+        // key repeat may take up to a second to start again in a new window
+        let quiet = now + std::time::Duration::from_millis(if first { 700 } else { 250 });
+        self.quiet_until = Some(self.quiet_until.map_or(quiet, |t| t.max(quiet)));
+        first
+    }
+    /// The new window stands: a key still held from before does not count yet. It shows up there only with its key repeat, which Windows lets
+    /// people set to start after up to a second.
+    pub fn reopened(&mut self, now: std::time::Instant) { self.quiet_until = Some(now + std::time::Duration::from_millis(1200)); }
+}
+
+/// On a Wayland desktop the graphics card can be used only through its X11 side (the Wayland window gives no OpenGL); without the card the
+/// filter costs over a whole processor core. So X11 is taken when it answers. CTF_WAYLAND keeps the Wayland window.
+#[cfg(not(windows))]
+pub fn prefer_x11() {
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() || std::env::var_os("DISPLAY").is_none() || std::env::var_os("CTF_WAYLAND").is_some() { return; }
+    let Ok(x) = x11_dl::xlib::Xlib::open() else { return };
+    let d = unsafe { (x.XOpenDisplay)(std::ptr::null()) };
+    if d.is_null() { return; }
+    unsafe { (x.XCloseDisplay)(d); }
+    std::env::remove_var("WAYLAND_DISPLAY");
+}
+#[cfg(windows)]
+pub fn prefer_x11() {}
 
 /// The game window: 2x size and resizable, or borderless over the whole screen.
 pub fn make_window(full: bool) -> Window {
     let mut w = if full {
         let (sw, sh) = screen_size();
-        let mut w = Window::new("Capture the Flag", sw, sh, WindowOptions { borderless: true, resize: false, ..Default::default() }).expect("window");
+        // on Windows `borderless` alone keeps the title bar, which pushed the picture down and off the screen; `none` is a bare window
+        let mut w = Window::new("Capture the Flag", sw, sh, WindowOptions { borderless: true, none: cfg!(windows), resize: false, ..Default::default() }).expect("window");
         w.set_position(0, 0);
         w
     } else {
-        Window::new("Capture the Flag (remake prototype)", 1280, 960, WindowOptions { resize: true, ..Default::default() }).expect("window")
+        Window::new("Capture the Flag", 1280, 960, WindowOptions { resize: true, ..Default::default() }).expect("window")
     };
     w.set_target_fps(60);
     w
@@ -96,4 +168,27 @@ fn screen_size() -> (usize, usize) {
         }
     }
     (1920, 1080)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+    #[test]
+    fn a_held_f11_counts_once() {
+        let (t, mut k) = (Instant::now(), FullKey::default());
+        let ms = |n: u64| t + Duration::from_millis(n);
+        assert!(k.pressed(true, ms(0)));
+        // the new window does not see the key until it repeats, half a second later
+        assert!(!k.pressed(false, ms(16)) && !k.pressed(true, ms(500)));
+        for n in (516..3000).step_by(16) { assert!(!k.pressed(true, ms(n)), "{n}"); }
+        assert!(!k.pressed(false, ms(3010)) && k.pressed(true, ms(3300)), "a second press works");
+        // a slow window and the slowest key repeat
+        let mut k = FullKey::default();
+        assert!(k.pressed(true, ms(0))); k.reopened(ms(300));
+        for n in (1300..4000).step_by(16) { assert!(!k.pressed(true, ms(n)), "{n}"); }
+        assert!(k.pressed(true, ms(4300)));
+    }
+    #[test]
+    fn rows_do_not_overlap_the_buttons() { assert!(row_y(4) + RH < BTN_RESUME.1 && VX + VW <= PX + PW && TRACK.0 + TRACK.1 < VX + VW - 30); }
 }

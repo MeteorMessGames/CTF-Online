@@ -168,7 +168,7 @@ mod tests {
     use super::*;
     fn load() -> Option<Speaker> {
         let dir = std::env::var("CTF_GAME_DIR").ok()?;
-        let m = ctf_formats::lzexe::unpack(&std::fs::read(format!("{dir}/CAPFLAG2.EXE")).ok()?).ok()?;
+        let m = ctf_formats::lzexe::unpack(&std::fs::read(crate::gamefiles::exe_path(dir)).ok()?).ok()?;
         Speaker::from_module(&m)
     }
     /// Ticks at which the effect's index moved, as polled live from the original (7 ms per tick): success 0 / 21 / 42 / 63, done after 144;
