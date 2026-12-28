@@ -29,8 +29,6 @@ An unofficial fan remake of **Capture the Flag** (1993), the DOS game by **Richa
 
 ![The vision mode picker](docs/screenshots/vision-mode.png)
 
-The screenshots show the original game's artwork, drawn from a licensed copy of the game that I own; that artwork belongs to Carr Software and is not covered by this project's licence.
-
 ## Running
 
 1. **Make the game folder.** You need the commercial DOS version of Capture the Flag (the one with `CAPFLAG2.EXE`), or the shareware version 1.4 (see below). Put a folder named `game` right next to the program and copy files from the original into it (copying the whole original folder also works). I tested which files the program really needs by starting it from folders with files taken away:
