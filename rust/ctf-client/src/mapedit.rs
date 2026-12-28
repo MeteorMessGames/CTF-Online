@@ -598,7 +598,7 @@ fn draw_file(app: &App, cv: &mut Canvas, e: &Editor, save: bool, typed: &str, fi
     cv.rect(152 + dx + a.text_width(typed), 153 + dy, 1, 13, black);
     let dx = dx + m;
     cv.rect(86 + dx, 194 + dy, 96, 197, online::PINK); online::bevel(cv, 86 + dx, 194 + dy, 96, 197, false);
-    a.gtext(cv, 100 + dx, 201 + dy, "List of Files", maroon);
+    a.gtext(cv, 86 + dx + (96 - a.text_width("Maps")) / 2, 201 + dy, "Maps", maroon); // ("List of Files" in the original; as in New Game's Select Map)
     cv.rect(86 + dx, 219 + dy, 94, 1, online::SLATE); cv.rect(88 + dx, 220 + dy, 94, 1, online::WHITE);
     for (i, f) in files.iter().skip(scroll).take(FROWS).enumerate() {
         let y = 224 + dy + 16 * i as i32;

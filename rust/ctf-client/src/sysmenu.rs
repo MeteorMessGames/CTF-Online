@@ -136,6 +136,30 @@ pub fn prefer_x11() {
 #[cfg(windows)]
 pub fn prefer_x11() {}
 
+const FULL_SIZE: (usize, usize) = (1280, 960);
+/// The picture's size in a new window: 2x, or the largest 4:3 size the room on the screen allows. Windows cuts a window that is larger than
+/// the screen without the window library noticing, and then the pointer is taken for somewhere else than it is.
+fn fit_window(w: i32, h: i32) -> (usize, usize) {
+    if w >= FULL_SIZE.0 as i32 && h >= FULL_SIZE.1 as i32 { return FULL_SIZE; }
+    let n = (w / 4).min(h / 3).clamp(80, 320) as usize;
+    (4 * n, 3 * n)
+}
+/// Where a window can stand (left, top) and the room for the picture inside its frame (width, height): the screen without the taskbar.
+#[cfg(windows)]
+fn window_room() -> Option<(i32, i32, i32, i32)> {
+    extern "system" {
+        fn SystemParametersInfoW(action: u32, n: u32, out: *mut [i32; 4], flags: u32) -> i32;
+        fn AdjustWindowRect(r: *mut [i32; 4], style: u32, menu: i32) -> i32;
+    }
+    let (mut a, mut f) = ([0i32; 4], [0i32; 4]); // left, top, right, bottom
+    // 0x30 = the work area, 0xCF0000 = a window with title bar and sizing frame
+    if unsafe { SystemParametersInfoW(0x30, 0, &mut a, 0) == 0 || AdjustWindowRect(&mut f, 0xCF_0000, 0) == 0 } { return None; }
+    let r = (a[0], a[1], a[2] - a[0] - (f[2] - f[0]), a[3] - a[1] - (f[3] - f[1]));
+    (r.2 > 0 && r.3 > 0).then_some(r)
+}
+#[cfg(not(windows))]
+fn window_room() -> Option<(i32, i32, i32, i32)> { None }
+
 /// The game window: 2x size and resizable, or borderless over the whole screen.
 pub fn make_window(full: bool) -> Window {
     let mut w = if full {
@@ -145,7 +169,12 @@ pub fn make_window(full: bool) -> Window {
         w.set_position(0, 0);
         w
     } else {
-        Window::new("Capture the Flag", 1280, 960, WindowOptions { resize: true, ..Default::default() }).expect("window")
+        let room = window_room();
+        let (ww, wh) = room.map_or(FULL_SIZE, |r| fit_window(r.2, r.3));
+        let mut w = Window::new("Capture the Flag", ww, wh, WindowOptions { resize: true, ..Default::default() }).expect("window");
+        // a window made smaller for the screen also has to stand where all of it is seen
+        if let (Some(r), true) = (room, (ww, wh) != FULL_SIZE) { w.set_position((r.0 + (r.2 - ww as i32) / 2) as isize, r.1 as isize); }
+        w
     };
     w.set_target_fps(60);
     w
@@ -188,6 +217,14 @@ mod tests {
         assert!(k.pressed(true, ms(0))); k.reopened(ms(300));
         for n in (1300..4000).step_by(16) { assert!(!k.pressed(true, ms(n)), "{n}"); }
         assert!(k.pressed(true, ms(4300)));
+    }
+    #[test]
+    fn the_window_fits_the_screen() {
+        assert_eq!(fit_window(2544, 1361), (1280, 960)); assert_eq!(fit_window(1280, 960), (1280, 960));
+        for (w, h) in [(1008, 689), (1350, 689), (1520, 785), (784, 521), (1264, 960), (1279, 2000)] {
+            let (a, b) = fit_window(w, h);
+            assert!(a as i32 <= w && b as i32 <= h && a * 3 == b * 4 && (w - a as i32 <= 4 || h - b as i32 <= 3), "{w}x{h}: {a}x{b}");
+        }
     }
     #[test]
     fn rows_do_not_overlap_the_buttons() { assert!(row_y(4) + RH < BTN_RESUME.1 && VX + VW <= PX + PW && TRACK.0 + TRACK.1 < VX + VW - 30); }

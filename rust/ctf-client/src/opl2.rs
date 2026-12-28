@@ -1,8 +1,15 @@
-//! YM3812 (OPL2) FM synthesizer, integer and sample-exact against the Nuked OPL3 reference model (OPL2 mode, mono).
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//! YM3812 (OPL2) FM synthesizer: a reduced Rust version (OPL2 only, mono) of the Nuked OPL3 emulator.
 //!
-//! Written from the chip's documented behaviour (Yamaha application manual, the public OPL3 math notes) and verified by comparing
-//! its output sample by sample with a recording of DOSBox-X's Nuked emulation (`tools/opl/`, test `opl_reference`). The tables are
-//! generated from their defining formulas instead of being copied.
+//! Nuked OPL3: Copyright (C) 2013-2020 Nuke.YKT, <https://github.com/nukeykt/Nuked-OPL3>.
+//! Changes: Copyright (C) 2026 MeteorMessGames. December 2026: rewritten in Rust, OPL3 parts and rhythm mode left out, sine and exponent
+//! tables computed at start.
+//!
+//! This file is free software: you can redistribute it and/or modify it under the terms of the GNU Lesser General Public License as
+//! published by the Free Software Foundation, either version 2.1 of the License, or (at your option) any later version. It comes WITHOUT
+//! ANY WARRANTY. The rest of this program has its own licence.
+//!
+//! Its output is compared sample by sample with a recording of DOSBox-X's Nuked emulation (`tools/opl/`, test `opl_reference`).
 
 pub const RATE: f64 = 49716.0;
 const KOP1: [usize; 9] = [0, 1, 2, 8, 9, 10, 16, 17, 18];

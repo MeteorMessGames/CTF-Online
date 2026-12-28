@@ -29,7 +29,7 @@ An unofficial fan remake of **Capture the Flag** (1993), the DOS game by **Richa
 
 ![The vision mode picker](docs/screenshots/vision-mode.png)
 
-The screenshots show the original game's artwork, drawn from a licensed copy of the game that I own; that artwork belongs to Carr Software and is not part of this repository.
+The screenshots show the original game's artwork, drawn from a licensed copy of the game that I own; that artwork belongs to Carr Software and is not covered by this project's licence.
 
 ## Running
 
@@ -54,6 +54,10 @@ The screenshots show the original game's artwork, drawn from a licensed copy of 
 2. **Start it:** `ctf-client` (double-click on Windows), or `ctf-client path/to/game [MAPFILE-or-save] [seed]`. If `CAPFLAG2.EXE`, `CAPFLAG.BIN` or the start map is missing it shows a message saying so.
 
 Handy keys while playing: `Esc` / `F12` Game Menu (picture size, filter, fullscreen, volume, sound), `F10` File menu, `F2` online games, `F9` next filter, `F11` fullscreen. The in-game Help menu explains the rest. Set `CTF_NOSOUND=1` to run silently.
+
+## Download
+
+Ready-to-run programs for Windows and Linux (64-bit) are on the [Releases](https://github.com/MeteorMessGames/CTF-Online/releases) page. They contain no game files and know no server.
 
 ## Building
 
@@ -108,4 +112,4 @@ Work in progress. Menus and dialogs match the original closely; the computer opp
 
 ## Legal
 
-Unofficial fan project; "Capture the Flag" and the original game belong to their owners. This repository contains only original code (MIT, see `LICENSE`) and an open-licensed font (`NOTICES.md`). Don't send the original's files to anyone or put them in this repository.
+Unofficial fan project; "Capture the Flag" and the original game belong to their owners. This repository contains no files of the original game. The code is under the MIT licence (`LICENSE`), except the sound chip emulator `opl2.rs`, which comes from Nuked OPL3 and is under the LGPL 2.1 or later; the font is open-licensed (`NOTICES.md`). Don't send the original's files to anyone or put them in this repository.

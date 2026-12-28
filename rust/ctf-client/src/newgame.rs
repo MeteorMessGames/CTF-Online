@@ -936,7 +936,8 @@ mod path_tests {
         assert_eq!(folder_line(r"\\?\UNC\pc\share", "*.map"), r"\\pc\share\*.map");
         assert_eq!(folder_line(r"C:\", "*.map"), r"C:\*.map");
         assert_eq!(folder_line("/no/such/place/", "*.map"), "/no/such/place/*.map");
-        assert!(folder_line("src", "*.map").starts_with('/') && folder_line("src", "*.map").ends_with("/src/*.map"));
+        let (t, sep) = (folder_line("src", "*.map"), std::path::MAIN_SEPARATOR);
+        assert!(std::path::Path::new(&t).is_absolute() && t.ends_with(&format!("{sep}src{sep}*.map")), "{t}");
         let w = |s: &str| s.chars().count() as i32;
         assert_eq!(fit_path(r"C:\a\*.map", 20, w), r"C:\a\*.map");
         let t = fit_path(r"C:\one\two\three\four\*.map", 20, w);

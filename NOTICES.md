@@ -48,32 +48,11 @@ without prior written authorization from the Gnome Foundation or Bitstream
 Inc., respectively. For further information, contact: fonts at gnome dot
 org.
 
-Files: debian/*
-Copyright: (C) 2005-2006 Peter Cernak <pce@users.sourceforge.net> 
-          (C) 2006-2011 Davide Viti <zinosat@tiscali.it>
-          (C) 2011-2013 Christian Perrier <bubulle@debian.org>
-          (C) 2013 Fabian Greffrath <fabian+debian@greffrath.com>
-License: GPL-2+
-This program is free software; you can redistribute it
-and/or modify it under the terms of the GNU General Public
-License as published by the Free Software Foundation; either
-version 2 of the License, or (at your option) any later
-version.
-
-This program is distributed in the hope that it will be
-useful, but WITHOUT ANY WARRANTY; without even the implied
-warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
-PURPOSE.  See the GNU General Public License for more
-details.
-
-You should have received a copy of the GNU General Public
-License along with this package; if not, write to the Free
-Software Foundation, Inc., 51 Franklin St, Fifth Floor,
-Boston, MA  02110-1301 USA
-
-On Debian systems, the full text of the GNU General Public
-License version 2 can be found in the file
-/usr/share/common-licenses/GPL-2'.
+## Sound chip (`rust/ctf-client/src/opl2.rs`)
+A reduced Rust version of the **Nuked OPL3** emulator, Copyright (C) 2013-2020 Nuke.YKT (<https://github.com/nukeykt/Nuked-OPL3>), changed by MeteorMessGames in 2026. This file is under the **GNU Lesser General Public License, version 2.1 or later** (`LICENSE-LGPL-2.1.txt`), not the MIT licence. Earlier versions of this repository did not credit it; that was a mistake.
+The released programs contain it. To use a changed version of it, edit the file and build the program again (README, "Building"); the source of each release is under the tag of the same name.
 
 ## Other
 The 8x8 fallback text uses the font8x8 crate (MIT).
+
+The Rust libraries in the released programs and their licences are listed in `THIRD-PARTY-LICENSES.txt` (made by `tools/third_party.py`).
