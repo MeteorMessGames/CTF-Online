@@ -56,7 +56,7 @@ fn shift(p: &Phase) -> (i32, i32) { let w = window_of(p); ((W as i32 - w.2) / 2 
 /// Draws the window at its usual place on a copy of the screen, then copies it to the middle.
 pub fn draw(app: &App, cv: &mut Canvas) {
     let Some(u) = &app.update else { return };
-    let mut t = Canvas { buf: cv.buf.clone() };
+    let mut t = Canvas { buf: cv.buf.clone(), w: W, h: H };
     draw_window(app, &mut t, u);
     let ((x, y, w, h), (dx, dy)) = (window_of(&u.phase), shift(&u.phase));
     for yy in y..y + h { for xx in x..x + w { cv.buf[(yy + dy) as usize * W + (xx + dx) as usize] = t.buf[yy as usize * W + xx as usize]; } }

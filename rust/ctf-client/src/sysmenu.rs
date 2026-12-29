@@ -1,4 +1,4 @@
-//! The Esc menu: picture size, filter, fullscreen, volume, sound and quit, in the look of the game's own boxes. (The original has no such
+//! The Esc menu: picture size, filter, fullscreen, volume, sound, controls, scroll speed and quit, in the look of the game's own boxes. (The original has no such
 //! menu; it was a DOS program.) Esc opens it on the title screen and while playing, F12 on the online screens too; Esc or F12 closes it.
 use super::*;
 
@@ -8,12 +8,12 @@ pub struct Info { pub size: String, pub filter: &'static str, pub full: bool }
 pub enum Req { Size(i32), Filter(i32), Fullscreen }
 
 // the rows in the order the arrow keys take them; Resume and Quit are the two buttons at the bottom
-const SIZE: usize = 0; const FILTER: usize = 1; const FULL: usize = 2; const VOLUME: usize = 3; const SOUND: usize = 4; const RESUME: usize = 5; const QUIT: usize = 6;
-const LABELS: [&str; 5] = ["Picture Size", "Filter", "Fullscreen", "Volume", "Sound"];
-const X: i32 = 150; const Y: i32 = 62; const W_: i32 = 340; const H_: i32 = 356;
+const SIZE: usize = 0; const FILTER: usize = 1; const FULL: usize = 2; const VOLUME: usize = 3; const SOUND: usize = 4; const CONTROLS: usize = 5; const SCROLL: usize = 6; const RESUME: usize = 7; const QUIT: usize = 8;
+const LABELS: [&str; 7] = ["Picture Size", "Filter", "Fullscreen", "Volume", "Sound", "Controls", "Scroll Speed"];
+const X: i32 = 150; const Y: i32 = 24; const W_: i32 = 340; const H_: i32 = 432;
 const PX: i32 = X + 24; const PY: i32 = Y + 44; const PW: i32 = W_ - 48; const RH: i32 = 38;
 const VX: i32 = PX + 120; const VW: i32 = PW - 134; // where a row's value stands
-const TRACK: (i32, i32) = (VX + 6, 104); // the volume slider: x, width
+const TRACK: (i32, i32) = (VX + 6, 104); // the sliders: x, width
 const BTN_RESUME: (i32, i32, i32, i32) = (X + 60, Y + H_ - 62, 90, 44);
 const BTN_QUIT: (i32, i32, i32, i32) = (X + W_ - 150, Y + H_ - 62, 90, 44);
 fn row_y(i: usize) -> i32 { PY + 8 + RH * i as i32 }
@@ -22,18 +22,18 @@ fn arrow_box(i: usize, left: bool) -> (i32, i32, i32, i32) { (if left { VX } els
 pub fn draw(app: &App, cv: &mut Canvas) {
     let Some(sel) = app.sys else { return };
     online::dialog(app, cv, X, Y, W_, H_, "Game Menu");
-    let ph = 5 * RH + 16;
+    let ph = 7 * RH + 16;
     cv.rect(PX, PY, PW, ph, online::PINK); online::bevel(cv, PX, PY, PW, ph, false);
     let vals = [app.sys_info.size.clone(), app.sys_info.filter.to_string(), if app.sys_info.full { "On" } else { "Off" }.to_string(), format!("{}%", app.opts.volume),
-        ["PC Speaker", "Soundblaster", "Off"][app.opts.sound as usize % 3].to_string()];
+        ["PC Speaker", "Soundblaster", "Off"][app.opts.sound as usize % 3].to_string(), if app.opts.modern { "Modern" } else { "Original" }.to_string(), String::new()];
     for (i, t) in vals.iter().enumerate() {
         let (y, on) = (row_y(i), sel == i);
         if on { cv.rect(PX + 6, y + 3, PW - 12, 32, online::MAROON); }
         let (tc, vc) = if on { (online::WHITE, online::WHITE) } else { (online::MAROON, 0xFF_00_00_00) };
         app.atlas.gtext(cv, PX + 18, y + 12, LABELS[i], tc);
         let tw = app.atlas.text_width(t);
-        if i == VOLUME {
-            let (tx, w) = TRACK; let k = w * app.opts.volume as i32 / 100;
+        if i == VOLUME || i == SCROLL {
+            let (tx, w) = TRACK; let k = if i == VOLUME { w * app.opts.volume as i32 / 100 } else { w * app.opts.scroll as i32 / options::SCROLL_MAX as i32 };
             cv.rect(tx, y + 16, w, 6, online::SLATE); cv.rect(tx, y + 16, k, 6, if on { 0xFF_FF_FF_52 } else { 0xFF_00_7D_00 });
             cv.rect(tx + k - 5, y + 10, 10, 18, online::PINK); online::bevel(cv, tx + k - 5, y + 10, 10, 18, true);
             app.atlas.gtext(cv, VX + VW - 8 - tw, y + 12, t, vc);
@@ -58,6 +58,8 @@ impl App {
             FILTER => { self.sys_req = Some(Req::Filter(dir)); self.sfx(sound::Sfx::Click); }
             FULL => { self.sys_req = Some(Req::Fullscreen); self.sfx(sound::Sfx::Click); }
             VOLUME => { self.opts.volume = (self.opts.volume as i32 + dir * 5).clamp(0, 100) as u8; self.apply_volume(); }
+            SCROLL => { self.opts.scroll = (self.opts.scroll as i32 + dir).clamp(0, options::SCROLL_MAX as i32) as u8; let _ = self.opts.save(); self.sfx(sound::Sfx::Click); }
+            CONTROLS => { self.opts.modern ^= true; let _ = self.opts.save(); self.sfx(sound::Sfx::Click); }
             SOUND => { let m = (self.opts.sound as i32 + dir).rem_euclid(3) as u8; self.set_sound_mode(m); }
             RESUME => { self.sys = None; self.sfx(sound::Sfx::Click); }
             // a running game asks first, as File > Exit does
@@ -76,9 +78,9 @@ impl App {
             let Some(s) = self.sys else { return };
             match k {
                 Key::Escape | Key::F12 => { self.sys = None; self.sys_drag = false; return; }
-                Key::Up => self.sys = Some(match s { SIZE => RESUME, RESUME | QUIT => SOUND, _ => s - 1 }),
+                Key::Up => self.sys = Some(match s { SIZE => RESUME, RESUME | QUIT => SCROLL, _ => s - 1 }),
                 Key::Down => self.sys = Some(match s { RESUME | QUIT => SIZE, _ => s + 1 }),
-                Key::Tab => self.sys = Some((s + 1) % 7),
+                Key::Tab => self.sys = Some((s + 1) % 9),
                 Key::Left | Key::Right if s >= RESUME => self.sys = Some(RESUME + QUIT - s),
                 Key::Left => self.sys_do(s, -1),
                 Key::Right | Key::Enter | Key::NumPadEnter | Key::Space => self.sys_do(s, 1),
@@ -89,17 +91,21 @@ impl App {
         if press {
             if online::in_rect(BTN_RESUME, p) { self.sys_do(RESUME, 1); return; }
             if online::in_rect(BTN_QUIT, p) { self.sys_do(QUIT, 1); return; }
-            for i in 0..5 {
+            for i in 0..7 {
                 if !online::in_rect((PX + 6, row_y(i), PW - 12, RH), p) { continue; }
                 self.sys = Some(i);
-                if i == VOLUME { self.sys_drag = p.0 >= TRACK.0 - 8 && p.0 < TRACK.0 + TRACK.1 + 8; }
+                if i == VOLUME || i == SCROLL { self.sys_drag = p.0 >= TRACK.0 - 8 && p.0 < TRACK.0 + TRACK.1 + 8; }
                 else if online::in_rect(arrow_box(i, true), p) { self.sys_do(i, -1); }
                 else if p.0 >= VX + 18 { self.sys_do(i, 1); } // the value itself or its right arrow
             }
         }
         if self.sys_drag {
-            if down { if p.0 >= 0 { self.opts.volume = ((p.0 - TRACK.0).clamp(0, TRACK.1) * 100 / TRACK.1) as u8; } } // off the picture there is no position
-            else { self.sys_drag = false; self.apply_volume(); }
+            let scroll = self.sys == Some(SCROLL);
+            if down { if p.0 >= 0 { // off the picture there is no position
+                let (at, w) = ((p.0 - TRACK.0).clamp(0, TRACK.1), TRACK.1);
+                if scroll { let n = options::SCROLL_MAX as i32; self.opts.scroll = ((at * n + w / 2) / w) as u8; } else { self.opts.volume = (at * 100 / w) as u8; }
+            } }
+            else { self.sys_drag = false; if scroll { let _ = self.opts.save(); self.sfx(sound::Sfx::Click); } else { self.apply_volume(); } }
         }
     }
 }
@@ -227,5 +233,5 @@ mod tests {
         }
     }
     #[test]
-    fn rows_do_not_overlap_the_buttons() { assert!(row_y(4) + RH < BTN_RESUME.1 && VX + VW <= PX + PW && TRACK.0 + TRACK.1 < VX + VW - 30); }
+    fn rows_do_not_overlap_the_buttons() { assert!(row_y(SCROLL) + RH < BTN_RESUME.1 && Y + H_ <= H as i32 && VX + VW <= PX + PW && TRACK.0 + TRACK.1 < VX + VW - 30); }
 }

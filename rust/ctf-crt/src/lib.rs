@@ -472,22 +472,26 @@ pub struct DisplaySettings {
     /// 0 = by the window, 1.. = exactly that many times the source when it fits.
     pub scale: u32,
     pub threads: usize,
+    /// The program draws a picture of the window's own shape (more of the field) instead of 4:3.
+    pub wide: bool,
 }
 impl Default for DisplaySettings {
     fn default() -> Self {
-        DisplaySettings { filter: Filter::default(), integer_scale: false, scale: 0, threads: std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8) }
+        DisplaySettings { filter: Filter::default(), integer_scale: false, scale: 0, wide: false, threads: std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8) }
     }
 }
 impl DisplaySettings {
-    /// The picture sizes in order: fill the window, the largest whole scale, then 1x, 2x ... up to `max`, the largest that fits.
+    /// The picture sizes in order: fill the window, the wide picture, the largest whole scale, then 1x, 2x ... up to `max`, the largest that fits.
     pub fn step_size(&mut self, dir: i32, max: u32) {
-        let n = 2 + max.min(8) as i32;
-        let now = if self.scale > 0 { 1 + self.scale.min(max.max(1)) as i32 } else { self.integer_scale as i32 };
+        let n = 3 + max.min(8) as i32;
+        let now = if self.scale > 0 { 2 + self.scale.min(max.max(1)) as i32 } else if self.wide { 1 } else { 2 * self.integer_scale as i32 };
         let k = (now + dir).rem_euclid(n);
-        self.integer_scale = k == 1;
-        self.scale = (k - 1).max(0) as u32;
+        self.wide = k == 1;
+        self.integer_scale = k == 2;
+        self.scale = (k - 2).max(0) as u32;
     }
     pub fn size_label(&self) -> String {
+        if self.wide { return "Wide".into(); }
         match (self.scale, self.integer_scale) {
             (0, false) => "Fill Window".into(),
             (0, true) => "Whole Number".into(),
@@ -507,7 +511,7 @@ impl DisplaySettings {
     }
     /// `filter=crt\ninteger_scale=false\n` (simple, hand-editable).
     pub fn to_text(&self) -> String {
-        format!("filter={}\ninteger_scale={}\nscale={}\n", self.filter.name(), self.integer_scale, self.scale)
+        format!("filter={}\ninteger_scale={}\nscale={}\nwide={}\n", self.filter.name(), self.integer_scale, self.scale, self.wide)
     }
     /// Unknown keys and bad values are ignored; missing keys keep their defaults.
     pub fn from_text(text: &str) -> DisplaySettings {
@@ -525,6 +529,7 @@ impl DisplaySettings {
                             d.scale = k.min(8)
                         }
                     }
+                    "wide" => d.wide = v.trim() == "true",
                     "integer_scale" => {
                         if let Ok(b) = v.trim().parse() {
                             d.integer_scale = b
@@ -545,12 +550,12 @@ mod size_tests {
     fn sizes_go_round_and_are_kept() {
         let mut d = DisplaySettings::default();
         let mut seen = vec![];
-        for _ in 0..5 {
+        for _ in 0..6 {
             seen.push(d.size_label());
             assert_eq!(DisplaySettings::from_text(&d.to_text()), d);
             d.step_size(1, 2);
         }
-        assert_eq!(seen, ["Fill Window", "Whole Number", "1x", "2x", "Fill Window"]);
+        assert_eq!(seen, ["Fill Window", "Wide", "Whole Number", "1x", "2x", "Fill Window"]);
         let mut d = DisplaySettings::default();
         d.step_size(-1, 3);
         assert_eq!(d.scale, 3);

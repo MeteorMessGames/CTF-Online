@@ -192,7 +192,7 @@ impl App {
         self.mode = Mode::Pass; self.msgs.clear();
         self.msg(format!("New game on {}", file.to_ascii_lowercase()));
         if human {
-            self.g.side = 1; self.turn = 1; self.sel = PER_SIDE;
+            self.g.side = 1; self.turn = 1; self.sel = PER_SIDE; self.picked = false;
             for (i, p) in self.g.persons.iter_mut().enumerate().filter(|(_, p)| p.status == Status::Free) { p.mp = if i < PER_SIDE { 0 } else { ctf_rules::base_speed_rs(true, p.attrs.movement) }; }
             self.update_explored(); self.center_on(PER_SIDE);
         } else { self.kickoff(); }
@@ -201,7 +201,7 @@ impl App {
     /// The first turn of a local game has been set up: a computer on side 0 (red moves first) plays it now, the human then sees
     /// the replay; a prison game tells the human side where its prison is.
     pub fn kickoff(&mut self) {
-        self.g.side = 0; self.sel = 0;
+        self.g.side = 0; self.sel = 0; self.picked = false;
         if self.ai_active() {
             // the original's turn counter reads 1 for the first turn of the side that moves second
             self.turn = 0;

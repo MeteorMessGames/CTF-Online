@@ -106,11 +106,11 @@ impl Atlas {
     /// Copy a rectangle of the sheet, cut to the canvas; `colour` gives a pixel's colour, or None to leave the canvas as it is.
     #[inline]
     fn copy(&self, cv: &mut Canvas, sx: usize, sy: usize, w: usize, h: usize, dx: i32, dy: i32, colour: impl Fn(u8) -> Option<u32>) {
-        let (x0, x1) = ((-dx).clamp(0, w as i32) as usize, (W as i32 - dx).clamp(0, w as i32) as usize);
-        let (y0, y1) = ((-dy).clamp(0, h as i32) as usize, (H as i32 - dy).clamp(0, h as i32) as usize);
+        let (x0, x1) = ((-dx).clamp(0, w as i32) as usize, (cv.w as i32 - dx).clamp(0, w as i32) as usize);
+        let (y0, y1) = ((-dy).clamp(0, h as i32) as usize, (cv.h as i32 - dy).clamp(0, h as i32) as usize);
         if x0 >= x1 { return; }
         for y in y0..y1 {
-            let (s, d) = ((sy + y) * self.w + sx, (dy + y as i32) as usize * W);
+            let (s, d) = ((sy + y) * self.w + sx, (dy + y as i32) as usize * cv.w);
             let to = &mut cv.buf[d + (dx + x0 as i32) as usize..d + (dx + x1 as i32) as usize];
             for (t, c) in to.iter_mut().zip(&self.px[s + x0..s + x1]) { if let Some(v) = colour(*c) { *t = v; } }
         }
@@ -139,7 +139,7 @@ impl Atlas {
             for row in 0..15usize { for gx in a..b {
                 if self.gft[572 + row * 197 + gx / 8] >> (7 - gx % 8) & 1 == 1 {
                     let (px, py) = (cx + (gx - a) as i32, y + row as i32);
-                    if (0..W as i32).contains(&px) && (0..H as i32).contains(&py) { cv.buf[py as usize * W + px as usize] = col; }
+                    if (0..cv.w as i32).contains(&px) && (0..cv.h as i32).contains(&py) { cv.buf[py as usize * cv.w + px as usize] = col; }
                 }
             } }
             cx += (b - a) as i32;
@@ -242,40 +242,56 @@ impl StepAnim {
 /// (the original's SCROLLR is row + 1, SCROLLC the column), `to` the square entered, `delta` the step (row, col). Returns the view after each frame
 /// that actually moved it; empty when the walker stays clear of the edges. Edge bands: columns within 2 of the left edge or 3 of the right edge,
 /// rows within 2 of the top or 3 of the bottom (as seen from the step's end square).
-fn scroll_plan(scroll: (i32, i32), to: (i32, i32), delta: (i32, i32)) -> Vec<(i32, i32)> {
+fn scroll_plan(scroll: (i32, i32), to: (i32, i32), delta: (i32, i32), view: (i32, i32)) -> Vec<(i32, i32)> {
+    let (vr, vc) = view; // (20, 20) gives the original's numbers
     let (mut sr, mut sc) = (scroll.0 + 1, scroll.1);
     let (r, c, dr, dc) = (to.0, to.1, delta.0, delta.1);
     // trigger (f_0fc53 0xFD2F..0xFD81)
-    if !(c < sc + 3 || c >= sc + 0x11 || r < sr + 3 || r >= sr + 0x10) { return vec![]; }
+    if !(c < sc + 3 || c >= sc + vc - 3 || r < sr + 3 || r >= sr + vr - 4) { return vec![]; }
     let (mut l4, mut l6, mut si, mut di) = (0, 0, 0, 0);
     if sc + 3 > c && dc == -1 { l4 = -1; si = 11; }
     else if sc + 2 > c && dc != 1 { l4 = -1; si = 4; }
-    else if sc + 0x10 < c && dc == 1 { l4 = 1; si = 11; }
-    else if sc + 0x11 < c && dc != -1 { l4 = 1; si = 4; }
+    else if sc + vc - 4 < c && dc == 1 { l4 = 1; si = 11; }
+    else if sc + vc - 3 < c && dc != -1 { l4 = 1; si = 4; }
     if sr + 3 > r && dr == -1 { l6 = -1; di = 10; }
     else if sr + 2 > r && dr != 1 { l6 = -1; di = 4; }
-    else if sr + 0xf < r && dr == 1 { l6 = 1; di = 10; }
-    else if sr + 0x10 < r && dr != -1 { l6 = 1; di = 4; }
+    else if sr + vr - 5 < r && dr == 1 { l6 = 1; di = 10; }
+    else if sr + vr - 4 < r && dr != -1 { l6 = 1; di = 4; }
     if di == 0 && si > 0 {
         if sr + 5 > r { if dr == -1 { l6 = -1; di = si; } else if dr == 0 { l6 = -1; di = 3; } }
-        else if sr + 0xd < r { if dr == 1 { l6 = 1; di = si; } else if dr == 0 { l6 = 1; di = 3; } }
+        else if sr + vr - 7 < r { if dr == 1 { l6 = 1; di = si; } else if dr == 0 { l6 = 1; di = 3; } }
     }
     if si == 0 && di > 0 {
         if sc + 5 > c { if dc == -1 { l4 = -1; si = di; } else if dc == 0 { l4 = -1; si = 3; } }
-        else if sc + 0xd < c { if dc == 1 { l4 = 1; si = di; } else if dc == 0 { l4 = 1; si = 3; } }
+        else if sc + vc - 7 < c { if dc == 1 { l4 = 1; si = di; } else if dc == 0 { l4 = 1; si = 3; } }
     }
     let mut out = vec![];
     for _ in 0..si.max(di) {
         let mut moved = false;
-        if si > 0 { si -= 1; if l4 == -1 { if sc > 0 { moved = true; sc -= 1; } } else if sc <= 0xb3 { moved = true; sc += 1; } }
-        if di > 0 { di -= 1; if l6 == -1 { if sr > 0 { moved = true; sr -= 1; } } else if sr <= 0x50 { moved = true; sr += 1; } }
+        if si > 0 { si -= 1; if l4 == -1 { if sc > 0 { moved = true; sc -= 1; } } else if sc < COLS - vc { moved = true; sc += 1; } }
+        if di > 0 { di -= 1; if l6 == -1 { if sr > 0 { moved = true; sr -= 1; } } else if sr <= ROWS - vr { moved = true; sr += 1; } }
         // the client scroll row is SCROLLR - 1 (down to -1: the original shows map row 0 right under the menu bar)
-        if moved { out.push(((sr - 1).min(ROWS - VIEW), sc)); }
+        if moved { out.push(((sr - 1).min(ROWS - vr), sc)); }
     }
     out
 }
 
 struct App {
+    /// squares wholly in view (rows, columns); 20 x 20 in the original picture
+    view: (i32, i32),
+    /// the pointer in the whole picture (`mpos` is where it is in the 640 x 480 layout), and that picture's size
+    fp: (i32, i32),
+    pic: (i32, i32),
+    /// the pointer is at the edge of the window: (down, right), each -1, 0 or 1
+    edge: (i32, i32),
+    /// modern controls: the square under the pointer and the route the selected person would take there (`route`)
+    route_now: Option<((i32, i32), (Vec<((i32, i32), i32)>, u8))>,
+    /// modern controls: one click sent the walker all the way to `hold`; the opponents in sight at his last step
+    auto: bool, auto_seen: Vec<usize>,
+    /// when the walk was clicked; the last click on a person: when, where in the picture, who
+    walk_since: std::time::Instant, last_pick: Option<(std::time::Instant, (i32, i32), usize)>,
+    /// modern controls: somebody is selected, so a click on land walks (the panel always shows `sel`)
+    picked: bool,
     g: Game,
     explored: [Vec<bool>; 2],
     /// The original's flag-seen words (DS:0xF551 / 0xF553): `flag_seen[s]` = side s's flag has been seen by the opponent. Set when the vision
@@ -616,9 +632,9 @@ impl App {
             (2, Key::Enter) => self.gmap = true,
             (2, Key::Escape | Key::E | Key::O | Key::V) => { self.gmap = false; self.eog_finish(4) }
             (2, Key::Up | Key::NumPad8) => self.scroll.0 = (self.scroll.0 - 8).max(-1),
-            (2, Key::Down | Key::NumPad2) => self.scroll.0 = (self.scroll.0 + 8).min(ROWS - VIEW),
+            (2, Key::Down | Key::NumPad2) => self.scroll.0 = (self.scroll.0 + 8).min(ROWS - self.view.0),
             (2, Key::Left | Key::NumPad4) => self.scroll.1 = (self.scroll.1 - 8).max(0),
-            (2, Key::Right | Key::NumPad6) => self.scroll.1 = (self.scroll.1 + 8).min(COLS - VIEW),
+            (2, Key::Right | Key::NumPad6) => self.scroll.1 = (self.scroll.1 + 8).min(COLS - self.view.1),
             _ => {}
         } }
     }
@@ -638,7 +654,7 @@ impl App {
         self.eog_stats = (pct(&self.explored[side], opp), pct(&self.explored[opp], side), self.explored[opp][(f.1 * ROWS + f.0) as usize]);
         self.eog_keep = Some(self.explored[side].clone()); // (a won online turn is sent with what was really uncovered)
         for v in self.explored[side].iter_mut() { *v = true; }
-        self.scroll = ((self.won_view.0 - VIEW / 2).clamp(-1, ROWS - VIEW), (self.won_view.1 - VIEW / 2).clamp(0, COLS - VIEW));
+        self.scroll = (self.mid_row(self.won_view.0), self.mid_col(self.won_view.1));
     }
     /// The score table after a game has closed. The original goes back to its title picture with the File menu open (0x1029A: the game-over
     /// word DS:PERS52.8 leads to 0x22AAD and 0x18C83 with 'F'). A won online game sends its last turn, which is what tells the server and the opponent.
@@ -654,9 +670,9 @@ impl App {
     /// Where the original puts the "Select <name>'s movement position" box (0xDBEE): beside the person, kept on the board.
     fn move_box(&self) -> (i32, i32) {
         let p = &self.g.persons[self.sel];
-        let x = ((p.col - self.scroll.1) * 24 - 0x55).clamp(1, 480 - 238 - 2);
+        let x = ((p.col - self.scroll.1) * 24 - 0x55).clamp(1, self.pic.0 - 160 - 238 - 2);
         // the original's SCROLLR is the client's scroll row + 1: (row - SCROLLR) * 24 + 0x18 = (row - scroll) * 24
-        let mut y = ((p.row - self.scroll.0) * 24 - 0x2c).clamp(0x19, 480 - 86 - 2);
+        let mut y = ((p.row - self.scroll.0) * 24 - 0x2c).clamp(0x19, self.pic.1 - 86 - 2);
         // "Last chance to change stance" sits below the person, or above when there is no room (0xDCD3)
         if self.move_kind == 1 { y = if y <= 0xc8 { y + 0x64 } else { y - 0x4b }; }
         (x, y)
@@ -679,7 +695,7 @@ impl App {
             // 0xDBEE returns 0 for CONTINUE / Enter: the interrupted step is made now
             (1, Some(true)) => if let Some(d) = pending { self.warned[self.sel] = true; self.step_now(d); },
             // CENTER (A6 == 3): the view centres on the selected person
-            (3, Some(true)) => { let p = &self.g.persons[self.sel]; self.scroll = ((p.row - VIEW / 2).clamp(-1, ROWS - VIEW), (p.col - VIEW / 2).clamp(0, COLS - VIEW)); }
+            (3, Some(true)) => { let p = &self.g.persons[self.sel]; self.scroll = (self.mid_row(p.row), self.mid_col(p.col)); }
             _ => {}
         }
     }
@@ -910,7 +926,7 @@ impl App {
             let (col, row) = (u16::from_le_bytes([r[4], r[5]]) as i32, u16::from_le_bytes([r[6], r[7]]) as i32);
             self.pb_focus = Some((row, col));
             // the original centres the view on the very first sighting before its box
-            if self.play_next == 0 { self.scroll = ((row - 12).clamp(-1, ROWS - VIEW), (col - VIEW / 2).clamp(0, COLS - VIEW)); }
+            if self.play_next == 0 { self.scroll = ((row - 12).clamp(-1, ROWS - self.view.0), self.mid_col(col)); }
             // (only the very first sighting is drawn behind its box; later ones appear when the box is closed)
             if self.play_next == 0 && r[0] < 20 {
                 // a capture or an escape (code < 50) shows a plain standing person (sheet cell 0) at the spot; a move shows the marker's own sprite
@@ -939,10 +955,10 @@ impl App {
                 self.pb_boxes.extend(boxes);
             }
             if r[0] < 20 { self.ghosts[actor % 50] = Some((row, col, r[0] as usize)); }
-            if self.play_next == 1 { self.scroll = ((row - 12).clamp(-1, ROWS - VIEW), (col - VIEW / 2).clamp(0, COLS - VIEW)); }
+            if self.play_next == 1 { self.scroll = ((row - 12).clamp(-1, ROWS - self.view.0), self.mid_col(col)); }
             let (sr, sc) = self.scroll;
-            if row < sr + 4 || row >= sr + VIEW - 4 { self.scroll.0 = (row - VIEW / 2).clamp(-1, ROWS - VIEW); }
-            if col < sc + 4 || col >= sc + VIEW - 4 { self.scroll.1 = (col - VIEW / 2).clamp(0, COLS - VIEW); }
+            if row < sr + 4 || row >= sr + self.view.0 - 4 { self.scroll.0 = self.mid_row(row); }
+            if col < sc + 4 || col >= sc + self.view.1 - 4 { self.scroll.1 = self.mid_col(col); }
             return;
         }
         let (slot, captured, verb) = if code < 50 { (code as usize, r[0] == 4 || r[0] == 14, "") } else { (actor, false, "moves") };
@@ -988,11 +1004,11 @@ impl App {
         }
         // what the player saw: uncover the ground around the event, show it
         let (sr, sc) = self.scroll;
-        if row < sr + 4 || row >= sr + VIEW - 4 { self.scroll.0 = (row - VIEW / 2).clamp(-1, ROWS - VIEW); }
-        if col < sc + 4 || col >= sc + VIEW - 4 { self.scroll.1 = (col - VIEW / 2).clamp(0, COLS - VIEW); }
+        if row < sr + 4 || row >= sr + self.view.0 - 4 { self.scroll.0 = self.mid_row(row); }
+        if col < sc + 4 || col >= sc + self.view.1 - 4 { self.scroll.1 = self.mid_col(col); }
         if let Some(mut a) = self.pending_slide.take() {
             let (y, x) = (a.from.0 - self.scroll.0, a.from.1 - self.scroll.1);
-            if (0..VIEW).contains(&y) && (0..VIEW).contains(&x) { a.t0 = std::time::Instant::now(); self.step_anim = Some(a); }
+            if (0..self.view.0).contains(&y) && (0..self.view.1).contains(&x) { a.t0 = std::time::Instant::now(); self.step_anim = Some(a); }
         }
     }
 
@@ -1034,22 +1050,22 @@ impl App {
     fn center_on(&mut self, p: usize) {
         let pr = &self.g.persons[p];
         let (r, c) = (pr.row, pr.col);
-        if r < self.scroll.0 + 4 || r >= self.scroll.0 + VIEW - 4 { self.scroll.0 = (r - VIEW / 2).clamp(-1, ROWS - VIEW); }
-        if c < self.scroll.1 + 4 || c >= self.scroll.1 + VIEW - 4 { self.scroll.1 = (c - VIEW / 2).clamp(0, COLS - VIEW); }
+        if r < self.scroll.0 + 4 || r >= self.scroll.0 + self.view.0 - 4 { self.scroll.0 = self.mid_row(r); }
+        if c < self.scroll.1 + 4 || c >= self.scroll.1 + self.view.1 - 4 { self.scroll.1 = self.mid_col(c); }
     }
 
     /// After a step the original scrolls the view one square per frame (f_0fff5, called from f_0fc53 before the person's square changes). Returns the
     /// view after each frame (client coordinates) for a step of person `p` from `from` by `delta`, made while the view was at `scroll0`.
     fn follow(&self, p: usize, delta: (i32, i32), scroll0: (i32, i32)) -> Vec<(i32, i32)> {
         let pr = &self.g.persons[p];
-        scroll_plan(scroll0, (pr.row, pr.col), delta)
+        scroll_plan(scroll0, (pr.row, pr.col), delta, self.view)
     }
 
     /// The engine's refusal wording, as the original's box where the original has one (message 312).
     fn illegal_box(&mut self, s: &str) {
         if s.starts_with("Not enough movement points to move off") { self.pop("Not enough movement points", &["to move off of the person you want", "to move on top of."]); }
     }
-    fn select(&mut self, p: usize) { self.sel = p; self.confirm = None; self.center_on(p); self.sfx(sound::Sfx::Beep); self.sel_count += 1; }
+    fn select(&mut self, p: usize) { self.sel = p; self.picked = true; self.confirm = None; self.center_on(p); self.sfx(sound::Sfx::Beep); self.sel_count += 1; }
     /// "The beep just sounded is to alert you that another opponent was just discovered": the whistle for each enemy seen for the first time this turn.
     /// The original keeps the flag per ENEMY (his +12, file 0x27A32): set when somebody of the team starts to see him (that beeps), cleared when nobody sees him any more,
     /// so he beeps again when he is found again. Measured in the original: two people next to one enemy beep once; seeing him, losing him and seeing him again beeps twice.
@@ -1098,13 +1114,30 @@ impl App {
                 let now = (self.g.persons[who].row, self.g.persons[who].col);
                 let frames = self.follow(who, (now.0 - pos.0, now.1 - pos.1), scroll0);
                 self.check_spotted(who); self.learn_cost(); self.after_move();
+                if self.sel != who { self.hold = None; } // the next person does not walk on in his place
+                if self.auto { let now = self.visible_enemies(); if now.iter().any(|e| !self.auto_seen.contains(e)) { self.hold = None; } self.auto_seen = now; }
                 self.start_slide(who, pos, (now.0 - pos.0, now.1 - pos.1), frames);
             }
             Some(true) => { self.hold = None; }
             None => self.hold = None,
         }
     }
-    fn tile_screen(&self, p: (i32, i32)) -> Option<(i32, i32)> { let (y, x) = (p.0 - self.scroll.0, p.1 - self.scroll.1); if (0..VIEW).contains(&y) && (0..VIEW).contains(&x) { Some((x, y)) } else { None } }
+    /// Modern controls: the square under the pointer, when a click there would send the selected person walking.
+    fn route_wanted(&self) -> Option<(i32, i32)> {
+        if !self.opts.modern || !self.picked || self.demo.is_some() || self.hold.is_some() || self.step_anim.is_some() || !self.play_free() || self.placing.is_some() || self.fp.1 < 24 { return None; }
+        let p = &self.g.persons[self.sel];
+        if p.status != Status::Free || self.tile_screen((p.row, p.col)).is_none() { return None; }
+        let q = self.tile_under()?;
+        if self.mine().any(|i| self.g.persons[i].status == Status::Free && (self.g.persons[i].row, self.g.persons[i].col) == q) { None } else { Some(q) }
+    }
+    /// The next person of the side with movement points left, after the selected one (or that one, while nobody is selected).
+    fn next_mover(&self) -> Option<usize> {
+        let ids: Vec<usize> = self.mine().filter(|&i| self.g.persons[i].status == Status::Free && self.g.persons[i].mp > 0).collect();
+        ids.iter().find(|&&i| i > self.sel || (i == self.sel && !self.picked)).or(ids.first()).copied()
+    }
+    /// message 321
+    fn not_on_screen(&mut self) { self.pop("Selected Person Has To Be On Screen", &["Press the C button to get the selected", "person on screen to allow movement."]); }
+    fn tile_screen(&self, p: (i32, i32)) -> Option<(i32, i32)> { let (y, x) = (p.0 - self.scroll.0, p.1 - self.scroll.1); if (0..self.view.0).contains(&y) && (0..self.view.1).contains(&x) { Some((x, y)) } else { None } }
 
     /// The player picks a stance for the selected person (recorded for the server's replay).
     fn set_stance(&mut self, st: u8) {
@@ -1165,6 +1198,7 @@ impl App {
     }
 
     fn do_step(&mut self, d: Dir) {
+        self.picked = true;
         let who = self.sel;
         if self.g.opts.rules >= 3 && self.mode == Mode::Play && self.demo.is_none() && self.popup.is_none() && !self.ai_active() && self.g.persons[who].status == Status::Free && self.placing.is_none() && !self.move_dlg {
             let mut g2 = self.g.clone();
@@ -1262,7 +1296,7 @@ impl App {
                 self.msg("You freed everyone!");
                 self.pop("You freed everyone!", &r);
                 let s = self.side();
-                self.sel = self.mine().find(|&i| self.g.persons[i].status == Status::Free).unwrap_or(s * PER_SIDE);
+                self.sel = self.mine().find(|&i| self.g.persons[i].status == Status::Free).unwrap_or(s * PER_SIDE); self.picked = false;
             }
             Event::Illegal(s) => self.illegal_box(s),
             _ => {}
@@ -1538,7 +1572,7 @@ impl App {
         self.mode = Mode::Pass;
         self.confirm = None;
         let first = self.mine().find(|&i| self.g.persons[i].status == Status::Free).unwrap_or(self.side() * PER_SIDE);
-        self.sel = first;
+        self.sel = first; self.picked = false;
         self.apply_darkness();
         self.update_explored();
         self.ai_turn_start_memory();
@@ -1586,23 +1620,65 @@ impl App {
             let k = (cy * 6 + cx) as usize;
             if cx >= 0 && cx < 6 && k < self.roster_count() { let i = self.side() * PER_SIDE + k; if self.g.persons[i].status == Status::Free { self.select(i); } }
         } else if (4..146).contains(&y) && (489..631).contains(&x) {
+            if self.opts.modern && self.mode == Mode::Play && self.placing.is_none() {
+                let q = &self.g.persons[self.sel]; let (r, c) = (q.row - 35 + (y - 4) / 2, q.col - 35 + (x - 489) / 2);
+                self.scroll = (self.mid_row(r), self.mid_col(c)); return;
+            }
             // the original only explains the LOCAL MAP here (the view is moved with the GLOBAL MAP, on the right mouse button)
             if self.mode == Mode::Play { self.pop("LOCAL MAP", &["The LOCAL MAP is centered on your", "current person.  It's for display only.", "To change the playing area press the", "RIGHT mouse button to bring up the", "GLOBAL MAP."]); }
         }
     }
 
-    fn tile_at_screen(&self, x: f32, y: f32) -> Option<(i32, i32)> {
-        if x < 0.0 || y < 0.0 || x >= (VIEW * TILE) as f32 || y >= (VIEW * TILE) as f32 { return None; }
-        Some((self.scroll.0 + y as i32 / TILE, self.scroll.1 + x as i32 / TILE))
+    /// The square under the pointer; None off the field.
+    fn tile_under(&self) -> Option<(i32, i32)> {
+        let (x, y) = self.fp;
+        if x < 0 || y < 0 || x >= self.pic.0 - 160 || y >= self.pic.1 { return None; }
+        let (r, c) = (self.scroll.0 + y / TILE, self.scroll.1 + x / TILE);
+        if r < ROWS && c < COLS { Some((r, c)) } else { None }
+    }
+    fn mid_row(&self, r: i32) -> i32 { (r - self.view.0 / 2).clamp(-1, ROWS - self.view.0) }
+    fn mid_col(&self, c: i32) -> i32 { (c - self.view.1 / 2).clamp(0, COLS - self.view.1) }
+    /// Whether a box or dialog in the middle of the picture has the mouse.
+    fn boxed(&self) -> bool {
+        self.popup.is_some() || self.confirm.is_some() || self.letter_ask || self.pb_ask != 0 || self.end_ask || self.opts_dlg.is_some() || self.sound_dlg.is_some() || self.vision_dlg.is_some()
+            || self.settings_dlg || self.help.is_some() || self.newgame.is_some() || self.scores_ui.is_some() || self.picker.is_some() || self.folder_ask.is_some() || self.update.is_some() || self.demo.is_some()
+            || (self.gmap && !self.vision_on) || self.mode == Mode::Pass || (self.mode == Mode::Won && self.eog == 1)
+    }
+    /// A point of a wide picture in the 640 x 480 layout of what is drawn there; (-1, -1) where that has nothing.
+    fn locate(&self, p: (i32, i32)) -> (i32, i32) {
+        let (w, h) = self.pic;
+        if w == W as i32 { return p; }
+        let mid = (p.0 - (w - W as i32) / 2, p.1 - (h - H as i32) / 2);
+        let mid = if (0..W as i32).contains(&mid.0) && (0..H as i32).contains(&mid.1) { mid } else { (-1, -1) };
+        if self.mapedit.is_some() || self.mode == Mode::Online || self.sys.is_some() { mid }
+        else if self.menu.is_some() { p }
+        else if self.boxed() { mid }
+        else if p.0 >= w - 160 { (p.0 - (w - W as i32), p.1) }
+        else { (p.0.min(479), p.1.min(479)) }
     }
 }
 
-struct Canvas { buf: Vec<u32> }
+/// Modern controls: a press shorter than this is a click that walks all the way; two clicks within `DOUBLE_MS` are a double click.
+const CLICK_MS: u128 = 300;
+const DOUBLE_MS: u128 = 400;
+/// What a left click on the field does with the modern controls; `own` = the player's person on that square.
+#[derive(Debug, PartialEq)]
+enum Click { Select(usize), Deselect, Camera, Walk }
+fn modern_click(own: Option<usize>, sel: usize, picked: bool) -> Click {
+    match own { Some(i) if picked && i == sel => Click::Deselect, Some(i) => Click::Select(i), None if picked => Click::Walk, None => Click::Camera }
+}
+
+struct Canvas { buf: Vec<u32>, w: usize, h: usize }
 impl Canvas {
     fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
-        let (x0, x1) = (x.max(0), (x + w).min(W as i32));
+        let (x0, x1) = (x.max(0), (x + w).min(self.w as i32));
         if x0 >= x1 { return; }
-        for yy in y.max(0)..(y + h).min(H as i32) { let o = yy as usize * W; self.buf[o + x0 as usize..o + x1 as usize].fill(c); }
+        for yy in y.max(0)..(y + h).min(self.h as i32) { let o = yy as usize * self.w; self.buf[o + x0 as usize..o + x1 as usize].fill(c); }
+    }
+    /// Lay a picture over this one from its column `from` on; its empty pixels (0) leave this one as it is.
+    fn over(&mut self, l: &Canvas, dx: i32, dy: i32, from: usize) {
+        for y in 0..l.h { let ty = y as i32 + dy; if ty < 0 || ty >= self.h as i32 { continue; }
+            for x in from..l.w { let (tx, c) = (x as i32 + dx, l.buf[y * l.w + x]); if c != 0 && tx >= 0 && tx < self.w as i32 { self.buf[ty as usize * self.w + tx as usize] = c; } } }
     }
     fn frame(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) { self.rect(x, y, w, 1, c); self.rect(x, y + h - 1, w, 1, c); self.rect(x, y, 1, h, c); self.rect(x + w - 1, y, 1, h, c); }
     fn text2(&mut self, x: i32, y: i32, s: &str, c: u32) {
@@ -1616,13 +1692,14 @@ impl Canvas {
             let g = BASIC_LEGACY.get(ch as usize).copied().unwrap_or([0; 8]);
             for (ry, row) in g.iter().enumerate() { for rx in 0..8 { if row >> rx & 1 == 1 {
                 let (px, py) = (x + i as i32 * 8 + rx, y + ry as i32);
-                if (0..W as i32).contains(&px) && (0..H as i32).contains(&py) { self.buf[py as usize * W + px as usize] = c; }
+                if (0..self.w as i32).contains(&px) && (0..self.h as i32).contains(&py) { self.buf[py as usize * self.w + px as usize] = c; }
             } } }
         }
     }
 }
 
 fn draw(app: &App, cv: &mut Canvas, filter: Filter, integer: bool) {
+    if cv.w != W { draw_wide(app, cv); return; }
     draw_game(app, cv, filter, integer);
     sysmenu::draw(app, cv);
 }
@@ -1639,30 +1716,139 @@ fn draw_game(app: &App, cv: &mut Canvas, filter: Filter, integer: bool) {
         // an in-game screen with the board and panel hidden, so the next player sees nothing of the last one's view
         // the original shows plain meadow with only the box on it
         for ty in 0..(H as i32 + 23) / 24 { for tx in 0..(W as i32 + 23) / 24 { app.atlas.tile(cv, 46, tx * 24, ty * 24); } }
-        let title = if app.ai_playback { if app.ai.is_some() { "Begin your turn with playback mode".to_string() } else { format!("Begin {} team's turn with playback mode", if side == 0 { "Red" } else { "Blue" }) } } else { format!("Begin {}", turn_text(side)) };
         if app.ai_playback { draw_playback_panel(app, cv, true); draw_topbar(app, cv); }
-        online::message_box(app, cv, &title, &[], &[("OK", 1)]);
+        draw_pass(app, cv);
         return;
     }
+    draw_field(app, cv, side);
+    draw_topbar(app, cv);
+    draw_panel(app, cv, filter, integer);
+    draw_boxes(app, cv, false);
+    draw_side(app, cv);
+    draw_won(app, cv);
+}
+
+fn draw_pass(app: &App, cv: &mut Canvas) {
+    let side = app.side();
+    let title = if app.ai_playback { if app.ai.is_some() { "Begin your turn with playback mode".to_string() } else { format!("Begin {} team's turn with playback mode", if side == 0 { "Red" } else { "Blue" }) } } else { format!("Begin {}", turn_text(side)) };
+    online::message_box(app, cv, &title, &[], &[("OK", 1)]);
+}
+
+/// The panels that take the side panel's place at the end of a game and in a playback.
+fn draw_side(app: &App, cv: &mut Canvas) {
+    if app.mode == Mode::Won && (app.eog == 2 || app.eog == 4) { draw_eog_panel(app, cv); }
+    if app.mode == Mode::Playback && app.demo.is_none() { draw_playback_panel(app, cv, false); }
+}
+fn draw_won(app: &App, cv: &mut Canvas) {
+    if app.mode == Mode::Won && app.demo.is_none() {
+        if app.popup.is_none() && app.eog == 1 { online::message_box(app, cv, "Look At Other Side?", &["Do you want to look at where your".to_string(), "opponent had his flag and people?".to_string()], &[("OK", 1), ("NO", 2)]); }
+    }
+}
+
+/// The board in a picture of any size: the field fills it up to the side panel at the right edge; boxes sit in the middle of the field.
+fn draw_wide(app: &App, cv: &mut Canvas) {
+    let (w, h) = (cv.w as i32, cv.h as i32);
+    let board = app.mapedit.is_none() && app.title.is_none() && app.mode != Mode::Online && !app.boot_box;
+    let mut l = Canvas { buf: vec![0; W * H], w: W, h: H };
+    if !board {
+        // the 640 x 480 screens stay as they are, in the middle of dimmed meadow
+        for ty in 0..=h / TILE { for tx in 0..=w / TILE { app.atlas.tile(cv, 46, tx * TILE, ty * TILE); } }
+        for p in cv.buf.iter_mut() { *p = 0xFF_00_00_00 | (*p >> 1 & 0x7F_7F_7F); }
+        draw_game(app, &mut l, Filter::Off, false); sysmenu::draw(app, &mut l);
+        cv.over(&l, (w - 640) / 2, (h - 480) / 2, 0); return;
+    }
+    let side = app.side();
+    if app.mode == Mode::Pass { for ty in 0..=h / TILE { for tx in 0..=w / TILE { app.atlas.tile(cv, 46, tx * TILE, ty * TILE); } } }
+    else { cv.buf.fill(rgb(0, 0, 0)); draw_field(app, cv, side); }
+    draw_topbar(app, cv);
+    // the side panel, its pattern running down to the bottom
+    let grey = app.vision_on || (app.mode == Mode::Playback && app.demo.is_none()) || (app.mode == Mode::Pass && app.ai_playback) || (app.mode == Mode::Won && (app.eog == 2 || app.eog == 4));
+    let (gold, pink) = if grey { (rgb(162, 162, 162), rgb(162, 162, 162)) } else { (rgb(170, 138, 0), rgb(215, 194, 194)) }; let x0 = w - 160;
+    for y in 0..h { for x in x0..w { cv.buf[(y * w + x) as usize] = if (x - x0 + y) & 1 == 0 { gold } else { pink }; } cv.buf[(y * w + x0) as usize] = rgb(0, 0, 0); }
+    let (dx, dy) = ((w - 640) / 2, (h - 480) / 2);
+    if app.mode == Mode::Pass {
+        if app.ai_playback { draw_playback_panel(app, &mut l, true); cv.over(&l, w - 640, 0, 480); l.buf.fill(0); }
+        draw_pass(app, &mut l); cv.over(&l, dx, dy, 0);
+    } else {
+        draw_panel(app, &mut l, Filter::Off, false); draw_side(app, &mut l); vision::draw_panel_text(app, &mut l);
+        cv.over(&l, w - 640, 0, 480); l.buf.fill(0);
+        draw_move_box(app, cv);
+        draw_boxes(app, &mut l, true); draw_won(app, &mut l); cv.over(&l, dx, dy, 0);
+        // the menus hang from the bar
+        if let Some(s) = app.menu { menu::draw_menu(cv, s, app.menu_id, app.etext.v14); }
+    }
+    l.buf.fill(0); sysmenu::draw(app, &mut l); cv.over(&l, dx, dy, 0);
+}
+
+/// The size of a wide picture for a window: (width, height, whole scale or 0 to fill). None where the window is no wider than 4:3.
+fn wide_size(dw: usize, dh: usize) -> Option<(usize, usize, u32)> {
+    if dh == 0 || dw * 3 <= dh * 4 { return None; }
+    let k = dh / H;
+    let (w, h, k) = if k >= 2 { (dw / k, dh / k, k as u32) } else { ((dw * H + dh / 2) / dh, H, 0) };
+    if w > W { Some((w, h, k)) } else { None }
+}
+/// The picture of this moment and how it is put in the window. The title (and the online screens over it) keep their 640 x 480 picture.
+fn picture(app: &App, set: &DisplaySettings, win: (usize, usize)) -> (usize, usize, ctf_crt::Crt) {
+    let own = app.boot_box || (app.mapedit.is_none() && (app.title.is_some() || (app.mode == Mode::Online && app.ui.bg.is_some())));
+    match wide_size(win.0, win.1) {
+        Some((w, h, k)) if set.wide && !own => { let mut c = set.to_crt(); c.scale = k; c.integer = false; (w, h, c) }
+        _ => (W, H, set.to_crt()),
+    }
+}
+/// Which edge of the window a point is at: (down, right), each -1, 0 or 1.
+fn edge_of(x: f32, y: f32, dw: usize, dh: usize) -> (i32, i32) {
+    let m = (dh as f32 / 160.0).max(3.0);
+    let side = |p: f32, n: usize| if p < m { -1 } else if p >= n as f32 - m { 1 } else { 0 };
+    (side(y, dh), side(x, dw))
+}
+/// The pointer in the 640 x 480 layout of what is under it.
+fn pointer(win: &Window, set: &DisplaySettings, app: &mut App) -> Option<(i32, i32)> {
+    let (dw, dh) = win.get_size();
+    let (w, h, crt) = picture(app, set, (dw, dh));
+    app.pic = (w as i32, h as i32);
+    let at = win.get_mouse_pos(MouseMode::Discard);
+    app.edge = at.map_or((0, 0), |(x, y)| edge_of(x, y, dw, dh));
+    // whole scales leave a few pixels at the right and the bottom: there the pointer counts as on the wide picture's edge
+    let at = at.map(|(x, y)| if w == W { (x, y) } else { let r = crt.fit_rect(dw as i32, dh as i32, w as i32, h as i32); (x.clamp(r.x0 as f32, (r.x0 + r.w - 1) as f32), y.clamp(r.y0 as f32, (r.y0 + r.h - 1) as f32)) });
+    let p = at.and_then(|(x, y)| crt.map_point(dw as i32, dh as i32, w as i32, h as i32, x, y)).map(|(a, b)| (a as i32, b as i32));
+    app.fp = p.unwrap_or((-1, -1));
+    p.map(|p| app.locate(p)).filter(|p| app.mapedit.is_none() || p.0 >= 0)
+}
+/// Before drawing: the canvas gets the picture's size, and the view the squares that a board in this window shows (its middle stays put).
+fn fit(win: &Window, set: &DisplaySettings, app: &mut App, cv: &mut Canvas) -> ctf_crt::Crt {
+    let size = win.get_size();
+    let (w, h, crt) = picture(app, set, size);
+    app.pic = (w as i32, h as i32);
+    if (cv.w, cv.h) != (w, h) { *cv = Canvas { buf: vec![0; w * h], w, h }; }
+    let view = wide_size(size.0, size.1).filter(|_| set.wide).map_or((VIEW, VIEW), |(w, h, _)| (h as i32 / TILE, (w as i32 - 160) / TILE));
+    if view != app.view && size.1 > 0 { app.scroll.0 += (app.view.0 - view.0) / 2; app.scroll.1 += (app.view.1 - view.1) / 2; app.view = view; }
+    if app.view != (VIEW, VIEW) || app.scroll.0 > ROWS - VIEW || app.scroll.1 > COLS - VIEW { app.scroll = (app.scroll.0.clamp(-1, ROWS - app.view.0), app.scroll.1.clamp(0, COLS - app.view.1)); }
+    crt
+}
+
+/// The playing field, as many squares as the canvas holds left of the side panel (partly visible ones too).
+fn draw_field(app: &App, cv: &mut Canvas, side: usize) {
+    let (fw, fh) = (cv.w as i32 - 160, cv.h as i32);
+    let (vr, vc) = ((fh + TILE - 1) / TILE, (fw + TILE - 1) / TILE);
     let vis = if app.mode == Mode::Won && (app.eog == 2 || app.eog == 4) { (0..app.g.persons.len()).collect() } else { app.drawn_enemies() };
-    for vr in 0..VIEW { for vc in 0..VIEW {
-        let (r, c) = (app.scroll.0 + vr, app.scroll.1 + vc);
-        if r < 0 { continue; } // the scroll row -1 (map row 0 right under the menu bar) leaves one row under the bar
+    for y in 0..vr { for x in 0..vc {
+        let (r, c) = (app.scroll.0 + y, app.scroll.1 + x);
+        if r < 0 || r >= ROWS || c >= COLS { continue; } // the scroll row -1 (map row 0 right under the menu bar) leaves one row under the bar
         if app.ground(side)[(c * ROWS + r) as usize] || app.placement_sees(side, c) {
             // any id is a cell of the tile sheet (column id % 20, row id / 20), as in the original
             // ids below 20 are the person cells of the sheet (keyed over meadow), 100..119 the animation cells; in the viewer's team colours (the original recolours cells 5, 6, 10..19 of the row)
             let id = app.shown_tile(r, c) as usize; let red = app.is_red(side);
-            if id < 20 { app.atlas.tile(cv, 46, vc * TILE, vr * TILE); app.atlas.blit_recolour(cv, 24 * id, 0, vc * TILE, vr * TILE, red, true); }
-            else if (100..120).contains(&id) { let col = id % 20; app.atlas.blit_recolour(cv, 24 * col, 24 * (id / 20), vc * TILE, vr * TILE, red && matches!(col, 5 | 6 | 10..=19), false); }
-            else { app.atlas.tile(cv, id as u8, vc * TILE, vr * TILE); }
-        } else { cv.rect(vc * TILE, vr * TILE, TILE, TILE, rgb(0, 0, 0)); }
+            if id < 20 { app.atlas.tile(cv, 46, x * TILE, y * TILE); app.atlas.blit_recolour(cv, 24 * id, 0, x * TILE, y * TILE, red, true); }
+            else if (100..120).contains(&id) { let col = id % 20; app.atlas.blit_recolour(cv, 24 * col, 24 * (id / 20), x * TILE, y * TILE, red && matches!(col, 5 | 6 | 10..=19), false); }
+            else { app.atlas.tile(cv, id as u8, x * TILE, y * TILE); }
+        } else { cv.rect(x * TILE, y * TILE, TILE, TILE, rgb(0, 0, 0)); }
     } }
     if app.opts.grid {
-        for k in 0..=VIEW { for t in 0..(VIEW * TILE) {
-            for (x, y) in [(k * TILE, t), (t, k * TILE)] { if x < 480 && y < 480 { let i = y as usize * W + x as usize; let p = cv.buf[i]; cv.buf[i] = rgb((p >> 16 & 255) / 2, (p >> 8 & 255) / 2, (p & 255) / 2); } }
+        for k in 0..=vr.max(vc) { for t in 0..fw.max(fh) {
+            for (x, y) in [(k * TILE, t), (t, k * TILE)] { if x < fw && y < fh { let i = y as usize * cv.w + x as usize; let p = cv.buf[i]; cv.buf[i] = rgb((p >> 16 & 255) / 2, (p >> 8 & 255) / 2, (p & 255) / 2); } }
         } }
     }
-    let on = |r: i32, c: i32| -> Option<(i32, i32)> { let (y, x) = (r - app.scroll.0, c - app.scroll.1); if (0..VIEW).contains(&y) && (0..VIEW).contains(&x) { Some((x * TILE, y * TILE)) } else { None } };
+    let on = |r: i32, c: i32| -> Option<(i32, i32)> { let (y, x) = (r - app.scroll.0, c - app.scroll.1); if (0..vr).contains(&y) && (0..vc).contains(&x) { Some((x * TILE, y * TILE)) } else { None } };
     for s in 0..2 {
         let (fr, fc) = app.g.flags[s];
         if (s == side || app.explored[side][(fc * ROWS + fr) as usize] || (app.g.opts.rules >= 3 && app.flag_seen[s])) && !(s == side && app.carried() == Some(placement::Carry::Flag)) {
@@ -1673,9 +1859,29 @@ fn draw_game(app: &App, cv: &mut Canvas, filter: Filter, integer: bool) {
         for s in 0..2usize {
             let (jr, jc) = app.g.jails[s];
             if s != side && !app.explored[side][(jc * ROWS + jr) as usize] { continue; }
-            if let (Some((x0, y0)), Some((x1, y1))) = (on(jr.max(app.scroll.0), jc.max(app.scroll.1)), on((jr + JAIL_ROWS - 1).min(app.scroll.0 + VIEW - 1), (jc + JAIL_COLS - 1).min(app.scroll.1 + VIEW - 1))) {
+            if let (Some((x0, y0)), Some((x1, y1))) = (on(jr.max(app.scroll.0), jc.max(app.scroll.1)), on((jr + JAIL_ROWS - 1).min(app.scroll.0 + vr - 1), (jc + JAIL_COLS - 1).min(app.scroll.1 + vc - 1))) {
                 cv.frame(x0, y0, x1 + TILE - x0, y1 + TILE - y0, rgb(255, 220, 0));
             }
+        }
+    }
+    if let Some((goal, (way, end))) = &app.route_now {
+        // a dot on every square of the route, red from where the movement points run out; a label with what the walk costs
+        let me = &app.g.persons[app.sel];
+        let (white, red, dark) = (rgb(255, 255, 255), rgb(255, 60, 40), rgb(0, 0, 0));
+        for (q, c) in way { if let Some((x, y)) = on(q.0, q.1) {
+            let (x, y, col) = (x + TILE / 2, y + TILE / 2, if *c > me.mp { red } else { white });
+            cv.rect(x - 4, y - 3, 8, 6, dark); cv.rect(x - 3, y - 4, 6, 8, dark);
+            cv.rect(x - 2, y - 3, 4, 6, col); cv.rect(x - 3, y - 2, 6, 4, col);
+        } }
+        let total = way.last().map_or(0, |w| w.1);
+        let s = match end { 1 => "No way there".to_string(), 2 => format!("{total}+ of {}", me.mp), _ => format!("{total} of {}", me.mp) };
+        let col = if *end == 1 || total > me.mp { red } else { white };
+        if let Some((x, y)) = on(goal.0, goal.1) {
+            cv.frame(x, y, TILE, TILE, col);
+            let w = s.len() as i32 * 8 + 8;
+            let left = (goal.1 < me.col && x - w - 4 >= 0) || x + TILE + 4 + w > fw; // on the side the route does not come from
+            let tx = if left { x - w - 4 } else { x + TILE + 4 };
+            cv.rect(tx, y + 4, w, 16, dark); cv.frame(tx, y + 4, w, 16, col); cv.text(tx + 4, y + 8, &s, col);
         }
     }
     let burst_on = app.anim.map_or(false, |(_, _, t0)| ((t0.elapsed().as_micros() as u64 / app.anim_frame_us().max(1)) as u32) < app.anim_frames);
@@ -1696,16 +1902,16 @@ fn draw_game(app: &App, cv: &mut Canvas, filter: Filter, integer: bool) {
         if app.step_anim.as_ref().map_or(false, |a| !a.ghost && a.who == i) { continue; }
         if let Some((x, y)) = on(p.row, p.col) {
             app.atlas.sprite(cv, app.cell(i), x, y);
-            if i == app.sel && app.mode != Mode::Playback { cv.frame(x, y, TILE, TILE, rgb(255, 255, 255)); }
+            if i == app.sel && app.mode != Mode::Playback && (!app.opts.modern || app.picked || app.placing.is_some()) { cv.frame(x, y, TILE, TILE, rgb(255, 255, 255)); }
         }
     }
     if let Some(item) = app.carried() {
-        let (mx, my) = app.mpos;
+        let (mx, my) = app.fp;
         let spr = match item { placement::Carry::Flag => app.fam(side) + 5, placement::Carry::Person(_) => app.fam(side) + 3 };
         app.atlas.sprite(cv, spr, mx - TILE / 2, my - TILE / 2);
-        cv.text(6, 440, "Click left mouse button to put person down", rgb(255, 230, 120));
+        cv.text(6, fh - 40, "Click left mouse button to put person down", rgb(255, 230, 120));
     } else if app.placing.is_some() {
-        cv.text(6, 440, "Click flag or person to move; Enter = done", rgb(255, 230, 120));
+        cv.text(6, fh - 40, "Click flag or person to move; Enter = done", rgb(255, 230, 120));
     }
     if let Some(a) = &app.step_anim {
         // while the view scrolls the person is on no square at all (the original has already cleared its old square and not yet entered the new one)
@@ -1734,16 +1940,8 @@ fn draw_game(app: &App, cv: &mut Canvas, filter: Filter, integer: bool) {
         if let Some((x, y)) = on(g.0, g.1) { if g.2 >= 100 { app.atlas.blit(cv, 24 * ((g.2 - 100) % 20), 24 * ((g.2 - 100) / 20), x, y, true); } else { app.atlas.sprite(cv, g.2, x, y); } if app.pb_bar && app.viewer_log.first().map_or(false, |r| r[3] as usize == slot) { cv.frame(x, y, TILE, TILE, rgb(255, 255, 255)); } }
     }
     if let Some((r, c, t, cell)) = app.pb_cap.filter(|_| true) { if let Some((x, y)) = on(r, c) { if (20..=99).contains(&t) { app.atlas.tile(cv, t, x, y); } if !bursting { app.atlas.sprite(cv, cell, x, y); } } }
-    if let Some(fs) = app.won_fill { for r in 0..20 { for c in 0..VIEW { app.atlas.sprite(cv, app.fam(fs) + 5, c * TILE, r * TILE); } } }
-    draw_topbar(app, cv);
-    draw_panel(app, cv, filter, integer);
-    if app.mode == Mode::Won && (app.eog == 2 || app.eog == 4) { draw_eog_panel(app, cv); }
-    if app.mode == Mode::Playback && app.demo.is_none() { draw_playback_panel(app, cv, false); }
-    if app.mode == Mode::Won && app.demo.is_none() {
-        if app.popup.is_none() && app.eog == 1 { online::message_box(app, cv, "Look At Other Side?", &["Do you want to look at where your".to_string(), "opponent had his flag and people?".to_string()], &[("OK", 1), ("NO", 2)]); }
-    }
+    if let Some(fs) = app.won_fill { for r in 0..vr { for c in 0..vc { app.atlas.sprite(cv, app.fam(fs) + 5, c * TILE, r * TILE); } } }
 }
-
 /// The playback panel (grey, texts from the player's CAPFLAG2.EXE): title, explanation, PLAY / REWIND / CANCEL / HELP with their help lines, and the person last shown.
 pub const PB_BUTTONS: [(i32, i32, i32, i32); 4] = [(521, 221, 71, 23), (521, 288, 71, 23), (521, 339, 71, 23), (521, 390, 71, 23)];
 fn draw_playback_panel(app: &App, cv: &mut Canvas, begin: bool) {
@@ -1794,7 +1992,7 @@ fn draw_eog_panel(app: &App, cv: &mut Canvas) {
 /// The original's top bar over the first row of the map: the three menus, the turn counter and the pointer and view coordinates.
 fn draw_topbar(app: &App, cv: &mut Canvas) {
     let (black, white) = (rgb(0, 0, 0), rgb(255, 255, 255));
-    cv.rect(0, 0, 480, 23, white); cv.rect(0, 23, 480, 1, black);
+    let fw = cv.w as i32 - 160; cv.rect(0, 0, fw, 23, white); cv.rect(0, 23, fw, 1, black);
     let open = app.menu.map(|_| app.menu_id);
     let dim = ((app.mode == Mode::Playback || app.mode == Mode::Pass) && !app.pb_bar) || (app.mode == Mode::Won && (app.eog == 2 || app.eog == 4)) || help::text_help_open(app) || app.vision_dlg.is_some() || app.vision_on || (app.newgame.is_some() && app.title.is_none());
     for (id, x0, w, label) in [(0u8, 0, 48, "File"), (1, 48, 80, "Commands"), (2, 128, 48, "Help")] {
@@ -1806,9 +2004,8 @@ fn draw_topbar(app: &App, cv: &mut Canvas) {
     }
     menu::tall_text(cv, 193, 4, &format!("TURN {}", app.turn), if app.side() == 0 { rgb(255, 0, 0) } else { rgb(0, 0, 255) });
     if app.mode == Mode::Pass { return; }
-    let (mx, my) = app.mpos;
-    if (0..480).contains(&mx) && (0..480).contains(&my) { app.mtile.set((app.scroll.0 + my / TILE, app.scroll.1 + mx / TILE)); }
-    let (mr, mc) = if (0..480).contains(&mx) && (0..480).contains(&my) { app.mtile.get() } else if app.mtile.get() == (0, 0) { app.scroll } else { app.mtile.get() };
+    if let Some(p) = app.tile_under() { app.mtile.set(p); }
+    let (mr, mc) = if app.mtile.get() == (0, 0) { app.scroll } else { app.mtile.get() };
     menu::tall_text(cv, 266, 4, &format!("Mouse {},{}", mr, mc), rgb(0, 125, 0));
     menu::tall_text(cv, 374, 4, &format!("Screen {},{}", app.scroll.0 + 1, app.scroll.1), rgb(170, 138, 0));
 }
@@ -1859,8 +2056,9 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
     let xor_px = |cv: &mut Canvas, x: i32, y: i32| { if x >= mx - 1 && y >= my - 1 && x < mx + mw + 1 && y < my + mh + 1 {
         let cur = cv.buf[y as usize * W + x as usize]; if let Some(i) = app.atlas.pal.iter().position(|&c| c == cur) { cv.buf[y as usize * W + x as usize] = px(i as u8 ^ 15); } } };
     if !app.vision_on { // (Vision Mode's small map has no frame)
-        for x in bx..bx + 42 { xor_px(cv, x, by); xor_px(cv, x, by + 39); }
-        for y in by + 1..by + 39 { xor_px(cv, bx, y); xor_px(cv, bx + 41, y); }
+        let (fw, fh) = (app.view.1 * 2 + 2, app.view.0 * 2);
+        for x in bx..bx + fw { xor_px(cv, x, by); xor_px(cv, x, by + fh - 1); }
+        for y in by + 1..by + fh - 1 { xor_px(cv, bx, y); xor_px(cv, bx + fw - 1, y); }
     }
     let mm = |r: i32, c: i32| (mx + (c - wc) * 2, my + (r - wr) * 2);
     for fs in 0..2usize { let (fr, fc) = app.g.flags[fs]; if (fs == side && !pbm) || ((0..ROWS).contains(&fr) && (0..COLS).contains(&fc) && app.explored[side][(fc * ROWS + fr) as usize]) {
@@ -1946,12 +2144,10 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
         // large teams use short cards without the movement points (they are on the person card above)
         if present <= 18 { let mpv = if q.status == Status::Free { q.mp } else { 0 }; let fullq = base_mp(q.attrs.movement) * app.g.opts.move_pct[app.g.side_of(i) as usize] / 100; menu::tall_text(cv, x + 3, y + 39, &format!("{:>2}", mpv), if app.g.opts.rules < 2 { if mpv < fullq { gold } else { black } } else if mpv == fullq { black } else if mpv == 0 { rgb(255, 223, 190) } else { gold }); /* file 0x1AE11 */ }
     }
-    // a message line over the bottom of the map only while a message is fresh (the original shows none: its news comes as pop-ups)
-    { let n = app.msgs.len(); if app.msg_at.get().0 != n { app.msg_at.set((n, std::time::Instant::now())); } }
-    if let Some((a, d)) = app.confirm {
-        let lines = vec!["The probability of capturing your".to_string(), format!("opponent is {}%.  Go ahead and try?", app.capture_odds(a, d))];
-        online::message_box(app, cv, "Probability", &lines, &[("OK", 1), ("NO", 2)]);
-    }
+}
+
+/// The "movement position" box beside the selected person.
+fn draw_move_box(app: &App, cv: &mut Canvas) {
     if app.move_dlg && app.popup.is_none() {
         let (x, y) = app.move_box();
         let name = app.name(app.sel);
@@ -1969,19 +2165,30 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
         }
         online::button_ex(app, cv, next, &btn[0], 0, false, None); online::button_ex(app, cv, prev, &btn[1], 0, false, None);
     }
+}
+
+/// Everything that opens over the board: message boxes, dialogs and menus.
+fn draw_boxes(app: &App, cv: &mut Canvas, wide: bool) {
+    // a message line over the bottom of the map only while a message is fresh (the original shows none: its news comes as pop-ups)
+    { let n = app.msgs.len(); if app.msg_at.get().0 != n { app.msg_at.set((n, std::time::Instant::now())); } }
+    if let Some((a, d)) = app.confirm {
+        let lines = vec!["The probability of capturing your".to_string(), format!("opponent is {}%.  Go ahead and try?", app.capture_odds(a, d))];
+        online::message_box(app, cv, "Probability", &lines, &[("OK", 1), ("NO", 2)]);
+    }
+    if !wide { draw_move_box(app, cv); }
     if app.letter_ask && app.popup.is_none() { if let Some(l) = app.etext.msg(10042) { callout_frame(app, cv, &l[0]); } }
     draw_callout(app, cv);
     if let Some((t, l)) = &app.popup { online::message_box(app, cv, t, l, &[("OK", 1)]); if let Some((co, ct)) = &app.popup_co { if ct == t { callout::draw(cv, *co); if matches!(*co, 319 | 505 | 506 | 507) { app.atlas.sprite(cv, app.fam(app.side()), 210, 132); } } } }
     if app.end_ask { menu::draw_end_ask(app, cv); }
     if app.pb_ask != 0 { online::message_box(app, cv, &app.etext.msg(if app.pb_ask == 1 { 10003 } else { 10001 }).and_then(|v| v.into_iter().next()).unwrap_or_default(), &[], &[("OK", 1), ("NO", 2)]); }
-    options::draw_options(app, cv); sound::draw_sound_dialog(app, cv); vision::draw_panel_text(app, cv); vision::draw_dialog(app, cv);
+    options::draw_options(app, cv); sound::draw_sound_dialog(app, cv); if !wide { vision::draw_panel_text(app, cv); } vision::draw_dialog(app, cv);
     dialogs::draw_gmap(app, cv);
     dialogs::draw_settings(app, cv);
     newgame::draw_new_game(app, cv);
     help::draw_help(app, cv);
     if app.newgame.is_some() || app.help.is_some() { if let Some((t, l)) = &app.popup { online::message_box(app, cv, t, l, &[("OK", 1)]); } }
     if app.popup.is_none() { scores::draw_scores(app, cv); }
-    if let Some(s) = app.menu { menu::draw_menu(cv, s, app.menu_id, app.etext.v14); }
+    if let Some(s) = app.menu.filter(|_| !wide) { menu::draw_menu(cv, s, app.menu_id, app.etext.v14); }
     filedlg::draw(app, cv);
     update::draw(app, cv);
     demo::draw(app, cv);
@@ -2215,7 +2422,7 @@ fn main() {
     let first = { let s = game.side as usize; (s * PER_SIDE..(s + 1) * PER_SIDE).find(|&i| game.persons[i].status == Status::Free).unwrap_or(s * PER_SIDE) };
     let (opts0, opts_err) = options::Opts::load_checked_in(dir);
     let save_name = if lower.ends_with(".md2") || lower.ends_with(".sv2") { std::path::Path::new(&map).file_stem().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default() } else { String::new() };
-    let mut app = App { mapedit: None, cap_show: None, end_offered: false, eog_keep: None, update: None, upd: update::UpdNet::new(), save_name, g: game, explored, flag_seen, sel: first, scroll: (0, 0), msgs: vec![], mode: Mode::Pass,
+    let mut app = App { view: (VIEW, VIEW), fp: (-1, -1), pic: (W as i32, H as i32), edge: (0, 0), auto: false, route_now: None, auto_seen: vec![], walk_since: std::time::Instant::now(), last_pick: None, picked: false, mapedit: None, cap_show: None, end_offered: false, eog_keep: None, update: None, upd: update::UpdNet::new(), save_name, g: game, explored, flag_seen, sel: first, scroll: (0, 0), msgs: vec![], mode: Mode::Pass,
         rng: Lcg(seed ^ 0x9e37), ai_seed: None, ai_pref: 0, ai_forced_capture: false, ai_mp0: None, ai_mem: Default::default(), confirm: None, folder_ask: None, file_dirs: [None, None, None], map_dir: None, popup: None, menu: None, menu_id: 1, bar_hold: None, alt: false, demo: None, sys: None, sys_info: sysmenu::Info::default(), sys_req: None, sys_drag: false, quit: false, picker: None, opts: opts0, opts_dlg: None, sound_dlg: None, vision_dlg: None, vision_pick: None, vision_cells: None, vision_on: false, settings_dlg: false, actions: vec![], start_snapshot: None, cheat: false, help: None, newgame: None, ng_prefs: None, ng_sw: (false, true), pb_ask: 0, placing: None, scores_ui: None, scenario_idx: 0, after_pass: None, ai: None, ai_playback: false, gmap: false, ln: Default::default(), etext: exetext::Texts::load(&dir), popup_co: None, learn_queue: vec![], last_stance: (usize::MAX, 0), sound: None, anim: None, step_anim: None, pending_slide: None, flip_col: false, anim_pop: None, anim_rumble: 0, anim_frames: 40, hold: None, tmenu: None, title: if std::env::var_os("CTF_NOTITLE").is_some() || std::env::var_os("CTF_AITRACE").is_some() { None } else { load_title(&dir) }, last_seen: [vec![None; 50], vec![None; 50]], spotted: vec![], frame: 0, end_ask: false, letter_ask: false, move_dlg: false, gm_frame: None, gm_info: false, won_fill: None, flag_queue: vec![], after_more: vec![], panel_hold: None, held_scores: None, eog: 0, won_view: (0, 0), eog_stats: (0, 0, false), mpos: (-1, -1), mdown: false, mtile: std::cell::Cell::new((0, 0)), msg_at: std::cell::Cell::new((0, std::time::Instant::now())), palette: palette(), atlas, base, views, map_name, dir: dir.clone(), player_name: String::new(),
         facing: vec![true; 2 * PER_SIDE], log: vec![], pending: vec![], started: vec![false; 2 * PER_SIDE], move_kind: 0, move_pending: None, warned: vec![false; 2 * PER_SIDE], pb_freed: false, pb_boxes: vec![], startup_boxes: vec![], boot_box: false, startup_up: false, pending_step: None, prisoner_done: false, callout_box: None, defer_end_turn: false, defer_run: false, defer_start: None, callout_since: std::time::Instant::now(), show_callouts: false, start_go: false,
         pb_btn: None, pb_bar: false, pb_last: None, pb_trail: vec![], pb_cap: None, pb_mark: 0, pb_focus: None,
@@ -2251,7 +2458,7 @@ fn main() {
                         let (fu, dr) = app.step_anim.as_ref().map_or((1, 0), |a| (a.frame_us(), a.draws));
                         for k in 0..dr.max(1) as u64 {
                             if let Some(a) = app.step_anim.as_mut() { a.t0 = std::time::Instant::now() - std::time::Duration::from_micros(k * fu + fu / 2); }
-                            let mut cv = Canvas { buf: vec![0; W * H] };
+                            let mut cv = Canvas { buf: vec![0; W * H], w: W, h: H };
                             draw(&app, &mut cv, Filter::Off, false);
                             let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
                             for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
@@ -2262,7 +2469,7 @@ fn main() {
                 }
                 "EscMenu" => {
                     app.open_sys(); app.sys_info = sysmenu::Info { size: "Fill Window".into(), filter: "CRT", full: false };
-                    let mut cv = Canvas { buf: vec![0; W * H] };
+                    let mut cv = Canvas { buf: vec![0; W * H], w: W, h: H };
                     draw(&app, &mut cv, Filter::Off, false);
                     let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
                     for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
@@ -2271,7 +2478,7 @@ fn main() {
                 }
                 "MenuFile" | "MenuCap" | "MenuHelp" => {
                     if spec == "MenuFile" { app.open_file_menu() } else { app.open_menu(); if spec == "MenuHelp" { app.menu_id = 2; } }
-                    let mut cv = Canvas { buf: vec![0; W * H] };
+                    let mut cv = Canvas { buf: vec![0; W * H], w: W, h: H };
                     draw(&app, &mut cv, Filter::Off, false);
                     let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
                     for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
@@ -2292,7 +2499,7 @@ fn main() {
                     else if spec == "OrderPrint" { app.file_act(menu::FileAct::Print) }
                     else if spec.starts_with("Login") { app.mode = Mode::Online; app.ui.screen = online::Screen::Login; app.ui.bg = load_title(&app.dir); app.ui.to_title = spec == "LoginTitle"; app.ui.name = "PLAYER".into(); app.ui.password = "********".into(); app.ui.status.clear(); }
                     else { app.open_new_game(false); if let Some(g) = app.newgame.as_mut() { match spec { "NewGame1" => g.page = 1, "NewGame0" => g.page = 0, "MapPick" => { g.page = 0; g.sub = 4; if let Ok(d) = std::env::var("CTF_SHOWDIR") { app.dir = d; } } _ => {} } } }
-                    let mut cv = Canvas { buf: vec![0; W * H] };
+                    let mut cv = Canvas { buf: vec![0; W * H], w: W, h: H };
                     draw(&app, &mut cv, Filter::Off, false);
                     let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
                     for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
@@ -2301,7 +2508,7 @@ fn main() {
                 }
                 h if h.starts_with("Help") && h[4..].parse::<usize>().is_ok() => {
                     app.open_help(h[4..].parse().unwrap());
-                    let mut cv = Canvas { buf: vec![0; W * H] };
+                    let mut cv = Canvas { buf: vec![0; W * H], w: W, h: H };
                     draw(&app, &mut cv, Filter::Off, false);
                     let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
                     for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
@@ -2310,7 +2517,7 @@ fn main() {
                 }
                 "Base" | "Options" | "Sound" | "Vision" | "Status" | "Settings" | "Scores" | "Eog" => {
                     match spec { "Options" => app.open_options(), "Sound" => app.open_sound(), "Vision" => app.open_vision(), "Status" => app.show_status(), "Settings" => app.show_settings(), "Scores" => app.show_scores(), "Eog" => { app.mode = Mode::Won; app.eog = 2; app.won_view = (50, 100); app.eog_show(); } _ => {} }
-                    let mut cv = Canvas { buf: vec![0; W * H] };
+                    let mut cv = Canvas { buf: vec![0; W * H], w: W, h: H };
                     draw(&app, &mut cv, Filter::Off, false);
                     let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
                     for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
@@ -2327,7 +2534,7 @@ fn main() {
                         p.attrs.vision = q["attrs"][2].as_u64().unwrap() as u8; p.status = Status::Free;
                     }
                     app.center_on(PER_SIDE); app.show_vision(vision::VisionPick { stealth: st, stance: sn });
-                    let mut cv = Canvas { buf: vec![0; W * H] };
+                    let mut cv = Canvas { buf: vec![0; W * H], w: W, h: H };
                     draw(&app, &mut cv, Filter::Off, false);
                     let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
                     for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
@@ -2338,7 +2545,7 @@ fn main() {
                     let mut e = mapedit::Editor::open(&app.dir, load_pair_table(&app.dir)).unwrap_or_else(|w| panic!("{w}"));
                     let d = app.dir.clone(); e.preview(spec, &d);
                     app.mapedit = Some(e);
-                    let mut cv = Canvas { buf: vec![0; W * H] };
+                    let mut cv = Canvas { buf: vec![0; W * H], w: W, h: H };
                     draw(&app, &mut cv, Filter::Off, false);
                     let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
                     for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
@@ -2348,7 +2555,7 @@ fn main() {
                 "SwWhich" | "SwWhichHuman" | "SwEasy" | "SwNormal" => {
                     app.title = load_title(&app.dir); app.open_new_game(true);
                     if let Some(n) = app.newgame.as_mut() { n.page = if spec.starts_with("SwWhich") { 6 } else { 7 }; n.sw_human = spec == "SwWhichHuman"; n.sw_easy = spec == "SwEasy"; }
-                    let mut cv = Canvas { buf: vec![0; W * H] };
+                    let mut cv = Canvas { buf: vec![0; W * H], w: W, h: H };
                     draw(&app, &mut cv, Filter::Off, false);
                     let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
                     for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
@@ -2358,7 +2565,7 @@ fn main() {
                 "OnlineLobby" | "OnlineBrowse" => {
                     app.mode = Mode::Online; app.ui.bg = load_title(&app.dir); app.ui.name = "PLAYER".into(); app.ui.status.clear(); app.ui.busy = None;
                     app.ui.screen = if spec == "OnlineLobby" { online::Screen::Lobby } else { online::Screen::Browse };
-                    let mut cv = Canvas { buf: vec![0; W * H] };
+                    let mut cv = Canvas { buf: vec![0; W * H], w: W, h: H };
                     draw(&app, &mut cv, Filter::Off, false);
                     let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
                     for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
@@ -2370,7 +2577,7 @@ fn main() {
                     app.mode = Mode::Online; app.ui.screen = online::Screen::NewGame; app.ui.map = if gamefiles::is_shareware(&app.dir) { gamefiles::BUILTIN_MAP.to_string() } else { "BADLAND1.MAP".to_string() };
                     app.ui.bg = load_title(&app.dir);
                     if spec == "OnlineView" { let mp = app.ui.map.clone(); app.ui.prev = load_terrain(&app.dir, &mp).ok(); }
-                    let mut cv = Canvas { buf: vec![0; W * H] };
+                    let mut cv = Canvas { buf: vec![0; W * H], w: W, h: H };
                     draw(&app, &mut cv, Filter::Off, false);
                     let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
                     for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
@@ -2389,7 +2596,7 @@ fn main() {
                         let (fu, dr) = (a.frame_us(), a.draws);
                         for k in 0..dr as u64 {
                             if let Some(a) = app.step_anim.as_mut() { a.t0 = std::time::Instant::now() - std::time::Duration::from_micros(k * fu + fu / 2); }
-                            let mut cv = Canvas { buf: vec![0; W * H] };
+                            let mut cv = Canvas { buf: vec![0; W * H], w: W, h: H };
                             draw(&app, &mut cv, Filter::Off, false);
                             let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
                             for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
@@ -2401,7 +2608,7 @@ fn main() {
                 }
                 "Right" | "Left" | "Up" | "Down" => {
                     let dump = |app: &App, n: &mut usize| {
-                        let mut cv = Canvas { buf: vec![0; W * H] };
+                        let mut cv = Canvas { buf: vec![0; W * H], w: W, h: H };
                         draw(app, &mut cv, Filter::Off, false);
                         let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
                         for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
@@ -2423,6 +2630,7 @@ fn main() {
         return;
     }
     if std::env::var_os("CTF_UPDATETEST").is_some() { update::selftest(&app.ui.client.base); return; }
+    if std::env::var_os("CTF_FOGTEST").is_some() { replaytest::fog(&mut app); return; }
     if std::env::var_os("CTF_REPLAYTEST").is_some() { replaytest::run(&mut app, dir); return; }
     if std::env::var_os("CTF_SELFTEST").is_some() {
         // regenerate each side's view from the engine state and compare with the loaded file's layers
@@ -2615,7 +2823,7 @@ fn main() {
     let mut settings = std::fs::read_to_string(settings_path()).map(|t| DisplaySettings::from_text(&t)).unwrap_or_default();
     let mut window = sysmenu::make_window(app.opts.fullscreen);
     let mut was_full = app.opts.fullscreen; let mut full_key = sysmenu::FullKey::default();
-    let mut cv = Canvas { buf: vec![0; W * H] };
+    let mut cv = Canvas { buf: vec![0; W * H], w: W, h: H };
     if std::env::var_os("CTF_GLCHECK").is_some() { present::check(&mut window); return; }
     let mut screen = present::Screen::new(&window);
     if std::env::var_os("CTF_DEMO_AUTO").is_some() { app.start_demo(); }
@@ -2655,11 +2863,11 @@ fn main() {
             for mark in [9, 21] { if foot_k <= mark && sub >= mark { fire = true; foot_k = mark + 1; } }
             if fire { app.sfx(sound::Sfx::Foot); }
         } else { foot_k = 0; }
+        if app.auto && !keys.is_empty() { app.hold = None; app.auto = false; keys.retain(|k| *k != Key::Escape); } // any key ends a walk that goes on by itself, Esc does nothing else
         if app.step_anim.is_some() { keys.clear(); } // keys pressed during a step are dropped, as in the original
         if app.mapedit.is_some() {
             let ks = std::mem::take(&mut keys);
-            let (dw, dh) = window.get_size();
-            let pt = window.get_mouse_pos(MouseMode::Discard).and_then(|(mx, my)| settings.to_crt().map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my)).map(|(a, b)| (a as i32, b as i32));
+            let pt = pointer(&window, &settings, &mut app);
             if let Some(p) = pt { app.mpos = p; }
             let (l, r) = (held(&window, locked, MouseButton::Left), held(&window, locked, MouseButton::Right));
             let sh = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
@@ -2681,16 +2889,16 @@ fn main() {
             if let Some(e) = app.mapedit.as_mut() { e.file_shift = shift; }
             mouse_was_down = l; right_was_down = r;
             if app.mapedit.is_some() {
+                let crt = fit(&window, &settings, &mut app, &mut cv);
                 draw(&app, &mut cv, settings.filter, settings.integer_scale);
-                screen.show(&mut window, &settings.to_crt(), &cv.buf);
+                screen.show(&mut window, &crt, &cv);
                 continue;
             }
         }
         if app.update.is_some() {
             let ks = std::mem::take(&mut keys);
             let down = held(&window, locked, MouseButton::Left);
-            let (dw, dh) = window.get_size();
-            let pt = window.get_mouse_pos(MouseMode::Discard).and_then(|(mx, my)| settings.to_crt().map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my)).map(|(a, b)| (a as i32, b as i32));
+            let pt = pointer(&window, &settings, &mut app);
             if let Some(p) = pt { app.mpos = app.update_pointer(p); }
             let click = if down && !mouse_was_down { app.sfx(sound::Sfx::Click); pt } else { None };
             app.update_input(&ks, click);
@@ -2698,8 +2906,7 @@ fn main() {
         }
         // a message box over the file box, the New Game boxes or a Help window comes first: only its OK button (or O, Enter, Esc) works
         if app.mode != Mode::Online && app.popup.is_some() && (app.picker.is_some() || app.newgame.is_some() || app.help.is_some()) {
-            let (dw, dh) = window.get_size();
-            let pt = window.get_mouse_pos(MouseMode::Discard).and_then(|(mx, my)| settings.to_crt().map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my)).map(|(a, b)| (a as i32, b as i32));
+            let pt = pointer(&window, &settings, &mut app);
             let ok = online::box_geometry(app.popup.as_ref().map_or(0, |p| p.1.len()), 1).4[0];
             let down = held(&window, locked, MouseButton::Left);
             if down && !mouse_was_down && pt.map_or(false, |p| online::in_rect(ok, p)) || keys.iter().any(|k| matches!(k, Key::Enter | Key::O | Key::Escape)) { app.popup = None; app.sfx(sound::Sfx::Click); }
@@ -2714,8 +2921,7 @@ fn main() {
         if app.sys.is_none() && (app.title.is_some() || app.mode == Mode::Online) && app.demo.is_none() && app.popup.is_none() && app.picker.is_none() && keys.contains(&Key::F12) { app.open_sys(); keys.clear(); }
         if app.sys.is_some() {
             let down = held(&window, locked, MouseButton::Left);
-            let (dw, dh) = window.get_size();
-            let pt = window.get_mouse_pos(MouseMode::Discard).and_then(|(mx, my)| settings.to_crt().map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my)).map(|(a, b)| (a as i32, b as i32));
+            let pt = pointer(&window, &settings, &mut app);
             app.sys_input(&keys, pt.unwrap_or((-1, -1)), down, down && !mouse_was_down);
             mouse_was_down = down; keys.clear();
         }
@@ -2733,8 +2939,7 @@ fn main() {
         if app.quit { break; }
         if app.demo.is_some() {
             let down = held(&window, locked, MouseButton::Left);
-            let (dw, dh) = window.get_size();
-            let pt = window.get_mouse_pos(MouseMode::Discard).and_then(|(mx, my)| settings.to_crt().map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my)).map(|(a, b)| (a as i32, b as i32));
+            let pt = pointer(&window, &settings, &mut app);
             let click = if down && !mouse_was_down { pt.or(Some((0, 0))) } else { None };
             app.demo_input(&keys, click);
             app.demo_tick();
@@ -2747,22 +2952,19 @@ fn main() {
             if app.tmenu.is_none() { app.tmenu = Some(titlemenu::TitleMenu::new()); app.open_file_menu_quiet(); }
             if app.picker.is_some() {
                 let down = held(&window, locked, MouseButton::Left);
-                let (dw, dh) = window.get_size();
-                let pt = window.get_mouse_pos(MouseMode::Discard).and_then(|(mx, my)| settings.to_crt().map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my)).map(|(a, b)| (a as i32, b as i32));
+                let pt = pointer(&window, &settings, &mut app);
                 if down && !mouse_was_down { app.sfx(sound::Sfx::Click); if let Some(p) = pt { app.picker_click(p); } }
                 keys.clear();
             }
             else if app.popup.is_some() {
-                let (dw, dh) = window.get_size();
-                let pt = window.get_mouse_pos(MouseMode::Discard).and_then(|(mx, my)| settings.to_crt().map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my)).map(|(a, b)| (a as i32, b as i32));
+                let pt = pointer(&window, &settings, &mut app);
                 let ok = online::box_geometry(app.popup.as_ref().map_or(0, |p| p.1.len()), 1).4[0];
                 let clicked = held(&window, locked, MouseButton::Left) && !mouse_was_down && pt.map_or(false, |p| online::in_rect(ok, p));
                 if clicked || keys.contains(&Key::Enter) || keys.contains(&Key::Escape) || keys.contains(&Key::Space) { app.popup = None; app.sfx(sound::Sfx::Click); keys.clear(); }
             }
             else {
                 let down = held(&window, locked, MouseButton::Left);
-                let (dw, dh) = window.get_size();
-                let pt = window.get_mouse_pos(MouseMode::Discard).and_then(|(mx, my)| settings.to_crt().map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my)).map(|(a, b)| (a as i32, b as i32));
+                let pt = pointer(&window, &settings, &mut app);
                 app.title_input(&keys, pt, down, mouse_was_down);
             }
             mouse_was_down = held(&window, locked, MouseButton::Left); keys.clear();
@@ -2771,9 +2973,18 @@ fn main() {
             let big = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift) || window.is_key_down(Key::LeftCtrl) || window.is_key_down(Key::RightCtrl);
             let ks = std::mem::take(&mut keys); app.locked_keys(&ks, big);
         }
-        if keys.contains(&Key::F12) && !app.letter_ask && app.popup.is_none() && app.confirm.is_none() && app.menu.is_none() && !app.end_ask && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && app.help.is_none() && app.newgame.is_none() && !app.gmap && app.placing.is_none() && app.scores_ui.is_none() && app.mode != Mode::Playback && app.mode != Mode::Online { app.open_sys(); keys.clear(); }
+        // a walk that goes on by itself ends with any key or click, and when a box opens; Esc and the click do nothing else
+        if app.auto {
+            let (l, right) = (held(&window, locked, MouseButton::Left) && !mouse_was_down, held(&window, locked, MouseButton::Right) && !right_was_down);
+            let second = l && app.walk_since.elapsed().as_millis() < DOUBLE_MS; // the second half of a double click
+            if !app.play_free() || right || (l && !second) || !keys.is_empty() { app.hold = None; app.auto = false; }
+            if l { mouse_was_down = true; }
+            if right { right_was_down = true; }
+            keys.retain(|k| *k != Key::Escape);
+        }
+        if keys.contains(&Key::F12) && !app.letter_ask && !app.move_dlg && app.popup.is_none() && app.confirm.is_none() && app.menu.is_none() && !app.end_ask && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && app.help.is_none() && app.newgame.is_none() && !app.gmap && app.placing.is_none() && app.scores_ui.is_none() && app.mode != Mode::Playback && app.mode != Mode::Online { app.open_sys(); keys.clear(); }
         // Esc opens the Esc menu while playing, F10 the File menu (in the original both open File)
-        if (keys.contains(&Key::Escape) || keys.contains(&Key::F10)) && !app.letter_ask && app.popup.is_none() && app.confirm.is_none() && app.menu.is_none() && !app.end_ask && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && app.help.is_none() && app.newgame.is_none() && !app.gmap && app.placing.is_none() && app.scores_ui.is_none() && app.mode != Mode::Playback && app.mode != Mode::Online && app.mode == Mode::Play && app.title.is_none() && app.sys.is_none() { if keys.contains(&Key::F10) { app.open_file_menu(); } else { app.open_sys(); } keys.clear(); }
+        if (keys.contains(&Key::Escape) || keys.contains(&Key::F10)) && !app.letter_ask && !app.move_dlg && app.popup.is_none() && app.confirm.is_none() && app.menu.is_none() && !app.end_ask && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && app.help.is_none() && app.newgame.is_none() && !app.gmap && app.placing.is_none() && app.scores_ui.is_none() && app.mode != Mode::Playback && app.mode != Mode::Online && app.mode == Mode::Play && app.title.is_none() && app.sys.is_none() { if keys.contains(&Key::F10) { app.open_file_menu(); } else { app.open_sys(); } keys.clear(); }
         app.online_poll();
         app.update_poll();
         let shift = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
@@ -2796,11 +3007,11 @@ fn main() {
                 Key::Up => f.0 -= if big { 8 } else { 1 }, Key::Down => f.0 += if big { 8 } else { 1 },
                 Key::Left => f.1 -= if big { 8 } else { 1 }, Key::Right => f.1 += if big { 8 } else { 1 },
                 Key::Space => app.gm_info = !app.gm_info,
-                Key::Enter => { app.scroll = (f.0.clamp(-1, ROWS - VIEW), f.1.clamp(0, COLS - VIEW)); app.gmap = false; app.gm_frame = None; break; }
+                Key::Enter => { app.scroll = (f.0.clamp(-1, ROWS - app.view.0), f.1.clamp(0, COLS - app.view.1)); app.gmap = false; app.gm_frame = None; break; }
                 Key::LeftShift | Key::RightShift | Key::LeftCtrl | Key::RightCtrl => {}
                 _ => { app.gmap = false; app.gm_frame = None; break; }
             } }
-            if app.gmap { app.gm_frame = Some((f.0.clamp(-1, ROWS - VIEW), f.1.clamp(0, COLS - VIEW))); }
+            if app.gmap { app.gm_frame = Some((f.0.clamp(-1, ROWS - app.view.0), f.1.clamp(0, COLS - app.view.1))); }
             keys.clear();
         }
         if app.help.is_some() { let ks = std::mem::take(&mut keys); app.help_keys(&ks); }
@@ -2855,8 +3066,8 @@ fn main() {
         else if app.mode == Mode::Play && app.placing.is_some() {
             for k in &keys { match k {
                 Key::Enter | Key::O => app.placing_finish(),
-                Key::Up => app.scroll.0 = (app.scroll.0 - 8).max(-1), Key::Down => app.scroll.0 = (app.scroll.0 + 8).min(ROWS - VIEW),
-                Key::Left => app.scroll.1 = (app.scroll.1 - 8).max(0), Key::Right => app.scroll.1 = (app.scroll.1 + 8).min(COLS - VIEW),
+                Key::Up => app.scroll.0 = (app.scroll.0 - 8).max(-1), Key::Down => app.scroll.0 = (app.scroll.0 + 8).min(ROWS - app.view.0),
+                Key::Left => app.scroll.1 = (app.scroll.1 - 8).max(0), Key::Right => app.scroll.1 = (app.scroll.1 + 8).min(COLS - app.view.1),
                 _ => {}
             } }
         }
@@ -2869,16 +3080,18 @@ fn main() {
                 Key::Space | Key::N | Key::P => {
                     let ids: Vec<usize> = app.mine().filter(|&i| app.g.persons[i].status == Status::Free).collect();
                     if let Some(pos) = ids.iter().position(|&i| i == app.sel) { let n = if *k == Key::P { ids[(pos + ids.len() - 1) % ids.len()] } else { ids[(pos + 1) % ids.len()] }; app.select(n); } else if let Some(&n) = ids.first() { app.select(n); } }
+                // modern controls: the next person who can still move
+                Key::Tab if app.opts.modern => if !app.alt { if let Some(n) = app.next_mover() { app.select(n); } }
                 Key::E => { app.learn_end_turn(); }
                 Key::Enter | Key::M => { app.gmap = true; }
                 Key::G => { app.opts.grid = !app.opts.grid; let _ = app.opts.save(); }
                 Key::O => app.open_options(),
                 Key::S => app.open_save(),
                 Key::L => app.letter_ask = true,
-                Key::C => { let p = &app.g.persons[app.sel]; app.scroll = ((p.row - VIEW / 2).clamp(-1, ROWS - VIEW), (p.col - VIEW / 2).clamp(0, COLS - VIEW)); }
+                Key::C => { let p = &app.g.persons[app.sel]; app.scroll = (app.mid_row(p.row), app.mid_col(p.col)); }
                 Key::I => {
                     let (mx, my) = app.mpos;
-                    if mx < 480 && my >= 24 { if let Some((r, c)) = app.tile_at_screen(mx as f32, my as f32) {
+                    if mx < 480 && my >= 24 { if let Some((r, c)) = app.tile_under() {
                         let vis = app.visible_enemies();
                         if let Some(i) = (0..app.g.persons.len()).find(|&i| app.g.persons[i].status == Status::Free && app.g.persons[i].row == r && app.g.persons[i].col == c && (app.g.side_of(i) as usize == app.side() || vis.contains(&i))) { let n = app.name(i); app.pop(&n, &[]); }
                     } }
@@ -2887,8 +3100,8 @@ fn main() {
                 Key::H | Key::F1 => app.open_help(0),
                 Key::Key9 => if app.cheat && app.online.is_none() { app.g.persons[app.sel].mp = 99; },
                 // as in the original: arrows (and Home/PgUp/End/PgDn, or the keypad) move the person, Ctrl+arrows scroll the view 8 squares
-                Key::Up | Key::NumPad8 if ctrl || shift => app.scroll.0 = (app.scroll.0 - 8).max(-1), Key::Down | Key::NumPad2 if ctrl || shift => app.scroll.0 = (app.scroll.0 + 8).min(ROWS - VIEW),
-                Key::Left | Key::NumPad4 if ctrl || shift => app.scroll.1 = (app.scroll.1 - 8).max(0), Key::Right | Key::NumPad6 if ctrl || shift => app.scroll.1 = (app.scroll.1 + 8).min(COLS - VIEW),
+                Key::Up | Key::NumPad8 if ctrl || shift => app.scroll.0 = (app.scroll.0 - 8).max(-1), Key::Down | Key::NumPad2 if ctrl || shift => app.scroll.0 = (app.scroll.0 + 8).min(ROWS - app.view.0),
+                Key::Left | Key::NumPad4 if ctrl || shift => app.scroll.1 = (app.scroll.1 - 8).max(0), Key::Right | Key::NumPad6 if ctrl || shift => app.scroll.1 = (app.scroll.1 + 8).min(COLS - app.view.1),
                 Key::Up | Key::NumPad8 => app.do_step(Dir::N), Key::Down | Key::NumPad2 => app.do_step(Dir::S),
                 Key::Left | Key::NumPad4 => app.do_step(Dir::W), Key::Right | Key::NumPad6 => app.do_step(Dir::E),
                 Key::Home | Key::NumPad7 => app.do_step(Dir::NW), Key::PageUp | Key::NumPad9 => app.do_step(Dir::NE),
@@ -2901,8 +3114,6 @@ fn main() {
             Key::F9 => { settings.filter = settings.filter.next(); let _ = std::fs::write(settings_path(), settings.to_text()); }
             _ => {}
         } }
-        let (dw, dh) = window.get_size();
-        let crt = settings.to_crt();
         app.frame = app.frame.wrapping_add(1);
         if app.popup.is_none() { app.startup_up = false; if let Some(d) = app.pending_step.take() { if app.mode == Mode::Play { app.prisoner_done = true; app.step_now(d); app.prisoner_done = false; } } }
         if app.popup.is_none() && !app.startup_boxes.is_empty() { app.popup = Some(app.startup_boxes.remove(0)); app.startup_up = true; }
@@ -2913,15 +3124,16 @@ fn main() {
         if app.popup.is_none() && app.help.is_none() && !app.learn_queue.is_empty() { let (t, l, co) = app.learn_queue.remove(0); app.popup_co = co.map(|c| (c, t.clone())); app.popup = Some((t, l)); app.sfx(sound::Sfx::Intro); }
         app.learn_tick();
         if app.mode == Mode::Play { let cur = (app.sel, app.g.persons[app.sel].stance); if cur.0 == app.last_stance.0 && cur.1 != app.last_stance.1 { app.sfx(sound::Sfx::Stance); app.learn_stance(cur.1); } app.last_stance = cur; }
-        if app.opts.edge && app.mode == Mode::Play && app.frame % 8 == 0 && app.popup.is_none() && app.menu.is_none() && !app.end_ask && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() {
-            let (px, py) = app.mpos;
-            if px >= 0 && px < 480 && py >= 0 && py < 450 {
-                if px < 3 { app.scroll.1 = (app.scroll.1 - 1).max(0); } if px >= 477 { app.scroll.1 = (app.scroll.1 + 1).min(COLS - VIEW); }
-                if py < 3 { app.scroll.0 = (app.scroll.0 - 1).max(-1); } if py >= 447 { app.scroll.0 = (app.scroll.0 + 1).min(ROWS - VIEW); }
-            }
+        if (app.opts.edge || (app.opts.modern && app.play_free())) && app.mode == Mode::Play && app.frame % app.opts.scroll_frames() == 0 && app.popup.is_none() && app.menu.is_none() && !app.end_ask && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() {
+            // the original's edges are the field's; the modern controls use the window's
+            let (px, py) = app.fp; let (x1, y1) = (app.pic.0 - 160, app.pic.1 - 30);
+            let (dy, dx) = if app.opts.modern { app.edge } else if px >= 0 && px < x1 && py >= 0 && py < y1 {
+                (if py < 3 { -1 } else { (py >= y1 - 3) as i32 }, if px < 3 { -1 } else { (px >= x1 - 3) as i32 })
+            } else { (0, 0) };
+            app.scroll = (if dy == 0 { app.scroll.0 } else { (app.scroll.0 + dy).clamp(-1, ROWS - app.view.0) }, if dx == 0 { app.scroll.1 } else { (app.scroll.1 + dx).clamp(0, COLS - app.view.1) });
         }
         app.mdown = held(&window, locked, MouseButton::Left);
-        app.mpos = window.get_mouse_pos(MouseMode::Discard).and_then(|(mx, my)| crt.map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my)).map(|(a, b)| (a as i32, b as i32)).unwrap_or((-1, -1));
+        app.mpos = pointer(&window, &settings, &mut app).unwrap_or((-1, -1));
         if app.mode == Mode::Playback && app.help.is_some() { app.pb_bar = true; }
         let down = held(&window, locked, MouseButton::Left);
         let modal_now = app.boot_box || app.popup.is_some() || app.confirm.is_some() || app.letter_ask || app.pb_ask != 0 || app.end_ask || app.menu.is_some() || app.opts_dlg.is_some() || app.sound_dlg.is_some() || app.vision_dlg.is_some()
@@ -2937,8 +3149,8 @@ fn main() {
             }
         }
         if down && !mouse_was_down && app.mode == Mode::Playback && !help_open {
-            if let Some((mx, my)) = window.get_mouse_pos(MouseMode::Discard) {
-                if let Some((sx, sy)) = crt.map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my) {
+            {
+                if let Some((sx, sy)) = pointer(&window, &settings, &mut app) {
                     if app.pb_ask != 0 {
                         let r = online::box_geometry(0, 2).4;
                         if online::in_rect(r[0], (sx as i32, sy as i32)) { app.pb_ask = 0; app.playback_cancel(); } else if online::in_rect(r[1], (sx as i32, sy as i32)) { app.pb_ask = 0; }
@@ -2952,8 +3164,8 @@ fn main() {
             }
         }
         if down && !mouse_was_down && app.mode == Mode::Online {
-            if let Some((mx, my)) = window.get_mouse_pos(MouseMode::Discard) {
-                if let Some((sx, sy)) = crt.map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my) { app.online_click(sx as i32, sy as i32); }
+            {
+                if let Some((sx, sy)) = pointer(&window, &settings, &mut app) { app.online_click(sx as i32, sy as i32); }
             }
         }
         if down && !mouse_was_down && (app.mode == Mode::Online || ((app.mode == Mode::Play || help_open || app.title.is_some()) && (app.picker.is_some() || app.scores_ui.is_some() || app.newgame.is_some() || app.help.is_some() || app.settings_dlg || app.opts_dlg.is_some() || app.sound_dlg.is_some() || app.vision_dlg.is_some() || app.end_ask))) { app.sfx(sound::Sfx::Click); } // buttons click like the game's popups
@@ -2971,16 +3183,16 @@ fn main() {
         else if app.mode == Mode::Play && app.vision_on { if down && !mouse_was_down && online::in_rect(vision::PANEL_OK, app.mpos) { app.end_vision(); } }
         else if app.mode == Mode::Play && app.menu.is_some() { app.menu_mouse(app.mpos, down && !mouse_was_down); }
         else if app.mode == Mode::Play && app.end_ask { if down && !mouse_was_down { app.end_ask_click(app.mpos); } }
-        else if app.mode == Mode::Play && app.title.is_none() && !app.vision_on && held(&window, locked, MouseButton::Right) && app.popup.is_none() && app.confirm.is_none() && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && !app.gmap && app.placing.is_none() && !right_was_down { if app.stack_locked() { app.stacked_notice(); } else { app.gmap = true; } }  // the original shows the whole map on a right press (no menu)
+        else if app.mode == Mode::Play && app.title.is_none() && app.sys.is_none() && !app.vision_on && held(&window, locked, MouseButton::Right) && app.popup.is_none() && app.confirm.is_none() && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && !app.gmap && app.placing.is_none() && !right_was_down { if app.stack_locked() { app.stacked_notice(); } else if app.opts.modern && app.picked { app.picked = false; app.sfx(sound::Sfx::Click); } else { app.gmap = true; } }  // the original shows the whole map on a right press (no menu)
         right_was_down = held(&window, locked, MouseButton::Right);
-        if down && !mouse_was_down && app.move_dlg && app.mode == Mode::Play { app.move_click(app.mpos); swallow = true; app.hold = None; }
+        if down && !mouse_was_down && app.move_dlg && app.mode == Mode::Play { app.move_click(app.fp); swallow = true; app.hold = None; }
         if down && !mouse_was_down && !swallow && !modal_now && app.mode == Mode::Play && app.mpos.1 >= 0 && app.mpos.1 < 23 && app.mpos.0 >= 0 && app.mpos.0 < 176 {
             // a click on the top bar opens the menu under the pointer
             if let Some(id) = App::bar_title_at(app.mpos) { if app.stack_locked() { app.stacked_notice(); } else { app.open_bar(id); } }
         }
         if down && !mouse_was_down && (!swallow || box_open) && app.mode == Mode::Play && !app.letter_ask && app.menu.is_none() && app.picker.is_none() && !app.end_ask && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && app.help.is_none() && app.newgame.is_none() && !app.gmap {
-            if let Some((mx, my)) = window.get_mouse_pos(MouseMode::Discard) {
-                if let Some((sx, sy)) = crt.map_point(dw as i32, dh as i32, W as i32, H as i32, mx, my) {
+            {
+                if let Some((sx, sy)) = pointer(&window, &settings, &mut app) {
                     let (sx, sy) = (sx as i32, sy as i32);
                     let inside = |r: &(i32, i32, i32, i32)| sx >= r.0 && sx < r.0 + r.2 && sy >= r.1 && sy < r.1 + r.3;
                     if app.popup.is_some() || app.confirm.is_some() {
@@ -2994,7 +3206,7 @@ fn main() {
                         mouse_was_down = down; continue;
                     }
                     if app.placing.is_some() {
-                        if sx < 480 { if let Some((r, c)) = app.tile_at_screen(sx as f32, sy as f32) { app.placing_click(r, c); } } else { app.placing_panel(sx, sy); }
+                        if sx < 480 { if let Some((r, c)) = app.tile_under() { app.placing_click(r, c); } } else { app.placing_panel(sx, sy); }
                         mouse_was_down = down; continue;
                     }
                     let (sx, sy) = (sx as f32, sy as f32);
@@ -3005,12 +3217,28 @@ fn main() {
                         mouse_was_down = down; continue;
                     }
                     app.click_panel(sx as i32, sy as i32);
-                    if let Some((r, c)) = app.tile_at_screen(sx, sy) {
+                    let land = app.tile_under();
+                    let modern = app.opts.modern && !app.stack_locked();
+                    if let Some((r, c)) = land.filter(|_| modern) {
+                        let own = app.mine().find(|&i| app.g.persons[i].status == Status::Free && (app.g.persons[i].row, app.g.persons[i].col) == (r, c));
+                        // the second click of a double click: the person is selected and the view goes there (the first may have moved the view)
+                        let twice = app.last_pick.take().filter(|(t, p, _)| t.elapsed().as_millis() < DOUBLE_MS && (p.0 - app.fp.0).abs().max((p.1 - app.fp.1).abs()) < 6).map(|l| l.2);
+                        if let Some(i) = twice { app.select(i); let p = &app.g.persons[i]; app.scroll = (app.mid_row(p.row), app.mid_col(p.col)); }
+                        else if app.fp.1 >= 24 { match modern_click(own, app.sel, app.picked) {
+                            Click::Select(i) => { app.select(i); app.last_pick = Some((std::time::Instant::now(), app.fp, i)); }
+                            Click::Deselect => { app.last_pick = Some((std::time::Instant::now(), app.fp, app.sel)); app.picked = false; app.sfx(sound::Sfx::Click); }
+                            Click::Camera => app.scroll = (app.mid_row(r), app.mid_col(c)),
+                            Click::Walk => {
+                                let p = &app.g.persons[app.sel];
+                                if p.status != Status::Free {} else if app.tile_screen((p.row, p.col)).is_none() { app.not_on_screen(); } else { app.hold = Some((r, c)); app.walk_since = std::time::Instant::now(); }
+                            }
+                        } }
+                    } else if let Some((r, c)) = land {
                         if let Some(i) = app.mine().find(|&i| app.g.persons[i].status == Status::Free && app.g.persons[i].row == r && app.g.persons[i].col == c) { if i == app.sel && app.mode == Mode::Play && app.placing.is_none() { app.move_dlg = true; } else { app.select(i); } }
                         else if app.mode == Mode::Play && sx < 480.0 && app.g.persons[app.sel].status == Status::Free {
                             // message 321 (0x10243 / 0x10292): the walker must be inside the visible 20 x 19 squares
                             let p = &app.g.persons[app.sel];
-                            if p.col < app.scroll.1 || p.col >= app.scroll.1 + 20 || p.row < app.scroll.0 || p.row >= app.scroll.0 + 19 { app.pop("Selected Person Has To Be On Screen", &["Press the C button to get the selected", "person on screen to allow movement."]); }
+                            if p.col < app.scroll.1 || p.col >= app.scroll.1 + app.view.1 || p.row < app.scroll.0 || p.row >= app.scroll.0 + app.view.0 - 1 { app.not_on_screen(); }
                             else { app.hold = Some((r, c)); }
                         }
                     }
@@ -3018,22 +3246,28 @@ fn main() {
             }
         }
         mouse_was_down = down;
-        if !down { app.hold = None; }
+        if !down && app.hold.is_some() && !app.auto {
+            // modern controls: a short click sends the walker all the way, a longer press walks for as long as it lasts
+            if app.opts.modern && app.play_free() && app.walk_since.elapsed().as_millis() < CLICK_MS { app.auto = true; app.auto_seen = app.visible_enemies(); } else { app.hold = None; }
+        }
+        if app.hold.is_none() { app.auto = false; }
         if swallow { app.hold = None; }
         // as in the original (0x220EB): while the button is held the goal follows the pointer, and the walk stops when the pointer is back on the person's own square
         if down && app.hold.is_some() && app.mpos.0 < 480 && app.mpos.1 >= 24 {
-            if let Some((r, c)) = app.tile_at_screen(app.mpos.0 as f32, app.mpos.1 as f32) {
+            if let Some((r, c)) = app.tile_under() {
                 let me = (app.g.persons[app.sel].row, app.g.persons[app.sel].col);
                 app.hold = if (r, c) == me { None } else { Some((r, c)) };
             }
         }
         if app.hold.is_some() && app.popup.is_none() && app.menu.is_none() && app.confirm.is_none() { app.hold_step(); }
+        let crt = fit(&window, &settings, &mut app, &mut cv);
+        app.route_now = app.route_wanted().map(|q| { let who = app.sel; (q, app.route(who, q)) });
         draw(&app, &mut cv, settings.filter, settings.integer_scale);
         // parity checks: while CTF_SHOTDIR is set, the existence of <dir>/req makes the raw 640x480 frame appear as <dir>/shot.ppm
         if let Some(d) = std::env::var_os("CTF_SHOTDIR") {
             let req = std::path::Path::new(&d).join("req");
             if req.exists() {
-                let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
+                let mut f = format!("P6\n{} {}\n255\n", cv.w, cv.h).into_bytes();
                 for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
                 let _ = std::fs::write(std::path::Path::new(&d).join("shot.ppm"), f); let _ = std::fs::remove_file(req);
                 // the terrain ids (row-major, ROWS x COLS) and the scroll position, so a capture can be matched to the map
@@ -3041,7 +3275,7 @@ fn main() {
                 let _ = std::fs::write(std::path::Path::new(&d).join("map.bin"), m);
             }
         }
-        screen.show(&mut window, &crt, &cv.buf);
+        screen.show(&mut window, &crt, &cv);
         // work that waited for its callout box to be on screen
         if app.callout_box.is_some() && app.callout_since.elapsed() >= callout_min(app.callout_box.unwrap_or(0)) {
             if app.defer_end_turn { app.defer_end_turn = false; app.defer_run = true; app.end_turn(); app.callout_box = None; }
@@ -3066,18 +3300,18 @@ mod walk_tests {
     #[test]
     fn scroll_plan_east_west_north_south() {
         // east at dc = 17: 11 frames, one column each (26 -> 37), row untouched
-        let p = scroll_plan((5, 26), (15, 43), (0, 1));
+        let p = scroll_plan((5, 26), (15, 43), (0, 1), (VIEW, VIEW));
         assert_eq!(p.len(), 11); assert_eq!(p[0], (5, 27)); assert_eq!(*p.last().unwrap(), (5, 37));
         // the same square reached by a vertical step does not scroll columns at exactly dc = 17
-        assert!(scroll_plan((5, 26), (15, 43), (1, 0)).is_empty());
+        assert!(scroll_plan((5, 26), (15, 43), (1, 0), (VIEW, VIEW)).is_empty());
         // nothing near an edge: nothing
-        assert!(scroll_plan((5, 26), (15, 36), (0, 1)).is_empty());
+        assert!(scroll_plan((5, 26), (15, 36), (0, 1), (VIEW, VIEW)).is_empty());
         // west at dc = 2: 11 frames to the left
-        let p = scroll_plan((5, 26), (15, 28), (0, -1)); assert_eq!(p.len(), 11); assert_eq!(*p.last().unwrap(), (5, 15));
+        let p = scroll_plan((5, 26), (15, 28), (0, -1), (VIEW, VIEW)); assert_eq!(p.len(), 11); assert_eq!(*p.last().unwrap(), (5, 15));
         // south at row offset 16 (SCROLLR 6 -> r 22): 10 frames down
-        let p = scroll_plan((5, 26), (22, 36), (1, 0)); assert_eq!(p.len(), 10); assert_eq!(*p.last().unwrap(), (15, 26));
+        let p = scroll_plan((5, 26), (22, 36), (1, 0), (VIEW, VIEW)); assert_eq!(p.len(), 10); assert_eq!(*p.last().unwrap(), (15, 26));
         // north at row offset 2 (r = SCROLLR + 2 = 8): up until SCROLLR 0
-        let p = scroll_plan((5, 26), (8, 36), (-1, 0)); assert_eq!(p.len(), 6); assert_eq!(*p.last().unwrap(), (-1, 26)); // SCROLLR 6 reaches 0 = client row -1 (map row 0 right under the menu bar) after 6 of the 10 frames
+        let p = scroll_plan((5, 26), (8, 36), (-1, 0), (VIEW, VIEW)); assert_eq!(p.len(), 6); assert_eq!(*p.last().unwrap(), (-1, 26)); // SCROLLR 6 reaches 0 = client row -1 (map row 0 right under the menu bar) after 6 of the 10 frames
     }
     #[test]
     fn step_frame_ticks_follow_terrain_class_not_cost() {
@@ -3431,5 +3665,48 @@ mod setup_tests {
         assert_eq!(g.side, 0);
         assert!(g.persons[..PER_SIDE].iter().filter(|p| p.status == Status::Free).all(|p| p.mp == base_mp(p.attrs.movement) * 50 / 100 && p.col < 100));
         assert!(g.persons[PER_SIDE..].iter().filter(|p| p.status == Status::Free).all(|p| p.mp == 0 && p.col >= 100));
+    }
+}
+
+#[cfg(test)]
+mod wide_tests {
+    use super::*;
+    #[test]
+    fn wide_sizes() {
+        assert_eq!(wide_size(1920, 1080), Some((960, 540, 2)));
+        assert_eq!(wide_size(2560, 1440), Some((853, 480, 3)));
+        assert_eq!(wide_size(3840, 2160), Some((960, 540, 4)));
+        assert_eq!(wide_size(3440, 1440), Some((1146, 480, 3)));
+        assert_eq!(wide_size(1280, 720), Some((853, 480, 0)));
+        assert_eq!(wide_size(1366, 768), Some((854, 480, 0)));
+        // 4:3 and narrower, and a minimized window, keep the original picture
+        for (w, h) in [(1280, 960), (640, 480), (1024, 768), (900, 1600), (0, 0), (1281, 960)] { assert_eq!(wide_size(w, h), None, "{w}x{h}"); }
+        // every wide picture holds at least the original's 20 x 20 squares and fits in its window
+        for h in (240..2400).step_by(7) { for w in (320..5200).step_by(13) { if let Some((a, b, k)) = wide_size(w, h) {
+            assert!(a > W && b >= H && (a as i32 - 160) / TILE >= VIEW && b as i32 / TILE >= VIEW);
+            if k > 0 { assert!(a * k as usize <= w && b * k as usize <= h); }
+        } } }
+    }
+    #[test]
+    fn edges_of_the_window() {
+        assert_eq!(edge_of(2559.0, 700.0, 2560, 1440), (0, 1));
+        assert_eq!(edge_of(0.0, 0.0, 1920, 1080), (-1, -1));
+        assert_eq!(edge_of(900.0, 1079.0, 1920, 1080), (1, 0));
+        assert_eq!(edge_of(300.0, 300.0, 640, 480), (0, 0));
+    }
+    #[test]
+    fn clicks_of_the_modern_controls() {
+        assert_eq!(modern_click(Some(3), 3, true), Click::Deselect);
+        assert_eq!(modern_click(Some(3), 3, false), Click::Select(3));
+        assert_eq!(modern_click(Some(4), 3, true), Click::Select(4));
+        assert_eq!(modern_click(None, 3, true), Click::Walk);
+        assert_eq!(modern_click(None, 3, false), Click::Camera);
+    }
+    #[test]
+    fn a_wide_view_scrolls_later() {
+        // 22 rows x 33 columns: the walker comes as near to the edge as in the original's view, and the view stays on the map
+        assert!(scroll_plan((5, 26), (15, 43), (0, 1), (22, 33)).is_empty());
+        let p = scroll_plan((5, 26), (15, 56), (0, 1), (22, 33)); assert_eq!((p.len(), *p.last().unwrap()), (11, (5, 37)));
+        let p = scroll_plan((5, COLS - 34), (15, COLS - 3), (0, 1), (22, 33)); assert_eq!(p.last(), Some(&(5, COLS - 33)));
     }
 }

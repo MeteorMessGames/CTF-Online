@@ -253,6 +253,38 @@ impl App {
         Some((si, keys, cost[si]))
     }
 
+    /// The squares a walk to `goal` takes, as the walker would go, with the points spent on arrival at each; only from what the player can see:
+    /// opponents out of sight are left out, and it ends where black ground would decide the way. How it ends: 0 arrives, 1 blocked, 2 black ground.
+    pub(crate) fn route(&mut self, who: usize, goal: (i32, i32)) -> (Vec<((i32, i32), i32)>, u8) {
+        let (side, vis) = (self.side(), self.visible_enemies());
+        let saved = (self.g.persons.clone(), self.g.terrain.clone());
+        for k in 0..self.g.terrain.len() { if !self.ground(side)[k] { self.g.terrain[k] = 46; } }
+        for i in 0..self.g.persons.len() { if self.g.side_of(i) as usize != side && !vis.contains(&i) && self.g.persons[i].status == Status::Free { self.g.persons[i].row = -99; } }
+        let (mut pos, mut stance, mut mp, mut spent) = { let p = &self.g.persons[who]; ((p.row, p.col), p.stance, p.mp, 0) };
+        self.g.persons[who].row = -99;
+        let (mut out, mut end) = (vec![], 0);
+        let foes: Vec<(i32, i32)> = vis.iter().map(|&e| (self.g.persons[e].row, self.g.persons[e].col)).collect();
+        while pos != goal && out.len() < 200 {
+            let near = (goal.0 - pos.0).abs().max((goal.1 - pos.1).abs()) == 1;
+            if near && foes.contains(&goal) { out.push((goal, spent)); break; }
+            let black = |a: &App, r: i32, c: i32| (1..ROWS - 1).contains(&r) && (1..COLS - 1).contains(&c) && !a.ground(side)[idx(r, c)];
+            let keys = walk_keys(goal.1 - pos.1, goal.0 - pos.0);
+            let n = if near { 1 } else { 3 };
+            if keys[..n].iter().any(|k| { let (r, c) = (pos.0 + k.delta().0, pos.1 + k.delta().1); black(self, r, c) && (near || self.ai_known(side, r, c)) }) { end = 2; break; }
+            let Some((si, keys, _)) = self.ai_pick(who, pos, stance, mp, goal).or_else(|| { mp = 9999; self.ai_pick(who, pos, stance, mp, goal) }) else { end = 1; break };
+            let (dr, dc) = keys[si].delta();
+            let to = (pos.0 + dr, pos.1 + dc);
+            let class = move_class(self.g.tile(to.0, to.1));
+            if class == 0 || class > 3 { end = 1; break; }
+            let up = (stance == 0) as i32; if stance == 0 { stance = 3; }
+            let cost = up + ctf_rules::step_cost_rs(self.g.opts.shareware, stance, class) as i32;
+            if out.iter().any(|(q, _)| *q == to) { end = 1; break; }
+            mp = if mp < cost { 9999 } else { mp - cost }; spent += cost; pos = to; out.push((to, spent));
+        }
+        (self.g.persons, self.g.terrain) = saved;
+        (out, end)
+    }
+
     /// One step of the original's compass walker (0x21d12 / 0x22183 / 0x22340): evaluate three candidate directions towards `goal`, take the cheapest.
     /// `None` = no move happened (blocked or not enough points); `Some(true)` = the move won the game.
     pub(crate) fn ai_step(&mut self, who: usize, goal: (i32, i32)) -> Option<bool> {

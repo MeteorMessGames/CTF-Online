@@ -65,7 +65,7 @@ impl App {
         for c in 0..COLS { for r in 0..ROWS { if r == 0 || c == 0 || r == ROWS - 1 || c == COLS - 1 { cells[(c * ROWS + r) as usize] = true; } } }
         self.vision_cells = Some(cells); self.vision_pick = Some(p); self.vision_on = true; self.gmap = true;
         // the view goes to the selected person (0x2913D, before the picture is drawn)
-        let q = &self.g.persons[self.sel]; self.scroll = ((q.row - VIEW / 2).clamp(-1, ROWS - VIEW), (q.col - VIEW / 2).clamp(0, COLS - VIEW));
+        let q = &self.g.persons[self.sel]; self.scroll = (self.mid_row(q.row), self.mid_col(q.col));
     }
     pub fn end_vision(&mut self) { self.vision_on = false; self.vision_cells = None; self.gmap = false; }
 

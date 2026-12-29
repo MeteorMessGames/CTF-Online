@@ -66,7 +66,7 @@ impl App {
     pub fn gmap_click(&mut self, p: (i32, i32)) {
         self.learn_select();
         let (c, r) = ((p.0 - GM.0) / 2, (p.1 - GM.1) / 2);
-        if (0..COLS).contains(&c) && (0..ROWS).contains(&r) { self.scroll = ((r - VIEW / 2).clamp(-1, ROWS - VIEW), (c - VIEW / 2).clamp(0, COLS - VIEW)); }
+        if (0..COLS).contains(&c) && (0..ROWS).contains(&r) { self.scroll = (self.mid_row(r), self.mid_col(c)); }
         self.gmap = false; self.gm_frame = None;
     }
 }
@@ -99,6 +99,7 @@ pub fn draw_gmap(app: &App, cv: &mut Canvas) {
     let pal = &app.atlas.pal;
     let mut xor_px = |x: i32, y: i32| { if x >= 0 && y >= 0 && (x as usize) < crate::W && (y as usize) < crate::H {
         let i = y as usize * crate::W + x as usize; if let Some(k) = pal.iter().position(|&c| c == cv.buf[i]) { cv.buf[i] = pal[k ^ 15]; } } };
-    for x in bx..bx + 42 { xor_px(x, by); xor_px(x, by + 39); }
-    for y in by + 1..by + 39 { xor_px(bx, y); xor_px(bx + 41, y); }
+    let (fw, fh) = (app.view.1 * 2 + 2, app.view.0 * 2);
+    for x in bx..bx + fw { xor_px(x, by); xor_px(x, by + fh - 1); }
+    for y in by + 1..by + fh - 1 { xor_px(bx, y); xor_px(bx + fw - 1, y); }
 }

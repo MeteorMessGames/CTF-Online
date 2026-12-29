@@ -51,7 +51,9 @@ An unofficial fan remake of **Capture the Flag** (1993), the DOS game by **Richa
    Nothing else from the original is used (not `FLAG.SCO`, the `.TXT`, `.BAT`, `.ICO` and `.DIZ` files). The game creates `FLAG.SCO` (high scores) and your saves (`.SV2`) and turn files (`.MD2`) in this folder. The folder can be anywhere if you pass its path as the first argument.
 2. **Start it:** `ctf-client` (double-click on Windows), or `ctf-client path/to/game [MAPFILE-or-save] [seed]`. If `CAPFLAG2.EXE`, `CAPFLAG.BIN` or the start map is missing it shows a message saying so.
 
-Handy keys while playing: `Esc` / `F12` Game Menu (picture size, filter, fullscreen, volume, sound), `F10` File menu, `F2` online games, `F9` next filter, `F11` fullscreen. The in-game Help menu explains the rest. Set `CTF_NOSOUND=1` to run silently.
+Handy keys while playing: `Esc` / `F12` Game Menu (picture size, filter, fullscreen, volume, sound, controls, scroll speed), `F10` File menu, `F2` online games, `F9` next filter, `F11` fullscreen. The in-game Help menu explains the rest. Set `CTF_NOSOUND=1` to run silently.
+
+Two options in the Game Menu, both off at first: **Picture Size: Wide** fills wide screens without stretching and shows more of the map, and **Controls: Modern** lets you click to select people, move the view and walk, with the way and its cost shown first. Neither shows anything the original would hide.
 
 ## Download
 

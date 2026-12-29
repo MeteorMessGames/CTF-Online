@@ -20,8 +20,8 @@ impl App {
         }
         // the map: four squares a notch
         if self.mode == Mode::Play && self.title.is_none() && self.popup.is_none() && self.menu.is_none() && self.step_anim.is_none() && !self.gmap && self.callout_box.is_none() {
-            self.scroll.0 = (self.scroll.0 - 4 * dy).clamp(-1, ROWS - VIEW);
-            self.scroll.1 = (self.scroll.1 + 4 * dx).clamp(0, COLS - VIEW);
+            self.scroll.0 = (self.scroll.0 - 4 * dy).clamp(-1, ROWS - self.view.0);
+            self.scroll.1 = (self.scroll.1 + 4 * dx).clamp(0, COLS - self.view.1);
         }
     }
 }

@@ -2,8 +2,11 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Opts { pub sound: u8, pub learn: bool, pub grid: bool, pub edge: bool, pub slow: bool, pub mp_global: bool, pub local_live: bool, pub after: u8, pub volume: u8, pub fullscreen: bool }
-impl Default for Opts { fn default() -> Opts { Opts { sound: 1, learn: false, grid: false, edge: false, slow: false, mp_global: false, local_live: true, after: 1, volume: 100, fullscreen: false } } }
+pub struct Opts { pub sound: u8, pub learn: bool, pub grid: bool, pub edge: bool, pub slow: bool, pub mp_global: bool, pub local_live: bool, pub after: u8, pub volume: u8, pub fullscreen: bool, pub modern: bool, pub scroll: u8 }
+/// The scroll speeds: frames (60 a second) from one square to the next at the screen edge, slowest first.
+const SCROLL_FRAMES: [u32; 9] = [20, 14, 10, 8, 6, 5, 4, 3, 2];
+pub const SCROLL_MAX: u8 = SCROLL_FRAMES.len() as u8 - 1;
+impl Default for Opts { fn default() -> Opts { Opts { sound: 1, learn: false, grid: false, edge: false, slow: false, mp_global: false, local_live: true, after: 1, volume: 100, fullscreen: false, modern: false, scroll: 3 } } }
 
 /// What the original's OPTIONS.FLG (file name matched without regard to case, like DOS) holds.
 pub enum Flg { Missing, Empty, WrongVersion, Good([u16; 7]) }
@@ -33,7 +36,7 @@ impl Opts {
         if let Some(t) = &own {
             for l in t.lines() { if let Some((k, v)) = l.split_once('=') {
                 let b = v.trim() == "1";
-                match k.trim() { "learn" => o.learn = b, "grid" => o.grid = b, "edge" => o.edge = b, "slow" => o.slow = b, "mp_global" => o.mp_global = b, "local_live" => o.local_live = b, "sound" => o.sound = v.trim().parse().unwrap_or(0).min(2), "after" => o.after = v.trim().parse().unwrap_or(1).min(2), "volume" => o.volume = v.trim().parse().unwrap_or(100).min(100), "fullscreen" => o.fullscreen = b, _ => {} }
+                match k.trim() { "learn" => o.learn = b, "grid" => o.grid = b, "edge" => o.edge = b, "slow" => o.slow = b, "mp_global" => o.mp_global = b, "local_live" => o.local_live = b, "sound" => o.sound = v.trim().parse().unwrap_or(0).min(2), "after" => o.after = v.trim().parse().unwrap_or(1).min(2), "modern" => o.modern = b, "scroll" => o.scroll = v.trim().parse().unwrap_or(3).min(SCROLL_MAX), "volume" => o.volume = v.trim().parse().unwrap_or(100).min(100), "fullscreen" => o.fullscreen = b, _ => {} }
             } }
         }
         match flg {
@@ -46,9 +49,10 @@ impl Opts {
     }
     pub fn load_checked() -> (Opts, Option<u16>) { Opts::load_checked_in(".") }
     pub fn save(&self) -> bool {
-        let t = format!("sound={}\nlearn={}\ngrid={}\nedge={}\nslow={}\nmp_global={}\nlocal_live={}\nafter={}\nvolume={}\nfullscreen={}\n", self.sound, self.learn as u8, self.grid as u8, self.edge as u8, self.slow as u8, self.mp_global as u8, self.local_live as u8, self.after, self.volume, self.fullscreen as u8);
+        let t = format!("sound={}\nlearn={}\ngrid={}\nedge={}\nslow={}\nmp_global={}\nlocal_live={}\nafter={}\nvolume={}\nfullscreen={}\nmodern={}\nscroll={}\n", self.sound, self.learn as u8, self.grid as u8, self.edge as u8, self.slow as u8, self.mp_global as u8, self.local_live as u8, self.after, self.volume, self.fullscreen as u8, self.modern as u8, self.scroll);
         std::fs::write(path(), t).is_ok()
     }
+    pub fn scroll_frames(&self) -> u32 { SCROLL_FRAMES[self.scroll.min(SCROLL_MAX) as usize] }
     fn get(&self, i: usize) -> bool { match i { 9 => self.fullscreen, 0 => self.learn, 1 => self.grid, 2 => self.edge, 3 => self.slow, 4 => self.mp_global, 5 => self.local_live, k => self.after as usize == k - 6 } }
     fn flip(&mut self, i: usize) { match i { 9 => self.fullscreen ^= true, 0 => self.learn ^= true, 1 => self.grid ^= true, 2 => self.edge ^= true, 3 => self.slow ^= true, 4 => self.mp_global ^= true, 5 => self.local_live ^= true, k => self.after = (k - 6) as u8 } }
 }
@@ -138,7 +142,8 @@ impl App {
 
     /// After a step: when the walker is out of movement points, "Select next person" moves on to the next person who can still move.
     pub fn after_move(&mut self) {
-        if self.opts.after == 2 || self.g.persons[self.sel].mp > 0 { return; }
+        if self.g.persons[self.sel].mp > 0 { return; }
+        if self.opts.after == 2 { self.picked = false; return; }
         let ids: Vec<usize> = self.mine().filter(|&i| self.g.persons[i].status == Status::Free && self.g.persons[i].mp > 0).collect();
         if let Some(&n) = ids.iter().find(|&&i| i > self.sel).or(ids.first()) { if !self.learn_auto_next(n) { self.select(n); if self.opts.after == 0 { self.gmap = true; } } }
     }
@@ -147,6 +152,11 @@ impl App {
 #[cfg(test)]
 mod flg_tests {
     use super::*;
+    #[test]
+    fn scroll_speed_starts_as_before() {
+        assert_eq!(Opts::default().scroll_frames(), 8);
+        assert!(SCROLL_FRAMES.windows(2).all(|w| w[0] > w[1]) && Opts { scroll: 200, ..Opts::default() }.scroll_frames() == 2);
+    }
     #[test]
     fn original_options_file() {
         let d = std::env::temp_dir().join(format!("ctf_flg_{}", std::process::id())); let _ = std::fs::create_dir_all(&d);

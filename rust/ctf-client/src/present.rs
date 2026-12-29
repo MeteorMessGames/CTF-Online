@@ -1,6 +1,6 @@
 //! Puts the game's 640x480 picture in the window through the chosen filter: on the graphics card, or with the CPU filter when that
 //! cannot be used. The filter runs only when the picture, the window's size or the settings have changed.
-use crate::{gl::Gl, H, W};
+use crate::{gl::Gl, Canvas, H, W};
 use ctf_crt::Crt;
 use minifb::Window;
 use std::time::{Duration, Instant};
@@ -11,7 +11,8 @@ impl Screen {
     pub fn new(win: &Window) -> Screen { Screen { gl: Gl::new(win), seen: vec![], how: None, out: vec![], drawn: Instant::now() } }
     /// Let go of the window (before another one takes its place).
     pub fn close(&mut self) { self.gl = None; }
-    pub fn show(&mut self, win: &mut Window, crt: &Crt, buf: &[u32]) {
+    pub fn show(&mut self, win: &mut Window, crt: &Crt, cv: &Canvas) {
+        let (buf, w, h) = (&cv.buf[..], cv.w, cv.h);
         let (dw, dh) = win.get_size();
         if dw == 0 || dh == 0 { win.update(); return; } // minimized
         let same = self.how.as_ref().map_or(false, |h| h.0 == dw && h.1 == dh && h.2 == *crt) && self.seen == buf;
@@ -19,10 +20,10 @@ impl Screen {
         if let Some(gl) = self.gl.as_mut() {
             // now and then a still picture is put up again, in case something covered the window
             if same && self.drawn.elapsed() < Duration::from_millis(250) { win.update(); return; }
-            if gl.draw(crt, dw, dh, buf, W, H) { gl.swap(); self.drawn = Instant::now(); win.update(); return; }
+            if gl.draw(crt, dw, dh, buf, w, h) { gl.swap(); self.drawn = Instant::now(); win.update(); return; }
             self.gl = None;
         }
-        if !same || self.out.len() != dw * dh { self.out.resize(dw * dh, 0); crt.render(&mut self.out, dw, dh, buf, W, H); }
+        if !same || self.out.len() != dw * dh { self.out.resize(dw * dh, 0); crt.render(&mut self.out, dw, dh, buf, w, h); }
         win.update_with_buffer(&self.out, dw, dh).ok();
     }
 }

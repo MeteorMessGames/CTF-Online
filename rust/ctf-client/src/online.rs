@@ -251,7 +251,7 @@ impl App {
         self.viewer_log.clear(); self.ghosts = vec![None; 50]; self.confirm = None;
         self.facing = (0..2 * PER_SIDE).map(|i| i < PER_SIDE).collect();
         self.rng = Lcg(seed ^ 0x9e37);
-        self.sel = 0; self.update_explored(); self.center_on(0);
+        self.sel = 0; self.picked = false; self.update_explored(); self.center_on(0);
     }
 
     /// Start a fresh board on `map` as the opening turn of a new online game.
@@ -461,8 +461,8 @@ pub fn bevel(cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, raised: bool) {
 
 /// The original's gold hatched fill.
 pub fn hatch(cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
-    for yy in y.max(0)..(y + h).min(H as i32) { for xx in x.max(0)..(x + w).min(W as i32) {
-        cv.buf[yy as usize * W + xx as usize] = if (xx + yy) & 1 == 0 { 0xFF_AA_8A_00 } else { PINK };
+    for yy in y.max(0)..(y + h).min(cv.h as i32) { for xx in x.max(0)..(x + w).min(cv.w as i32) {
+        cv.buf[yy as usize * cv.w + xx as usize] = if (xx + yy) & 1 == 0 { 0xFF_AA_8A_00 } else { PINK };
     } }
 }
 
@@ -471,7 +471,7 @@ pub fn dialog(app: &App, cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, title:
 pub fn dialog_ex(app: &App, cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, title: &str, off: (i32, i32)) {
     cv.rect(x, y + 29, w, h - 29, 0xFF_00_00_00);
     for yy in y + 29..y + h - 1 { for xx in x + 1..x + w - 1 {
-        cv.buf[yy as usize * W + xx as usize] = if (xx + yy) & 1 == 0 { 0xFF_AA_8A_00 } else { PINK };
+        cv.buf[yy as usize * cv.w + xx as usize] = if (xx + yy) & 1 == 0 { 0xFF_AA_8A_00 } else { PINK };
     } }
     cv.rect(x, y, w, 29, PINK); bevel(cv, x, y, w, 29, true);
     // the original centres between x and x + w - 1 (draw_text_centered)
