@@ -35,7 +35,7 @@ mod ai;
 mod replaytest;
 mod update;
 mod addrseal;
-mod mapedit; mod alerts; mod social;
+mod mapedit; mod keep; mod alerts; mod social;
 use online::{Online, OnlineUi};
 use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 
@@ -345,6 +345,8 @@ struct App {
     settings_dlg: bool,
     /// What the player did this turn (steps, stance changes, captures): sent with an online turn so the server can replay it
     actions: Vec<ctf_verify::Action>,
+    /// the online turn being kept on the server, and no sounds while its moves are made again
+    keep: Option<keep::Keep>, mute: bool,
     /// The board as it stood before this turn's first move, when the server needs it (a new game, or an arrangement turn)
     start_snapshot: Option<Vec<u8>>,
     /// Cheat mode (original DS:0xF73B): key 9 gives the selected person 99 movement points.
@@ -391,6 +393,8 @@ struct App {
     /// The computer player's memory of the opponent's people (the original's person fields P.4/P.6, P.8/P.10, P.12).
     ai_mem: ai::AiMem,
     spotted: Vec<usize>,
+    /// whistles still to sound, and when the next one may
+    whistles: u32, whistle_at: Option<std::time::Instant>,
     frame: u32,
     end_ask: bool,
     /// Playback's confirm boxes (0xCB06): 1 = "End playback mode?", 2 = "No more sightings, end playback mode?".
@@ -429,6 +433,8 @@ struct App {
     pending: Vec<[u8; 10]>,
     /// persons that already moved this turn (the first logged step is preceded by a start record)
     started: Vec<bool>,
+    /// the last step or stance change of this turn was seen by the other side
+    log_open: bool,
     /// the stance box (0xDBEE): kind 0 = select / move position, 1 = last chance to change stance, 3 = not enough movement points; the step it interrupts
     move_kind: u8, move_pending: Option<Dir>,
     /// persons whose "last chance" box was shown this turn (P.28)
@@ -781,6 +787,9 @@ impl App {
 
     fn update_explored(&mut self) {
         let side = self.side();
+        // the original never hides a side's own half (its grid holds all of it from the new game on)
+        let own = if side == 0 { 0..100 * ROWS as usize } else { 100 * ROWS as usize..200 * ROWS as usize };
+        self.explored[side][own].fill(true);
         // the test switches are read once, not for every ray
         let (ray_new, watch) = (std::env::var_os("CTF_RAYNEW").is_some(), std::env::var_os("CTF_WATCH").map(|w| w.to_string_lossy().to_string()));
         for i in self.mine() {
@@ -911,6 +920,37 @@ impl App {
         self.g.visible_persons_known(o, Some(&self.known_for(side)))
     }
 
+    /// The original logs a stance change the other side sees.
+    fn log_stance(&mut self, who: usize) {
+        if self.seen_by_enemy(who) { let sp = self.sprite(who); self.log_record(who, sp, 0x45, who, 0); self.started[who] = true; self.log_open = true; }
+        else { self.log_lost(who); }
+    }
+
+    /// A step or stance change the other side does not see: when the one before it was seen and the last entry is his, that entry is written once more
+    /// with the question mark (9 blue, 19 red) in place of his picture. The replay then shows the mark where he went out of sight.
+    fn log_lost(&mut self, who: usize) {
+        if !std::mem::take(&mut self.log_open) || self.log.len() >= 650 { return; }
+        let Some(mut r) = self.log.last().copied().filter(|r| r[3] == Self::slot(who) as u8) else { return };
+        r[0] = if self.g.side == 1 { 9 } else { 19 };
+        self.log.push(r);
+    }
+
+    /// Start of `side`'s turn: question marks from earlier turns go, and every opponent of whom the turn just finished shows a
+    /// sighting gets one on the square where he was last seen, unless he is in view. They stay on the board during the replay.
+    fn mark_last_seen(&mut self, side: usize) {
+        if self.demo.is_some() || self.ai.as_ref().map_or(false, |a| a.side == side) { return; }
+        for e in 0..self.g.persons.len() { if self.g.side_of(e) as usize != side { self.last_seen[side][e] = None; } }
+        for r in &self.pending {
+            let who = if r[2] >= 0x45 { r[3] } else if r[2] < 50 { r[3] } else { continue } as usize;
+            if who >= self.g.persons.len() || self.g.side_of(who) as usize == side || self.g.persons[who].status != Status::Free { continue; }
+            // a capture or escape is recorded on the other person's square; the one who tried it stands where the file has him
+            let at = if r[2] < 50 { let p = &self.g.persons[who]; (p.row, p.col) } else { (u16::from_le_bytes([r[6], r[7]]) as i32, u16::from_le_bytes([r[4], r[5]]) as i32) };
+            // no mark while he stands on ground this side has not uncovered
+            let now = { let p = &self.g.persons[who]; (p.col * ROWS + p.row) as usize };
+            self.last_seen[side][who] = if self.g.flags[side] != at && self.explored[side].get(now) == Some(&true) { Some(at) } else { None };
+        }
+    }
+
     /// Append a log record about person `shown` (its current cell), done by `actor`.
     fn log_record(&mut self, shown: usize, sprite: u8, code: u8, actor: usize, e: u16) {
         if self.log.len() >= 650 { return; }
@@ -994,7 +1034,8 @@ impl App {
             else if r[0] < 20 { r[0] as usize } else { side * 10 + stance_of(r[0]) };
             self.ghosts[slot] = Some((row, col, cell));
             if code < 50 { self.sfx(sound::Sfx::Noise); self.sfx(sound::Sfx::Success); }
-            if code < 50 { self.msg(format!("{} resisted a capture by {}", name(slot), name(actor))); } else { self.msg(format!("{} {verb} to row {row}, col {col}", name(slot))); }
+            if code == 0x45 && !matches!(r[0], 9 | 19) { self.sfx(sound::Sfx::Stance); } // a sighting of somebody on the spot: the stance thud
+            if code < 50 { self.msg(format!("{} resisted a capture by {}", name(slot), name(actor))); } else if matches!(r[0], 9 | 19) { self.msg(format!("{} went out of sight at row {row}, col {col}", name(slot))); } else { self.msg(format!("{} {verb} to row {row}, col {col}", name(slot))); }
             if code < 50 {
                 if actor != slot { self.ghosts[actor % 50] = None; } // (the sighting stood-in goes)
                 // message 105 (0x25C9A)
@@ -1074,6 +1115,7 @@ impl App {
 
     /// The engine's refusal wording, as the original's box where the original has one (message 312).
     fn illegal_box(&mut self, s: &str) {
+        if s == MUST_RUN { self.pop("Must be running to capture", &[]); }
         if s.starts_with("Not enough movement points to move off") { self.pop("Not enough movement points", &["to move off of the person you want", "to move on top of."]); }
     }
     fn select(&mut self, p: usize) { self.sel = p; self.picked = true; self.confirm = None; self.center_on(p); self.sfx(sound::Sfx::Beep); self.sel_count += 1; }
@@ -1082,9 +1124,17 @@ impl App {
     /// so he beeps again when he is found again. Measured in the original: two people next to one enemy beep once; seeing him, losing him and seeing him again beeps twice.
     fn check_spotted(&mut self, _who: usize) {
         let now = self.visible_enemies();
-        let new = now.iter().any(|e| !self.spotted.contains(e));
+        let new = now.iter().filter(|e| !self.spotted.contains(e)).count() as u32;
         self.spotted = now;
-        if new { self.sfx(sound::Sfx::Whistle); self.learn_whistle(); }
+        if new > 0 { self.whistles += new; self.whistle_due(); self.learn_whistle(); }
+    }
+    /// One whistle for each opponent just discovered: the second follows after delay_ticks(325), every further one after delay_ticks(225).
+    fn whistle_due(&mut self) {
+        let now = std::time::Instant::now();
+        if self.whistles == 0 || self.whistle_at.map_or(false, |t| now < t) { return; }
+        let gap = if self.whistle_at.map_or(true, |t| now.duration_since(t).as_millis() > 100) { 316 } else { 220 };
+        self.whistles -= 1; self.whistle_at = Some(now + std::time::Duration::from_millis(gap));
+        self.sfx(sound::Sfx::Whistle);
     }
     /// The enemies in view at the start of a turn (no beep for what is already there).
     fn init_spotted(&mut self) { self.spotted = self.visible_enemies(); }
@@ -1095,7 +1145,7 @@ impl App {
         let bank = std::fs::read(crate::gamefiles::exe_path(&self.dir)).ok().and_then(|e| lzexe::unpack(&e).ok()).and_then(|m| sound::Bank::from_module(&gamefiles::with_full_sound_layout(m)));
         let (mode, vol) = (self.opts.sound, self.opts.volume); self.sound = bank.map(|b| { let mut p = sound::Player::new(b); p.set_mode(mode); p.set_volume(vol); p });
     }
-    pub fn sfx(&mut self, s: sound::Sfx) { self.init_sound(); if let Some(p) = &self.sound { p.play(s); } }
+    pub fn sfx(&mut self, s: sound::Sfx) { if self.mute { return; } self.init_sound(); if let Some(p) = &self.sound { p.play(s); } }
     pub fn open_sound(&mut self) { self.sound_dlg = Some(self.opts.sound as usize); }
     pub fn set_sound_mode(&mut self, m: u8) {
         self.opts.sound = m; let _ = self.opts.save();
@@ -1156,7 +1206,7 @@ impl App {
     /// The player picks a stance for the selected person (recorded for the server's replay).
     fn set_stance(&mut self, st: u8) {
         let who = self.sel;
-        if self.g.persons[who].status != Status::Free { return; }
+        if self.g.persons[who].status != Status::Free || self.keep_waits() { return; }
         // message 201 (0x11227 checks the points before it compares the stances)
         if self.g.persons[who].mp <= 0 && self.mode == Mode::Play && self.demo.is_none() { self.pop("Can't change movement stance", &["No movement points left."]); return; }
         // 0x238EA on a stacked person (rules >= 3): after the change he must still afford a step off; otherwise message 414
@@ -1164,7 +1214,7 @@ impl App {
             let (cost, mv) = if st == 0 { (2, 3) } else { (1, st) };
             if !self.g.can_step_off(who, mv, self.g.persons[who].mp - cost) { self.pop_id(414, &[]); return; }
         }
-        if self.g.set_stance(who, st) { self.actions.push(ctf_verify::Action::Stance { person: who as u8, stance: st }); self.update_explored(); }
+        if self.g.set_stance(who, st) { self.actions.push(ctf_verify::Action::Stance { person: who as u8, stance: st }); self.update_explored(); self.log_stance(who); if self.mode == Mode::Play && self.demo.is_none() { self.check_spotted(who); } }
     }
 
     /// Begin the original's step animation for a step `who` just made from `from` by `delta`: first the view scrolls (`frames`, one square a
@@ -1212,6 +1262,7 @@ impl App {
     }
 
     fn do_step(&mut self, d: Dir) {
+        if self.keep_waits() { return; }
         self.picked = true;
         let who = self.sel;
         if self.g.opts.rules >= 3 && self.mode == Mode::Play && self.demo.is_none() && self.popup.is_none() && !self.ai_active() && self.g.persons[who].status == Status::Free && self.placing.is_none() && !self.move_dlg {
@@ -1235,6 +1286,7 @@ impl App {
     }
 
     fn step_now(&mut self, d: Dir) {
+        if self.keep_waits() { return; }
         let who = self.sel;
         let (from, scroll0) = ((self.g.persons[who].row, self.g.persons[who].col), self.scroll);
         let before = self.g.persons[who].clone();
@@ -1263,8 +1315,8 @@ impl App {
                 let vis = self.visible_enemies();
                 let foe = (0..self.g.persons.len()).find(|&e| self.g.side_of(e) != self.g.side && self.g.persons[e].status == Status::Free && self.g.persons[e].row == nr && self.g.persons[e].col == nc && vis.contains(&e));
                 match foe { Some(e) if self.g.on_side(self.g.side, nc) => {
-                    // the original's validator (0xF93B): an occupied square asks for points first (message 0xCB; 3 points were the least that opened the capture box live), then runs the capture routine
-                    let need = 3;
+                    // the original's validator: an occupied square asks for its points first, then runs the capture routine
+                    let need = self.g.capture_need(who, e);
                     if self.capture_mp(who) < need { let n = self.name(who); self.pop(&format!("{n} can't move in that direction"), &["Not enough movement points left."]); }
                     else { self.ask_capture(who, e); }
                 }
@@ -1335,14 +1387,21 @@ impl App {
 
     /// One step with the move-log bookkeeping, but no screen effects (shared by the player and the computer).
     fn step_core(&mut self, who: usize, d: Dir) -> Event {
-        let (old_sprite, old_row, old_col) = (self.sprite(who), self.g.persons[who].row, self.g.persons[who].col);
+        let (old_sprite, old_row, old_col, stood) = (self.sprite(who), self.g.persons[who].row, self.g.persons[who].col, self.g.persons[who].stance == 0);
         self.actions.push(ctf_verify::Action::Step { person: who as u8, dir: ctf_verify::dir_index(d) });
         let ev = self.g.step(who, d);
         self.confirm = None;
         match ev {
             Event::Moved { .. } => {
                 let (dr, dc) = d.delta();
-                if dc != 0 { self.facing[who] = dc > 0; }
+                if stood {
+                    // getting up to run is a stance change of its own, seen from the square he leaves
+                    let new = (self.g.persons[who].row, self.g.persons[who].col);
+                    self.g.persons[who].row = old_row; self.g.persons[who].col = old_col;
+                    self.log_stance(who);
+                    self.g.persons[who].row = new.0; self.g.persons[who].col = new.1;
+                }
+                if dc != 0 { self.facing[who] = dc > 0; } // (after the stance change: he gets up facing the way he stood)
                 if self.seen_by_enemy(who) {
                     if !self.started[who] {
                         // the first logged step of a person is preceded by a record of where it stood
@@ -1353,7 +1412,8 @@ impl App {
                     }
                     let (sp, code) = (self.sprite(who), (0x47 + (dc + 1) * 10 + dr) as u8);
                     self.log_record(who, sp, code, who, (332 + 4 * dr + dc) as u16);
-                }
+                    self.log_open = true;
+                } else { self.log_lost(who); }
                 self.started[who] = true;
                 self.update_explored();
             }
@@ -1376,7 +1436,7 @@ impl App {
     fn ask_capture(&mut self, a: usize, d: usize) {
         // a standing person breaks into a run for it (0xF93B: one point, stance 3; given back when the box is answered NO)
         if !matches!(self.g.persons[a].stance, 0 | 3) { self.pop("Must be running to capture", &[]); return; }
-        if self.capture_mp(a) < 3 { return; }
+        if self.capture_mp(a) < self.g.capture_need(a, d) { return; }
         self.confirm = Some((a, d));
     }
     /// An addition (the original has no such thing): once nobody on the team has movement points left, "End Your Turn?" opens by itself.
@@ -1392,9 +1452,10 @@ impl App {
     fn capture_odds(&self, a: usize, d: usize) -> u32 { if self.g.persons[a].stance != 0 { return self.g.capture_chance(a, d); } let mut g = self.g.clone(); g.set_stance(a, 3); g.capture_chance(a, d) }
     /// The capture box was answered OK (Enter, O or the button).
     fn do_capture(&mut self) {
+        if self.keep_waits() { return; }
         let Some((a, d)) = self.confirm.take() else { return };
         self.sfx(sound::Sfx::Noise);
-        if self.g.persons[a].stance == 0 && self.g.set_stance(a, 3) { self.actions.push(ctf_verify::Action::Stance { person: a as u8, stance: 3 }); }
+        if self.g.persons[a].stance == 0 && self.g.set_stance(a, 3) { self.actions.push(ctf_verify::Action::Stance { person: a as u8, stance: 3 }); self.log_stance(a); }
         let at = (self.g.persons[d].row, self.g.persons[d].col);
         let from = (self.g.persons[a].row, self.g.persons[a].col);
         let res = self.capture_core(a, d);
@@ -1602,6 +1663,7 @@ impl App {
         self.confirm = None;
         let first = self.mine().find(|&i| self.g.persons[i].status == Status::Free).unwrap_or(self.side() * PER_SIDE);
         self.sel = first; self.picked = false;
+        self.mark_last_seen(self.side());
         self.apply_darkness();
         self.update_explored();
         self.ai_turn_start_memory();
@@ -1849,11 +1911,14 @@ fn edge_of(x: f32, y: f32, dw: usize, dh: usize) -> (i32, i32) {
 }
 /// The pointer in the 640 x 480 layout of what is under it.
 fn pointer(win: &Window, set: &DisplaySettings, app: &mut App) -> Option<(i32, i32)> {
-    let (dw, dh) = win.get_size();
+    let (ww, wh) = win.get_size();
+    let (px, py, dw, dh) = sysmenu::part(ww, wh, app.opts.fullscreen, set.res);
     let (w, h, crt) = picture(app, set, (dw, dh));
     app.pic = (w as i32, h as i32);
     let at = LATCH.with(|l| l.get()).or_else(|| win.get_mouse_pos(MouseMode::Discard));
-    app.edge = at.map_or((0, 0), |(x, y)| edge_of(x, y, dw, dh));
+    app.edge = at.map_or((0, 0), |(x, y)| edge_of(x, y, ww, wh));
+    // in the black around a smaller fullscreen picture there is nothing to point at
+    let at = at.map(|(x, y)| (x - px as f32, y - py as f32)).filter(|p| (dw, dh) == (ww, wh) || p.0 >= 0.0 && p.1 >= 0.0 && p.0 < dw as f32 && p.1 < dh as f32);
     // whole scales leave a few pixels at the right and the bottom: there the pointer counts as on the wide picture's edge
     let at = at.map(|(x, y)| if w == W { (x, y) } else { let r = crt.fit_rect(dw as i32, dh as i32, w as i32, h as i32); (x.clamp(r.x0 as f32, (r.x0 + r.w - 1) as f32), y.clamp(r.y0 as f32, (r.y0 + r.h - 1) as f32)) });
     let p = at.and_then(|(x, y)| crt.map_point(dw as i32, dh as i32, w as i32, h as i32, x, y)).map(|(a, b)| (a as i32, b as i32));
@@ -1862,7 +1927,7 @@ fn pointer(win: &Window, set: &DisplaySettings, app: &mut App) -> Option<(i32, i
 }
 /// Before drawing: the canvas gets the picture's size, and the view the squares that a board in this window shows (its middle stays put).
 fn fit(win: &Window, set: &DisplaySettings, app: &mut App, cv: &mut Canvas) -> ctf_crt::Crt {
-    let size = win.get_size();
+    let size = { let s = win.get_size(); let p = sysmenu::part(s.0, s.1, app.opts.fullscreen, set.res); (p.2, p.3) };
     let (w, h, crt) = picture(app, set, size);
     app.pic = (w as i32, h as i32);
     if (cv.w, cv.h) != (w, h) { *cv = Canvas { buf: vec![0; w * h], w, h }; }
@@ -1943,8 +2008,7 @@ fn draw_field(app: &App, cv: &mut Canvas, side: usize) {
         }
         if p.status != Status::Free { continue; }
         if s != side && !vis.contains(&i) {
-            if app.playback_hides(i) { continue; }
-            if let Some((r, c)) = app.last_seen[side][i] { if let Some((x, y)) = on(r, c) { app.atlas.sprite(cv, app.fam(s) + 9, x, y); } }
+            if let Some((r, c)) = app.last_seen[side][i].filter(|&(r, c)| app.explored[side][(c * ROWS + r) as usize]).filter(|&q| !app.ghosts.iter().flatten().any(|g| (g.0, g.1) == q)) { if let Some((x, y)) = on(r, c) { app.atlas.sprite(cv, app.fam(s) + 9, x, y); } }
             continue;
         }
         if app.step_anim.as_ref().map_or(false, |a| !a.ghost && a.who == i) { continue; }
@@ -2461,7 +2525,7 @@ fn fatal(msg: &str) -> ! {
 }
 
 fn main() {
-    sysmenu::prefer_x11();
+    sysmenu::real_pixels(); sysmenu::prefer_x11();
     if addrseal::cli() { return; }
     let args: Vec<String> = std::env::args().collect();
     // no arguments (double-clicked): use the "game" folder beside the program
@@ -2482,8 +2546,8 @@ fn main() {
     let (opts0, opts_err) = options::Opts::load_checked_in(dir);
     let save_name = if lower.ends_with(".md2") || lower.ends_with(".sv2") { std::path::Path::new(&map).file_stem().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default() } else { String::new() };
     let mut app = App { view: (VIEW, VIEW), fp: (-1, -1), pic: (W as i32, H as i32), edge: (0, 0), auto: false, route_now: None, auto_seen: vec![], walk_since: std::time::Instant::now(), last_pick: None, picked: false, mapedit: None, cap_show: None, end_offered: false, eog_keep: None, update: None, upd: update::UpdNet::new(), save_name, g: game, explored, flag_seen, sel: first, scroll: (0, 0), msgs: vec![], mode: Mode::Pass,
-        alerts: Default::default(), social: Default::default(), rng: Lcg(seed ^ 0x9e37), ai_seed: None, ai_pref: 0, ai_forced_capture: false, ai_mp0: None, ai_mem: Default::default(), confirm: None, folder_ask: None, file_dirs: [None, None, None], map_dir: None, popup: None, menu: None, menu_id: 1, bar_hold: None, alt: false, demo: None, sys: None, sys_info: sysmenu::Info::default(), sys_req: None, sys_drag: false, quit: false, picker: None, opts: opts0, opts_dlg: None, sound_dlg: None, vision_dlg: None, vision_pick: None, vision_cells: None, vision_on: false, settings_dlg: false, actions: vec![], start_snapshot: None, cheat: false, help: None, newgame: None, ng_prefs: None, ng_sw: (false, true), pb_ask: 0, placing: None, scores_ui: None, scenario_idx: 0, after_pass: None, ai: None, ai_playback: false, gmap: false, ln: Default::default(), etext: exetext::Texts::load(&dir), popup_co: None, learn_queue: vec![], last_stance: (usize::MAX, 0), sound: None, anim: None, step_anim: None, pending_slide: None, flip_col: false, anim_pop: None, anim_rumble: 0, anim_frames: 40, hold: None, tmenu: None, title: if std::env::var_os("CTF_NOTITLE").is_some() || std::env::var_os("CTF_AITRACE").is_some() { None } else { load_title(&dir) }, last_seen: [vec![None; 50], vec![None; 50]], spotted: vec![], frame: 0, end_ask: false, letter_ask: false, move_dlg: false, gm_frame: None, gm_info: false, won_fill: None, flag_queue: vec![], after_more: vec![], panel_hold: None, held_scores: None, eog: 0, won_view: (0, 0), eog_stats: (0, 0, false), mpos: (-1, -1), mdown: false, mtile: std::cell::Cell::new((0, 0)), msg_at: std::cell::Cell::new((0, std::time::Instant::now())), palette: palette(), atlas, base, views, map_name, dir: dir.clone(), player_name: String::new(),
-        facing: vec![true; 2 * PER_SIDE], log: vec![], pending: vec![], started: vec![false; 2 * PER_SIDE], move_kind: 0, move_pending: None, warned: vec![false; 2 * PER_SIDE], pb_freed: false, pb_boxes: vec![], startup_boxes: vec![], boot_box: false, startup_up: false, pending_step: None, prisoner_done: false, callout_box: None, defer_end_turn: false, defer_run: false, defer_start: None, callout_since: std::time::Instant::now(), show_callouts: false, start_go: false,
+        keep: None, mute: false, alerts: Default::default(), social: Default::default(), rng: Lcg(seed ^ 0x9e37), ai_seed: None, whistles: 0, whistle_at: None, ai_pref: 0, ai_forced_capture: false, ai_mp0: None, ai_mem: Default::default(), confirm: None, folder_ask: None, file_dirs: [None, None, None], map_dir: None, popup: None, menu: None, menu_id: 1, bar_hold: None, alt: false, demo: None, sys: None, sys_info: sysmenu::Info::default(), sys_req: None, sys_drag: false, quit: false, picker: None, opts: opts0, opts_dlg: None, sound_dlg: None, vision_dlg: None, vision_pick: None, vision_cells: None, vision_on: false, settings_dlg: false, actions: vec![], start_snapshot: None, cheat: false, help: None, newgame: None, ng_prefs: None, ng_sw: (false, true), pb_ask: 0, placing: None, scores_ui: None, scenario_idx: 0, after_pass: None, ai: None, ai_playback: false, gmap: false, ln: Default::default(), etext: exetext::Texts::load(&dir), popup_co: None, learn_queue: vec![], last_stance: (usize::MAX, 0), sound: None, anim: None, step_anim: None, pending_slide: None, flip_col: false, anim_pop: None, anim_rumble: 0, anim_frames: 40, hold: None, tmenu: None, title: if std::env::var_os("CTF_NOTITLE").is_some() || std::env::var_os("CTF_AITRACE").is_some() { None } else { load_title(&dir) }, last_seen: [vec![None; 50], vec![None; 50]], spotted: vec![], frame: 0, end_ask: false, letter_ask: false, move_dlg: false, gm_frame: None, gm_info: false, won_fill: None, flag_queue: vec![], after_more: vec![], panel_hold: None, held_scores: None, eog: 0, won_view: (0, 0), eog_stats: (0, 0, false), mpos: (-1, -1), mdown: false, mtile: std::cell::Cell::new((0, 0)), msg_at: std::cell::Cell::new((0, std::time::Instant::now())), palette: palette(), atlas, base, views, map_name, dir: dir.clone(), player_name: String::new(),
+        facing: vec![true; 2 * PER_SIDE], log: vec![], pending: vec![], started: vec![false; 2 * PER_SIDE], log_open: false, move_kind: 0, move_pending: None, warned: vec![false; 2 * PER_SIDE], pb_freed: false, pb_boxes: vec![], startup_boxes: vec![], boot_box: false, startup_up: false, pending_step: None, prisoner_done: false, callout_box: None, defer_end_turn: false, defer_run: false, defer_start: None, callout_since: std::time::Instant::now(), show_callouts: false, start_go: false,
         pb_btn: None, pb_bar: false, pb_last: None, pb_trail: vec![], pb_cap: None, pb_mark: 0, pb_focus: None,
         viewer_log: vec![], play_next: 0, jail_seen: [false; 2], pb_announced: None, pb_run: false, walk_ev: None, pb_resume: false, sel_count: 0, ghosts: vec![None; 50], pre_turn, turn, ui: OnlineUi::load(), online: None };
     if gamefiles::is_shareware(&app.dir) { app.ui.map = gamefiles::BUILTIN_MAP.to_string(); }
@@ -2527,7 +2591,7 @@ fn main() {
                     }
                 }
                 "EscMenu" => {
-                    app.open_sys(); app.sys_info = sysmenu::Info { size: "Fill Window".into(), filter: "CRT", full: false };
+                    app.open_sys(); app.sys_info = sysmenu::Info { size: "Fill Window", res: "Native".into(), filter: "CRT", full: false };
                     let mut cv = Canvas { buf: vec![0; W * H], w: W, h: H };
                     draw(&app, &mut cv, Filter::Off, false);
                     let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
@@ -2880,7 +2944,8 @@ fn main() {
     }
     if start_online { app.open_online(); } else { app.login_on_open(); }
     let mut settings = std::fs::read_to_string(settings_path()).map(|t| DisplaySettings::from_text(&t)).unwrap_or_default();
-    let mut window = sysmenu::make_window(app.opts.fullscreen);
+    let mut space = sysmenu::Space::now();
+    let mut window = sysmenu::make_window(app.opts.fullscreen, &space, settings.res_in(space.max(false)));
     let mut was_full = app.opts.fullscreen; let mut full_key = sysmenu::FullKey::default();
     let mut cv = Canvas { buf: vec![0; W * H], w: W, h: H };
     if std::env::var_os("CTF_GLCHECK").is_some() { present::check(&mut window); return; }
@@ -2908,7 +2973,7 @@ fn main() {
                 for _ in 0..2 { draw(&app, &mut cv, settings.filter, settings.integer_scale); } // (the first round finds out whether a button is hit)
                 online::set_tap(None);
                 let t0 = std::time::Instant::now();
-                screen.show(&mut window, &crt, &cv);
+                screen.show(&mut window, &crt, &cv, |w, h| sysmenu::part(w, h, app.opts.fullscreen, settings.res));
                 std::thread::sleep(std::time::Duration::from_millis(TAP_MS).saturating_sub(t0.elapsed()));
                 keys.extend(window.get_keys_pressed(KeyRepeat::No));
                 LATCH.with(|l| l.set(Some(at)));
@@ -2927,7 +2992,7 @@ fn main() {
         app.alt = window.is_key_down(Key::LeftAlt) || window.is_key_down(Key::RightAlt);
         keys.retain(|k| *k != Key::F11);
         if full_key.pressed(window.is_key_down(Key::F11), std::time::Instant::now()) { app.opts.fullscreen = !app.opts.fullscreen; let _ = app.opts.save(); }
-        if app.opts.fullscreen != was_full { was_full = app.opts.fullscreen; screen.close(); window = sysmenu::make_window(was_full); screen = present::Screen::new(&window); full_key.reopened(std::time::Instant::now()); }
+        if app.opts.fullscreen != was_full { was_full = app.opts.fullscreen; screen.close(); space = sysmenu::Space::now(); window = sysmenu::make_window(was_full, &space, settings.res_in(space.max(false))); screen = present::Screen::new(&window); full_key.reopened(std::time::Instant::now()); }
         if let Some(a) = app.step_anim.as_ref() {
             if a.done() { if let Some(l) = a.sc_frames.last() { app.scroll = *l; } }
             else if let Some(v) = a.scroll_now() { app.scroll = v; }
@@ -2942,6 +3007,7 @@ fn main() {
             for mark in [9, 21] { if foot_k <= mark && sub >= mark { fire = true; foot_k = mark + 1; } }
             if fire { app.sfx(sound::Sfx::Foot); }
         } else { foot_k = 0; }
+        app.whistle_due();
         if app.auto && !keys.is_empty() { app.hold = None; app.auto = false; keys.retain(|k| *k != Key::Escape); } // any key ends a walk that goes on by itself, Esc does nothing else
         if app.step_anim.is_some() { keys.clear(); } // keys pressed during a step are dropped, as in the original
         if app.mapedit.is_some() {
@@ -2970,7 +3036,7 @@ fn main() {
             if app.mapedit.is_some() {
                 let crt = fit(&window, &settings, &mut app, &mut cv);
                 draw(&app, &mut cv, settings.filter, settings.integer_scale);
-                screen.show(&mut window, &crt, &cv);
+                screen.show(&mut window, &crt, &cv, |w, h| sysmenu::part(w, h, app.opts.fullscreen, settings.res));
                 continue;
             }
         }
@@ -3005,16 +3071,19 @@ fn main() {
             mouse_was_down = down; keys.clear();
         }
         if let Some(r) = app.sys_req.take() {
-            let (dw, dh) = window.get_size();
             match r {
                 sysmenu::Req::Filter(d) => settings.filter = if d < 0 { settings.filter.prev() } else { settings.filter.next() },
-                sysmenu::Req::Size(d) => settings.step_size(d, (dw / W).min(dh / H) as u32),
+                sysmenu::Req::Size(d) => settings.step_size(d),
+                sysmenu::Req::Res(d) => {
+                    space = sysmenu::Space::now(); let max = space.max(was_full); settings.step_res(d, max, space.max(true));
+                    if !was_full && !sysmenu::resize(&mut window, &space, settings.res_in(max)) { screen.close(); window = sysmenu::make_window(false, &space, settings.res_in(max)); screen = present::Screen::new(&window); }
+                }
                 sysmenu::Req::Fullscreen => app.opts.fullscreen = !app.opts.fullscreen,
             }
             let _ = std::fs::write(settings_path(), settings.to_text());
             let _ = app.opts.save();
         }
-        app.sys_info = sysmenu::Info { size: settings.size_label(), filter: match settings.filter { Filter::Off => "Off", Filter::Sharp => "Sharp", Filter::Crt => "CRT", Filter::CrtStrong => "CRT Strong" }, full: app.opts.fullscreen };
+        app.sys_info = sysmenu::Info { size: settings.size_label(), res: settings.res_label(space.max(app.opts.fullscreen)), filter: match settings.filter { Filter::Off => "Off", Filter::Sharp => "Sharp", Filter::Crt => "CRT", Filter::CrtStrong => "CRT Strong" }, full: app.opts.fullscreen };
         if app.quit { break; }
         let front = alerts::in_front(&mut window);
         let said = app.social_tick(front);
@@ -3354,6 +3423,7 @@ fn main() {
             }
         }
         if app.hold.is_some() && app.popup.is_none() && app.menu.is_none() && app.confirm.is_none() { app.hold_step(); }
+        app.keep_tick();
         let crt = fit(&window, &settings, &mut app, &mut cv);
         app.route_now = app.route_wanted().map(|q| { let who = app.sel; (q, app.route(who, q)) });
         draw(&app, &mut cv, settings.filter, settings.integer_scale);
@@ -3369,7 +3439,7 @@ fn main() {
                 let _ = std::fs::write(std::path::Path::new(&d).join("map.bin"), m);
             }
         }
-        screen.show(&mut window, &crt, &cv);
+        screen.show(&mut window, &crt, &cv, |w, h| sysmenu::part(w, h, app.opts.fullscreen, settings.res));
         // work that waited for its callout box to be on screen
         if app.callout_box.is_some() && app.callout_since.elapsed() >= callout_min(app.callout_box.unwrap_or(0)) {
             if app.defer_end_turn { app.defer_end_turn = false; app.defer_run = true; app.end_turn(); app.callout_box = None; }

@@ -65,6 +65,8 @@ pub struct OnlineUi {
     pub foe: String,
     /// first row of the list in view
     top: std::cell::Cell<usize>,
+    /// a sentence for the lobby that stays until its box is closed
+    pub notice: Option<String>,
     /// the title picture, drawn behind every online screen
     pub bg: Option<Vec<u32>>,
 }
@@ -74,6 +76,7 @@ fn cfg_path() -> String { format!("{}/.config/ctf-remake-online.txt", crate::hom
 impl OnlineUi {
     /// A status that needs the player's eye (a failure or a refusal); plain progress and counts are not shown.
     pub fn alert(&self) -> Option<&str> {
+        if self.busy.is_none() { if let Some(n) = &self.notice { return Some(n); } }
         let t = self.status.as_str();
         let quiet = t.is_empty() || t.ends_with("...") || t.starts_with("Logged in") || t.contains("game(s)") || t.starts_with("No games yet") || t.starts_with("No open games") || t.contains("open game(s)") || t.starts_with("Open game") || t.starts_with("Joined game") || t.starts_with("Turn sent");
         if quiet || self.busy.is_some() { None } else { Some(t) }
@@ -99,10 +102,11 @@ impl OnlineUi {
         let mut client = Client::new(&server);
         client.token = token.filter(|t| !t.is_empty());
         let screen = if client.token.is_some() { Screen::Lobby } else { Screen::Login };
-        let ui = OnlineUi { prev: None, to_title: false, client, screen, name, password: String::new(), field: 0, games: vec![], sel: 0, opp: String::new(), open: false, open_games: vec![], open_sel: 0, placement: false, sw_rules: true, opts: Options::default(), opts_backup: Options::default(), map: "BADLAND1.MAP".into(), status: String::new(), busy: None, back: Mode::Pass, new_from: Screen::Lobby, foe: String::new(), top: Default::default(), bg: None };
+        let ui = OnlineUi { prev: None, to_title: false, client, screen, name, password: String::new(), field: 0, games: vec![], sel: 0, opp: String::new(), open: false, open_games: vec![], open_sel: 0, placement: false, sw_rules: true, opts: Options::default(), opts_backup: Options::default(), map: "BADLAND1.MAP".into(), status: String::new(), busy: None, back: Mode::Pass, new_from: Screen::Lobby, foe: String::new(), top: Default::default(), notice: None, bg: None };
         if legacy && !ui.client.base.is_empty() { ui.save_cfg(); }
         ui
     }
+    pub fn logged_out(&mut self) { self.client.token = None; self.save_cfg(); self.screen = Screen::Login; }
     fn save_cfg(&self) {
         let _ = std::fs::create_dir_all(format!("{}/.config", crate::home_dir()));
         let _ = std::fs::write(cfg_path(), { let srv = if crate::addrseal::available() { format!("link={}", crate::addrseal::seal(&self.client.base).unwrap_or_default()) } else { format!("server={}", self.client.base) };
@@ -206,7 +210,7 @@ impl App {
         let what = *what;
         self.ui.busy = None;
         match r {
-            Err(e) => { self.ui.status = format!("{what} failed: {e}"); if e.contains("invalid token") { self.ui.client.token = None; self.ui.save_cfg(); self.ui.screen = Screen::Login; } }
+            Err(e) => { self.ui.status = format!("{what} failed: {e}"); if e.contains("invalid token") { self.ui.logged_out(); } }
             Ok(Reply::Token(t)) => {
                 self.ui.client.token = Some(t); self.ui.password.clear(); self.ui.save_cfg();
                 self.ui.screen = Screen::Lobby; self.ui.status = "Logged in".into(); self.refresh_games();
@@ -219,9 +223,13 @@ impl App {
             }
             Ok(Reply::Opened(sum, _)) if Options::decode(&sum.options).rules > ctf_rules::game::RULES_VERSION => { self.ui.status = "This game uses newer rules than this program. Update the client to play it.".into(); }
             Ok(Reply::Opened(sum, _)) if !sum.your_turn => { self.refresh_games(); } // played or ended elsewhere in the meantime
-            Ok(Reply::Opened(sum, data)) => { self.alerts_saw(std::slice::from_ref(&sum)); self.ui.foe = foe_of(&sum, &self.ui.name).clone(); self.social.now(); self.ui.to_title = false; match load_save_with(&self.dir.clone(), &data.turn_file, true, Some(data.terrain.clone()).filter(|t| !t.is_empty()), Some(Options::decode(&sum.options))) {
-                Ok(l) => { self.apply_loaded(l, true); self.rng = ctf_verify::turn_rng(data.seed); self.actions.clear(); self.start_snapshot = None; self.apply_darkness(); self.update_explored(); self.online = Some(Online::Game { id: sum.id }); self.mode = if self.viewer_log.is_empty() { Mode::Play } else { Mode::Playback }; self.msgs.clear(); let n = self.side() + 1; self.msg(format!("Online game {} vs {} - your turn (player {n})", sum.id, if sum.blue == self.ui.name { &sum.red } else { &sum.blue }));
-                    if sum.placement && sum.turn_no <= 2 { let a = if sum.turn_no == 1 { placement::After::SendTurn } else { placement::After::Play }; let s = self.side(); self.begin_placement(vec![s], a); } }
+            Ok(Reply::Opened(sum, data)) => {
+                let (start, done) = self.keep_open(sum.id, sum.turn_no, data.seed, (data.start.clone(), data.actions.clone()));
+                let file = if start.is_empty() { &data.turn_file } else { &start };
+                self.alerts_saw(std::slice::from_ref(&sum)); self.ui.foe = foe_of(&sum, &self.ui.name).clone(); self.social.now(); self.ui.to_title = false; match load_save_with(&self.dir.clone(), file, true, Some(data.terrain.clone()).filter(|t| !t.is_empty()), Some(Options::decode(&sum.options))) {
+                Ok(l) => { self.apply_loaded(l, true); self.rng = ctf_verify::turn_rng(data.seed); self.actions.clear(); self.start_snapshot = Some(start.clone()).filter(|s| !s.is_empty()); self.apply_darkness(); self.update_explored(); self.online = Some(Online::Game { id: sum.id }); self.mode = if self.viewer_log.is_empty() { Mode::Play } else { Mode::Playback }; self.msgs.clear(); let n = self.side() + 1; self.msg(format!("Online game {} vs {} - your turn (player {n})", sum.id, if sum.blue == self.ui.name { &sum.red } else { &sum.blue }));
+                    self.keep_redo(&done);
+                    if sum.placement && sum.turn_no <= 2 && start.is_empty() { let a = if sum.turn_no == 1 { placement::After::SendTurn } else { placement::After::Play }; let s = self.side(); self.begin_placement(vec![s], a); } }
                 Err(e) => self.ui.status = format!("Cannot open that turn: {}", e.replace('\n', " ")),
             } },
             Ok(Reply::Created(id)) => { self.online = None; self.ui.screen = Screen::Lobby; self.ui.status = if self.ui.open { format!("Open game {id} posted - waiting for someone to join") } else { format!("Game {id} created - waiting for your opponent") }; self.refresh_games(); }
@@ -234,7 +242,7 @@ impl App {
             Ok(Reply::Declined) => self.refresh_games(),
             Ok(Reply::Roster(r)) => { self.ui.status.clear(); self.took_roster(r); }
             Ok(Reply::Cancelled) => { self.ui.status = "Open game withdrawn".into(); self.refresh_games(); }
-            Ok(Reply::Sent(_)) => { self.online = None; self.ui.screen = Screen::Lobby; self.ui.status = "Turn sent - waiting for your opponent".into(); self.refresh_games(); }
+            Ok(Reply::Sent(_)) => { if let Some(Online::Game { id }) = self.online { crate::keep::forget(id); } self.online = None; self.ui.screen = Screen::Lobby; self.ui.status = "Turn sent - waiting for your opponent".into(); self.refresh_games(); }
         }
     }
 
@@ -261,6 +269,7 @@ impl App {
         if turn_file && !self.pending.is_empty() { self.viewer_log = self.pending.clone(); }
         let s = self.g.side as usize;
         self.sel = (s * PER_SIDE..(s + 1) * PER_SIDE).find(|&i| self.g.persons[i].status == Status::Free).unwrap_or(s * PER_SIDE);
+        if turn_file { self.mark_last_seen(s); }
         self.apply_darkness(); self.update_explored(); self.center_on(self.sel);
     }
 
@@ -328,6 +337,7 @@ impl App {
     /// Called right after a turn ended in an online game: send the turn file and go to the lobby.
     pub fn send_turn(&mut self) {
         let Some(on) = self.online.clone() else { return };
+        self.keep = None; // (the file stays until the server has the turn)
         let bytes = self.build_save(false);
         let proof = net::Proof { actions: ctf_verify::encode_actions(&self.actions), start: self.start_snapshot.take().unwrap_or_default() };
         self.actions.clear();
@@ -341,7 +351,7 @@ impl App {
 
     /// A left click at screen point (x, y): buttons act like their keys, wells take focus, list rows select (a second click opens).
     pub fn online_click(&mut self, x: i32, y: i32) {
-        if let Some(t) = self.ui.alert() { let n = self.alert_lines(t).len(); if in_rect(box_geometry(n, 1).4[0], (x, y)) { self.ui.status.clear(); } return; }
+        if let Some(t) = self.ui.alert() { let n = self.alert_lines(t).len(); if in_rect(box_geometry(n, 1).4[0], (x, y)) { self.ui.status.clear(); self.ui.notice = None; } return; }
         if self.ui.prev.is_some() { self.ui.prev = None; return; }
         if self.social_box_click((x, y)) { return; }
         let hit = |bx: i32, by: i32, bw: i32, bh: i32| x >= bx && x < bx + bw && y >= by && y < by + bh;
@@ -403,7 +413,7 @@ impl App {
 
     pub fn online_keys(&mut self, keys: &[Key], shift: bool) {
         if self.ui.prev.is_some() { if !keys.is_empty() { self.ui.prev = None; } return; }
-        if self.ui.alert().is_some() { if keys.iter().any(|k| matches!(k, Key::Enter | Key::Space | Key::Escape)) { self.ui.status.clear(); } return; }
+        if self.ui.alert().is_some() { if keys.iter().any(|k| matches!(k, Key::Enter | Key::Space | Key::Escape)) { self.ui.status.clear(); self.ui.notice = None; } return; }
         for &k in keys {
             if matches!(self.ui.screen, Screen::Friends | Screen::Chat) { self.social_keys(k, shift); continue; }
             if k == Key::Escape { if self.ui.screen == Screen::Combos { self.ui.opts = self.ui.opts_backup.clone(); self.ui.screen = Screen::NewGame; } else if self.ui.screen == Screen::NewGame { self.ui.screen = if self.ui.new_from == Screen::Chat && self.social.chat.is_none() { Screen::Friends } else { self.ui.new_from }; self.social.now(); } else if self.ui.screen == Screen::Browse { self.ui.screen = Screen::Lobby; } else { self.leave_online(); } continue; }

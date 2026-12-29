@@ -17,7 +17,7 @@ pub fn run(app: &mut App, dir: &str) {
     let start = app.build_save(false);
     let mut prev = start.clone();
     let mut seed = ctf_verify::seed_from_bytes(&start);
-    let (mut total, mut caps, mut placed) = (0usize, 0usize, 0usize); let mut turns = 0;
+    let (mut total, mut caps, mut placed) = (0usize, 0usize, 0usize); let mut turns = 0; let mut kept = 0;
     let mut pairs: Vec<(usize, usize)> = vec![];
     for turn in 0..8 {
         if turn > 0 {
@@ -71,7 +71,7 @@ pub fn run(app: &mut App, dir: &str) {
         let hits = app.g.flag_hits;
         app.end_turn();
         app.g.flag_hits = hits; // (an online turn keeps these notices for the opponent)
-        let fin = app.build_save(false);
+        let (fin, scroll) = (app.build_save(false), app.scroll);
         let acts = app.actions.clone();
         total += acts.len();
         let enc = ctf_verify::decode_actions(&ctf_verify::encode_actions(&acts)).expect("codec");
@@ -89,10 +89,33 @@ pub fn run(app: &mut App, dir: &str) {
             let fewer = vec![];
             assert!(ctf_verify::verify_turn(&core(&prev), &core(&fin), &terrain, &opts, &fewer, seed).is_err() || enc.is_empty(), "missing actions accepted");
         }
+        // the game closed in the middle of the turn and opened again (twice) gives the very same turn file
+        let won = app.g.winner.is_some();
+        if turn > 0 {
+            for cut in [acts.len() / 3, acts.len()] {
+                app.mode = Mode::Pass;
+                let l = load_save_with(dir, &prev, true, Some(terrain.clone()), Some(opts.clone())).expect("load");
+                app.apply_loaded(l, true); app.rng = ctf_verify::turn_rng(seed); app.actions.clear(); app.apply_darkness(); app.update_explored();
+                app.online = Some(online::Online::Game { id: 0 });
+                app.keep_redo(&acts[..cut]); if app.mode != Mode::Won { app.keep_redo(&acts[cut..]); }
+                if won { assert!(app.g.winner.is_some() && acts.starts_with(&app.actions), "turn {turn}: the win is lost"); app.mode = Mode::Pass; app.won_fill = None; kept += 1; continue; } // (this test plays on after a win, the game does not)
+                assert!(app.actions == acts, "turn {turn}: the moves changed when they were made again");
+                app.popup = None; app.online = None;
+                let hits = app.g.flag_hits; app.end_turn(); app.g.flag_hits = hits; app.scroll = scroll; // (the file also holds where the view stands)
+                let again = app.build_save(false);
+                let bad: Vec<usize> = (0..fin.len().max(again.len())).filter(|&i| fin.get(i) != again.get(i))
+                    // on turn 2 this test itself puts opponents elsewhere: of the caught ones the file keeps the ground they stood on before
+                    .filter(|&i| { let (q, n) = (i.wrapping_sub(31), ctf_formats::save::PERSON_LEN); !(turn == 2 && q % n == 13 && app.g.persons.get(q / n).map_or(false, |p| p.status != Status::Free)) })
+                    // in the dark, the ground lit from where people stood before they were arranged is not lit again: only the view layers at the end of the file show it
+                    .filter(|&i| !(turn == 2 && opts.darkness != [false; 2] && i >= 10850)).collect();
+                if !bad.is_empty() { for &i in bad.iter().take(12) { let q = i as i32 - 31; eprintln!("  byte {i}: person {} offset {}: {:?} {:?}", q / ctf_formats::save::PERSON_LEN as i32, q % ctf_formats::save::PERSON_LEN as i32, fin.get(i), again.get(i)); } eprintln!("REPLAYTEST FAILED turn {turn}: going on after move {cut} of {} gives another file ({} of {} bytes, from {}; lengths {} {})", acts.len(), bad.len(), fin.len(), bad[0], fin.len(), again.len()); std::process::exit(1); }
+                kept += 1;
+            }
+        }
         prev = fin; turns += 1;
-        if app.g.winner.is_some() { break; }
+        if won { break; }
     }
-    eprintln!("REPLAYTEST ok: {turns} turns, {total} actions, {caps} capture actions, {placed} people placed");
+    eprintln!("REPLAYTEST ok: {turns} turns, {total} actions, {caps} capture actions, {placed} people placed, {kept} turns gone on with");
 }
 
 /// `CTF_FOGTEST=1 ctf-client <dir> BADLAND1.MAP 7`: plays turns and checks that the wide picture gives nothing away. Its squares must look exactly as in
@@ -106,7 +129,7 @@ pub fn fog(app: &mut App) {
     };
     let clear = |app: &mut App| { app.popup = None; app.confirm = None; app.menu = None; app.gmap = false; app.step_anim = None; app.anim = None; app.cap_show = None; app.end_ask = false; app.move_dlg = false; app.callout_box = None; app.learn_queue.clear(); app.after_more.clear(); app.title = None; app.ai_playback = false; app.pb_ask = 0; app.pb_resume = false; };
     let mut r = Lcg(0x51); let (mut squares, mut dark, mut moved, mut plays, mut routes) = (0usize, 0usize, 0usize, 0usize, 0usize);
-    let sizes = [(960usize, 540usize), (853, 480), (1146, 480)];
+    let sizes = [(960usize, 540usize), (853, 480), (1146, 480), (1706, 480)];
     for turn in 0..10 {
         clear(app); app.mode = Mode::Play;
         let side = app.side();

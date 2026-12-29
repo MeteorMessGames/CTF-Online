@@ -463,41 +463,45 @@ impl Filter {
     }
 }
 
+/// The resolutions to choose from, besides native.
+pub const RESOLUTIONS: [(u32, u32); 18] = [(640, 480), (800, 600), (1024, 768), (1280, 720), (1280, 960), (1366, 768), (1600, 900), (1600, 1200), (1920, 1080), (1920, 1200), (2560, 1080), (2560, 1440), (2560, 1600), (3440, 1440), (3840, 1600), (3840, 2160), (5120, 1440), (5120, 2160)];
+
 /// Display options as the player sets them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DisplaySettings {
     pub filter: Filter,
     /// Snap the picture to a whole-number scale (black bars) instead of filling the window.
     pub integer_scale: bool,
-    /// 0 = by the window, 1.. = exactly that many times the source when it fits.
-    pub scale: u32,
+    /// The size of the window, or of the picture in fullscreen; None = native, as large as the screen allows.
+    pub res: Option<(u32, u32)>,
     pub threads: usize,
     /// The program draws a picture of the window's own shape (more of the field) instead of 4:3.
     pub wide: bool,
 }
 impl Default for DisplaySettings {
     fn default() -> Self {
-        DisplaySettings { filter: Filter::default(), integer_scale: false, scale: 0, wide: false, threads: std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8) }
+        DisplaySettings { filter: Filter::default(), integer_scale: false, res: None, wide: false, threads: std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8) }
     }
 }
 impl DisplaySettings {
-    /// The picture sizes in order: fill the window, the wide picture, the largest whole scale, then 1x, 2x ... up to `max`, the largest that fits.
-    pub fn step_size(&mut self, dir: i32, max: u32) {
-        let n = 3 + max.min(8) as i32;
-        let now = if self.scale > 0 { 2 + self.scale.min(max.max(1)) as i32 } else if self.wide { 1 } else { 2 * self.integer_scale as i32 };
-        let k = (now + dir).rem_euclid(n);
+    /// The picture sizes in order: fill the window, the wide picture, the largest whole scale.
+    pub fn step_size(&mut self, dir: i32) {
+        let k = (if self.wide { 1 } else { 2 * self.integer_scale as i32 } + dir).rem_euclid(3);
         self.wide = k == 1;
         self.integer_scale = k == 2;
-        self.scale = (k - 2).max(0) as u32;
     }
-    pub fn size_label(&self) -> String {
-        if self.wide { return "Wide".into(); }
-        match (self.scale, self.integer_scale) {
-            (0, false) => "Fill Window".into(),
-            (0, true) => "Whole Number".into(),
-            (k, _) => format!("{k}x"),
-        }
+    pub fn size_label(&self) -> &'static str { if self.wide { "Wide" } else if self.integer_scale { "Whole Number" } else { "Fill Window" } }
+    /// The chosen resolution where it fits into `max`; None = native.
+    pub fn res_in(&self, max: (u32, u32)) -> Option<(u32, u32)> { self.res.filter(|r| r.0 <= max.0 && r.1 <= max.1) }
+    /// Native, then every resolution that fits into `max`: those of the list, and the screen's `own` where the list lacks it.
+    pub fn step_res(&mut self, dir: i32, max: (u32, u32), own: (u32, u32)) {
+        let mut fit: Vec<_> = RESOLUTIONS.into_iter().chain([own]).filter(|r| r.0 <= max.0 && r.1 <= max.1).collect();
+        fit.sort(); fit.dedup();
+        let now = self.res_in(max).and_then(|r| fit.iter().position(|f| *f == r)).map_or(0, |i| i as i32 + 1);
+        let k = (now + dir).rem_euclid(fit.len() as i32 + 1);
+        self.res = if k == 0 { None } else { Some(fit[k as usize - 1]) };
     }
+    pub fn res_label(&self, max: (u32, u32)) -> String { self.res_in(max).map_or("Native".into(), |r| format!("{} x {}", r.0, r.1)) }
     pub fn to_crt(&self) -> Crt {
         let (style, look) = match self.filter {
             Filter::Off => (Style::Plain, Look::NORMAL),
@@ -507,11 +511,11 @@ impl DisplaySettings {
         };
         // plain pixels always snap to whole scales: fractional nearest-neighbour looks uneven
         let integer = self.integer_scale || self.filter == Filter::Off;
-        Crt { look, style, par: 1.0, integer, scale: self.scale, threads: self.threads }
+        Crt { look, style, par: 1.0, integer, scale: 0, threads: self.threads }
     }
     /// `filter=crt\ninteger_scale=false\n` (simple, hand-editable).
     pub fn to_text(&self) -> String {
-        format!("filter={}\ninteger_scale={}\nscale={}\nwide={}\n", self.filter.name(), self.integer_scale, self.scale, self.wide)
+        format!("filter={}\ninteger_scale={}\nresolution={}\nwide={}\n", self.filter.name(), self.integer_scale, self.res.map_or("native".into(), |r| format!("{}x{}", r.0, r.1)), self.wide)
     }
     /// Unknown keys and bad values are ignored; missing keys keep their defaults.
     pub fn from_text(text: &str) -> DisplaySettings {
@@ -524,11 +528,9 @@ impl DisplaySettings {
                             d.filter = f
                         }
                     }
-                    "scale" => {
-                        if let Ok(k) = v.trim().parse::<u32>() {
-                            d.scale = k.min(8)
-                        }
-                    }
+                    // (up to 0.9.33: exactly 1x, 2x)
+                    "scale" => d.res = d.res.or(match v.trim() { "1" => Some((640, 480)), "2" => Some((1280, 960)), _ => None }),
+                    "resolution" => d.res = v.trim().split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).filter(|r| (640..=16384).contains(&r.0) && (480..=16384).contains(&r.1)),
                     "wide" => d.wide = v.trim() == "true",
                     "integer_scale" => {
                         if let Ok(b) = v.trim().parse() {
@@ -550,17 +552,20 @@ mod size_tests {
     fn sizes_go_round_and_are_kept() {
         let mut d = DisplaySettings::default();
         let mut seen = vec![];
-        for _ in 0..6 {
-            seen.push(d.size_label());
-            assert_eq!(DisplaySettings::from_text(&d.to_text()), d);
-            d.step_size(1, 2);
+        for _ in 0..4 { seen.push(d.size_label()); assert_eq!(DisplaySettings::from_text(&d.to_text()), d); d.step_size(1); }
+        assert_eq!(seen, ["Fill Window", "Wide", "Whole Number", "Fill Window"]);
+        let (mut d, mut seen) = (DisplaySettings::default(), vec![]);
+        for _ in 0..7 { seen.push(d.res_label((1300, 960))); assert_eq!(DisplaySettings::from_text(&d.to_text()), d); d.step_res(1, (1300, 960), (1920, 1080)); }
+        assert_eq!(seen, ["Native", "640 x 480", "800 x 600", "1024 x 768", "1280 x 720", "1280 x 960", "Native"]);
+        // one that does not fit here counts as native, but stays chosen until it is changed
+        let mut d = DisplaySettings { res: Some((1920, 1080)), ..Default::default() };
+        assert_eq!((d.res_label((1300, 960)), d.res_label((1920, 1080))), ("Native".to_string(), "1920 x 1080".to_string()));
+        d.step_res(-1, (1300, 960), (1920, 1080)); assert_eq!(d.res, Some((1280, 960)));
+        // an ultrawide screen: its own size is there once, one the list does not know as well
+        for (own, last) in [((3440, 1440), "3440 x 1440"), ((3840, 1080), "3840 x 1080"), ((1680, 1050), "1680 x 1050"), ((5120, 1440), "5120 x 1440")] {
+            let mut d = DisplaySettings::default(); d.step_res(-1, own, own); assert_eq!(d.res_label(own), last); assert_eq!(DisplaySettings::from_text(&d.to_text()), d); d.step_res(1, own, own); assert_eq!(d.res, None);
         }
-        assert_eq!(seen, ["Fill Window", "Wide", "Whole Number", "1x", "2x", "Fill Window"]);
-        let mut d = DisplaySettings::default();
-        d.step_size(-1, 3);
-        assert_eq!(d.scale, 3);
-        assert_eq!(d.to_crt().fit_rect(1920, 1440, 640, 480), Rect { x0: 0, y0: 0, w: 1920, h: 1440 });
-        d.step_size(-1, 3);
-        assert_eq!(d.to_crt().fit_rect(1920, 1440, 640, 480), Rect { x0: 320, y0: 240, w: 1280, h: 960 });
+        assert_eq!(DisplaySettings::from_text("scale=2").res, Some((1280, 960)));
+        assert_eq!(DisplaySettings::from_text("scale=0\nresolution=7x9").res, None);
     }
 }

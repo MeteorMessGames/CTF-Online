@@ -89,10 +89,10 @@ impl Gl {
         if ok { self.src = (w, h); }
         ok
     }
-    /// Draw `src` into the back buffer of the `dw` x `dh` window. False when something went wrong: use the CPU filter from then on.
-    pub fn draw(&mut self, crt: &Crt, dw: usize, dh: usize, src: &[u32], sw: usize, sh: usize) -> bool {
+    /// Draw `src` into the part (left, top, width, height) of the `dw` x `dh` window's back buffer; the rest is black. False when something went wrong: use the CPU filter from then on.
+    pub fn draw(&mut self, crt: &Crt, dw: usize, dh: usize, part: (usize, usize, usize, usize), src: &[u32], sw: usize, sh: usize) -> bool {
         assert_eq!(src.len(), sw * sh);
-        let r = crt.fit_rect(dw as i32, dh as i32, sw as i32, sh as i32);
+        let mut r = crt.fit_rect(part.2 as i32, part.3 as i32, sw as i32, sh as i32); r.x0 += part.0 as i32; r.y0 += part.1 as i32;
         unsafe {
             if !self.ctx.current() { return false; }
             (self.f.ActiveTexture)(TEX0);

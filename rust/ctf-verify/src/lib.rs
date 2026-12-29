@@ -127,6 +127,8 @@ pub enum Action {
 const DIRS: [Dir; 8] = [Dir::N, Dir::NE, Dir::E, Dir::SE, Dir::S, Dir::SW, Dir::W, Dir::NW];
 pub fn dir_index(d: Dir) -> u8 { DIRS.iter().position(|&x| x == d).unwrap() as u8 }
 
+pub fn dir_of(i: u8) -> Dir { DIRS[i as usize % 8] }
+
 pub fn encode_actions(a: &[Action]) -> Vec<u8> {
     let mut v = vec![];
     for x in a {

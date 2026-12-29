@@ -49,7 +49,8 @@ pub struct Ask { pub idle: bool, pub secs: u64, pub hidden: Option<bool>, pub ch
 pub struct Proof { pub actions: Vec<u8>, pub start: Vec<u8> }
 
 /// An opened game: the current turn file, the game's terrain and the seed for this turn's random events.
-pub struct GameData { pub turn_file: Vec<u8>, pub terrain: Vec<u8>, pub seed: u32 }
+/// `start` and `actions`: what the player already did this turn (see keep.rs).
+pub struct GameData { pub turn_file: Vec<u8>, pub terrain: Vec<u8>, pub seed: u32, pub start: Vec<u8>, pub actions: Vec<u8> }
 
 #[derive(Clone)]
 pub struct Client {
@@ -111,8 +112,10 @@ impl Client {
         let v = self.call("GET", &format!("/games/{id}"), None)?;
         let blob = STANDARD.decode(v["state_b64"].as_str().unwrap_or("")).map_err(|_| "bad turn file in reply".to_string())?;
         let terrain = STANDARD.decode(v["terrain_b64"].as_str().unwrap_or("")).map_err(|_| "bad map in reply".to_string())?;
+        let kept = |k: &str| STANDARD.decode(v[k].as_str().unwrap_or("")).map_err(|_| "bad moves in reply".to_string());
+        let (start, actions) = (kept("start_b64")?, kept("actions_b64")?);
         let seed = v["seed"].as_u64().unwrap_or(0) as u32;
-        Ok((serde_json::from_value(v).map_err(|e| format!("bad reply: {e}"))?, GameData { turn_file: blob, terrain, seed }))
+        Ok((serde_json::from_value(v).map_err(|e| format!("bad reply: {e}"))?, GameData { turn_file: blob, terrain, seed, start, actions }))
     }
     pub fn create_game(&self, opponent: &str, turn_file: &[u8], placement: bool, options: &str, proof: &Proof, terrain: &[u8]) -> Result<i64, String> {
         let v = self.call("POST", "/games", Some(json!({"opponent": opponent, "state_b64": STANDARD.encode(turn_file), "placement": placement, "options": options,
@@ -137,6 +140,11 @@ impl Client {
     pub fn say(&self, to: &str, text: &str) -> Result<Msg, String> { serde_json::from_value(self.call("POST", &format!("/chat/{to}"), Some(json!({"text": text})))?).map_err(|e| format!("bad reply: {e}")) }
     pub fn older(&self, with: &str, before: i64) -> Result<ChatNews, String> { serde_json::from_value(self.call("GET", &format!("/chat/{with}?before={before}"), None)?).map_err(|e| format!("bad reply: {e}")) }
     pub fn cancel_game(&self, id: i64) -> Result<(), String> { self.call("POST", &format!("/games/{id}/cancel"), None).map(|_| ()) }
+    /// Report moves of the turn being played; `at` = how many the server already has. Answers with how many it has now.
+    pub fn save_progress(&self, id: i64, turn: i64, at: usize, actions: &[u8], start: &[u8]) -> Result<usize, String> {
+        let v = self.call("POST", &format!("/games/{id}/progress"), Some(json!({"turn_no": turn, "at": at, "actions_b64": STANDARD.encode(actions), "start_b64": STANDARD.encode(start)})))?;
+        v.as_u64().map(|n| n as usize).ok_or_else(|| "bad reply".to_string())
+    }
     pub fn submit_turn(&self, id: i64, turn_file: &[u8], proof: &Proof) -> Result<GameSummary, String> {
         let v = self.call("POST", &format!("/games/{id}/turn"), Some(json!({"state_b64": STANDARD.encode(turn_file),
             "start_b64": if proof.start.is_empty() { String::new() } else { STANDARD.encode(&proof.start) }, "actions_b64": STANDARD.encode(&proof.actions)})))?;

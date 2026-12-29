@@ -378,7 +378,8 @@ impl App {
     fn invite(&mut self, name: String) { self.ui.new_from = self.ui.screen; self.ui.screen = Screen::NewGame; self.ui.open = false; self.ui.opp = name; }
     pub fn friend_act(&mut self, what: &'static str, act: &'static str, name: String) {
         let c = self.ui.client.clone();
-        self.start(what, move || c.friend(act, &name), online::Reply::Roster);
+        // the answer comes within a moment: the box with `what` stays long enough to be read
+        self.start(what, move || { let t0 = std::time::Instant::now(); let r = c.friend(act, &name); std::thread::sleep(std::time::Duration::from_millis(1500).saturating_sub(t0.elapsed())); r }, online::Reply::Roster);
     }
     /// The server's list, after something was done to it.
     pub fn took_roster(&mut self, r: Roster) {

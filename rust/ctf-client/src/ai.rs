@@ -185,7 +185,7 @@ impl App {
     fn ai_trial_cost(&self, pos: (i32, i32), stance: u8, mp: i32, to: (i32, i32), cost: i32) -> i32 {
         let side = self.side();
         if self.g.opts.rules >= 3 && cost > mp { return 100; }
-        if self.g.person_at(to.0, to.1).is_none() { return cost; }
+        if self.g.person_at(to.0, to.1).is_none() && !(self.g.opts.rules >= 4 && to == self.g.flags[side]) { return cost; }
         let rem = mp - cost;
         let mut best = i32::MAX;
         for (er, ec) in [(-1, -1), (-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1)] {
@@ -306,6 +306,7 @@ impl App {
     /// Routine 0x11227: change a person's stance; costs one point when it changes, and the new view is uncovered.
     fn ai_stance(&mut self, i: usize, st: u8) {
         if !self.g.set_stance(i, st) { return; }
+        self.log_stance(i);
         self.update_explored();
     }
 
@@ -505,7 +506,7 @@ impl App {
         let side = self.side();
         let (row, col) = (self.g.persons[i].row, self.g.persons[i].col);
         let stacked = (0..self.g.persons.len()).any(|o| o != i && self.g.persons[o].status == Status::Free && self.g.persons[o].row == row && self.g.persons[o].col == col);
-        if !stacked { return; }
+        if !stacked && !(self.g.opts.rules >= 4 && (row, col) == self.g.flags[side]) { return; }
         const DC: [i32; 8] = [-1, 0, 1, 1, 1, 0, -1, -1];
         const DR: [i32; 8] = [-1, -1, -1, 0, 1, 1, 1, 0];
         let step = if row >= 50 { -1 } else { 1 };

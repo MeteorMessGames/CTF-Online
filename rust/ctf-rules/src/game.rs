@@ -37,11 +37,17 @@ pub struct Person {
     pub home: (i32, i32),    // where a captured person is returned to
 }
 
+/// Why a step onto the flag or a capture is refused (message 103).
+pub const MUST_RUN: &str = "must be running to capture";
+
 /// Rules version of the engine. An online game is stamped with this number when it is created and is played to the end under
 /// exactly those rules, whatever newer client or server later opens it: a rule change that could alter the outcome of a move
 /// already made must be gated on `opts.rules >= N` and ship together with a bump of this constant.
 /// Version 1 = every game created before versions existed (no `rules=` key in the stored options).
-pub const RULES_VERSION: u8 = 3;
+/// Version 4: only a runner takes the flag, a capture needs the points its square costs (not always 3), nobody stays on his own flag, and a captor on a
+/// shared square steps aside (all measured in the original).
+/// Version 5: same rules; the client keeps every move of an online turn on the server (older programs, which do not, cannot open such a game).
+pub const RULES_VERSION: u8 = 5;
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -272,6 +278,11 @@ impl Game {
         let standing = self.persons[p].stance == 0;
         let cost = step_cost_rs(self.opts.shareware, if standing { 3 } else { self.persons[p].stance }, class) as i32;
         if self.persons[p].mp < cost + standing as i32 { return Event::NoPoints { person: p }; }
+        // rules >= 4: the flag is only taken running, otherwise the step is refused and nothing is spent; the own flag is passed like an occupied square
+        if self.opts.rules >= 4 {
+            if (nr, nc) == self.flags[1 - self.side as usize] && !standing && self.persons[p].stance != 3 { return Event::Illegal(MUST_RUN); }
+            stacked |= (nr, nc) == self.flags[self.side as usize];
+        }
         if stacked && !self.can_leave_again(p, nr, nc, if standing { 3 } else { self.persons[p].stance }, self.persons[p].mp - standing as i32 - cost) {
             return Event::Illegal("Not enough movement points to move off of the person you want to move on top of.");
         }
@@ -295,12 +306,15 @@ impl Game {
             if self.person_at(r, c).is_some() || self.flags.contains(&(r, c)) { continue; }
             best = best.min(cost_of(r, c));
         }
-        best <= left || cost_of(self.persons[p].row, self.persons[p].col) <= left
+        // (rules >= 4: from a shared square there is no way back)
+        best <= left || !(self.opts.rules >= 4 && self.stacked(p)) && cost_of(self.persons[p].row, self.persons[p].col) <= left
     }
 
     /// Whether another person stands on `p`'s square (the original's stacked state, DS:0x100D: the person must move off before anything else works).
+    /// Rules >= 4: the own flag's square counts as well.
     pub fn stacked(&self, p: usize) -> bool {
         let me = &self.persons[p];
+        if self.opts.rules >= 4 && (me.row, me.col) == self.flags[self.side_of(p) as usize] { return true; }
         (0..self.persons.len()).any(|o| o != p && matches!(self.persons[o].status, Status::Free | Status::Jailed) && self.persons[o].row == me.row && self.persons[o].col == me.col)
     }
 
@@ -352,12 +366,18 @@ impl Game {
         capture_percent_rs(self.opts.shareware, at.mp.max(0) as u32, self.opts.capture_pct[self.side as usize], at.attrs.agility as u32, df.attrs.agility as u32, df.failed_attempts)
     }
 
+    /// The points `a` needs left to try a capture of `d`: what running onto his square costs (rules >= 4); older rules always ask 3.
+    pub fn capture_need(&self, a: usize, d: usize) -> i32 {
+        if self.opts.rules < 4 { return 3; }
+        let stance = if self.persons[a].stance == 0 { 3 } else { self.persons[a].stance };
+        step_cost_rs(self.opts.shareware, stance, move_class(self.tile(self.persons[d].row, self.persons[d].col)).clamp(1, 3)) as i32
+    }
+
     pub fn capture(&mut self, a: usize, d: usize, rng: &mut dyn Rng) -> Event {
         if self.side_of(a) != self.side || self.side_of(d) == self.side { return Event::Illegal("bad pair"); }
         let (at, df) = (&self.persons[a], &self.persons[d]);
-        if at.stance != 3 { return Event::Illegal("must be running to capture"); }
-        // Observed live: with 1 or 2 movement points the game shows no capture dialog at all (3 points does).
-        if at.mp < 3 { return Event::Illegal("no movement points left"); }
+        if at.stance != 3 { return Event::Illegal(MUST_RUN); }
+        if at.mp < self.capture_need(a, d) { return Event::Illegal("no movement points left"); }
         if df.status != Status::Free { return Event::Illegal("already a prisoner"); }
         if !self.on_side(self.side, df.col) { return Event::Illegal("can't capture on enemy side"); }
         if (at.row - df.row).abs().max((at.col - df.col).abs()) != 1 { return Event::Illegal("not adjacent"); }
@@ -390,12 +410,11 @@ impl Game {
     /// A captor who stands on somebody else's square is moved off it after the try, won or lost (full game file 0x1F16F + 0x23658, shareware v1.4
     /// 0x1C5F7 + 0x1C6B1): to the first free square around the victim, looking from the captor's own direction one step clockwise, one
     /// counter-clockwise, two clockwise ...; with none free the same around the squares next to the victim towards the dividing line.
-    /// Checked against the running shareware. The full game gets it with rules version 4 (running online games replay with version 3).
+    /// Checked against the running shareware. The full game has it from rules version 4 on (measured there too).
     fn step_aside_after_capture(&mut self, a: usize, victim: (i32, i32)) {
         if !self.opts.shareware && self.opts.rules < 4 { return; }
         let at = (self.persons[a].row, self.persons[a].col);
-        let shared = (0..self.persons.len()).any(|i| i != a && matches!(self.persons[i].status, Status::Free | Status::Jailed) && (self.persons[i].row, self.persons[i].col) == at);
-        if !shared { return; }
+        if !self.stacked(a) { return; }
         const AROUND: [(i32, i32); 8] = [(-1, -1), (-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1)]; // (row, col), clockwise from the top left
         let from = ((at.0 - victim.0).signum(), (at.1 - victim.1).signum());
         let Some(k0) = AROUND.iter().position(|&d| d == from) else { return };
@@ -644,7 +663,7 @@ mod tests {
     #[test]
     fn captor_on_a_shared_square_steps_aside() {
         let at = Attrs { agility: 1, movement: 1, stealth: 1, vision: 1 };
-        for (opts, want) in [(Options::shareware(), (73, 42)), (Options::default(), (73, 43))] {
+        for (opts, want) in [(Options::shareware(), (73, 42)), (Options { rules: 3, ..Options::default() }, (73, 43)), (Options::default(), (73, 42))] {
             for roll in [0, 99] {   // won and lost
                 let put = |r: i32, c: i32| Person { row: r, col: c, ..mk(at) };
                 let persons = vec![put(73, 43), put(73, 43), put(72, 43), put(90, 150)];
@@ -828,6 +847,53 @@ mod tests {
         g.persons[0].row = 20; g.persons[0].col = 20; g.persons[1].row = 20; g.persons[1].col = 21;
         g.persons[2].row = 5; g.persons[2].col = 150; g.persons[3].row = 6; g.persons[3].col = 150;
         g
+    }
+    #[test]
+    fn flag_only_for_a_runner_v4() {
+        for (rules, stance, taken) in [(3, 2, true), (3, 1, true), (4, 2, false), (4, 1, false), (4, 3, true), (4, 0, true)] {
+            let mut g = mates(rules);
+            g.persons[0].col = 129; g.flags[1] = (20, 130); g.persons[0].stance = stance; g.persons[0].mp = 20;
+            let ev = g.step(0, Dir::E);
+            assert_eq!(matches!(ev, Event::FlagCaptured { .. }), taken, "rules {rules} stance {stance}: {ev:?}");
+            if !taken { assert_eq!(ev, Event::Illegal(MUST_RUN)); assert_eq!((g.persons[0].col, g.persons[0].mp, g.persons[0].stance), (129, 20, stance)); }
+        }
+    }
+    #[test]
+    fn nobody_stays_on_his_own_flag_v4() {
+        for rules in [3, 4] {
+            let mut g = mates(rules);
+            g.persons[1].row = 60; g.flags[0] = (20, 21); g.persons[0].mp = 1;
+            // one point: enough to get there, not to leave again
+            let ev = g.step(0, Dir::E);
+            assert_eq!(matches!(ev, Event::Moved { .. }), rules < 4, "{ev:?}");
+            if rules == 4 { assert!(matches!(ev, Event::Illegal(_))); assert_eq!((g.persons[0].col, g.persons[0].mp), (20, 1)); }
+            g.persons[0].col = 20; g.persons[0].mp = 5;
+            assert!(matches!(g.step(0, Dir::E), Event::Moved { .. }));
+            assert_eq!(g.stacked(0), rules == 4);
+            assert!(matches!(g.step(0, Dir::E), Event::Moved { .. }));
+            assert!(!g.stacked(0));
+        }
+    }
+    #[test]
+    fn capture_costs_what_the_square_costs_v4() {
+        for (rules, tile, mp, ok) in [(3, 46, 2, false), (3, 46, 3, true), (4, 46, 0, false), (4, 46, 1, true), (4, 22, 2, false), (4, 22, 3, true)] {
+            let mut g = mates(rules);
+            g.persons[1].row = 60; g.persons[2].row = 20; g.persons[2].col = 21; g.persons[0].mp = mp; g.persons[0].stance = 3;
+            g.terrain[(21 * ROWS + 20) as usize] = tile;
+            let ev = g.capture(0, 2, &mut Lcg(5));
+            assert_eq!(matches!(ev, Event::Captured { .. } | Event::CaptureFailed { .. }), ok, "rules {rules} tile {tile} mp {mp}: {ev:?}");
+            assert_eq!((g.persons[0].row, g.persons[0].col), (20, 20)); // nobody shares his square: he stays
+        }
+    }
+    #[test]
+    fn a_captor_on_a_shared_square_steps_aside_v4() {
+        for rules in [3, 4] {
+            let mut g = mates(rules);
+            g.persons[1].col = 20; g.persons[2].row = 20; g.persons[2].col = 19; g.persons[0].mp = 9; g.persons[0].stance = 3;
+            assert!(!matches!(g.capture(0, 2, &mut Lcg(5)), Event::Illegal(_)));
+            assert_eq!(g.stacked(0), rules < 4);
+            if rules == 4 { assert_eq!((g.persons[0].row, g.persons[0].col), (21, 20)); } // as measured in the original (40,141 -> 41,141 beside a victim at 40,140)
+        }
     }
     #[test]
     fn stepping_onto_a_teammate() {

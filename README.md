@@ -46,6 +46,7 @@ The yellow frame is what Classic shows. **Picture Size: Wide** fills a wide scre
 Press `Esc` for the Game Menu.
 
 - **Picture Size: Wide** for the wide picture
+- **Resolution** for the size of the window or picture, up to ultrawide
 - **Controls: Modern** for click-to-move and the End Turn button
 - **Scroll Speed** for the screen edges
 - **Turn Alerts** for off, banner, or banner and desktop
@@ -92,7 +93,7 @@ The shareware version 1.4 has one map, and needs `CAPTURE.EXE` and `CAPTURE.BIN`
 <details>
 <summary><b>How does online play work?</b></summary>
 
-You play your turn, and End Turn sends it to our master server. Your opponent then watches a replay of what they could see, and plays theirs. Every turn is checked by replaying it against the rules, so a doctored turn is refused.
+You play your turn, and End Turn sends it to our master server. Your opponent then watches a replay of what they could see, and plays theirs. Every turn is checked by replaying it against the rules, so a doctored turn is refused. Every move counts as soon as it is made, so closing the game does not take one back.
 
 </details>
 

@@ -1,31 +1,32 @@
-//! The Esc menu: picture size, filter, fullscreen, volume, sound, controls, scroll speed and quit, in the look of the game's own boxes. (The original has no such
+//! The Esc menu: picture size, resolution, filter, fullscreen, volume, sound, controls, scroll speed and quit, in the look of the game's own boxes. (The original has no such
 //! menu; it was a DOS program.) Esc opens it on the title screen and while playing, F12 on the online screens too; Esc or F12 closes it.
 use super::*;
 
 #[derive(Default, Clone)]
-pub struct Info { pub size: String, pub filter: &'static str, pub full: bool }
+pub struct Info { pub size: &'static str, pub res: String, pub filter: &'static str, pub full: bool }
 #[derive(Clone, Copy, PartialEq)]
-pub enum Req { Size(i32), Filter(i32), Fullscreen }
+pub enum Req { Size(i32), Res(i32), Filter(i32), Fullscreen }
 
 // the rows in the order the arrow keys take them; Resume and Quit are the two buttons at the bottom
-const SIZE: usize = 0; const FILTER: usize = 1; const FULL: usize = 2; const VOLUME: usize = 3; const SOUND: usize = 4; const CONTROLS: usize = 5; const SCROLL: usize = 6; const ALERTS: usize = 7; const RESUME: usize = 8; const QUIT: usize = 9;
-const LABELS: [&str; 8] = ["Picture Size", "Filter", "Fullscreen", "Volume", "Sound", "Controls", "Scroll Speed", "Turn Alerts"];
-const X: i32 = 150; const Y: i32 = 24; const W_: i32 = 340; const H_: i32 = 432;
+const SIZE: usize = 0; const RES: usize = 1; const FILTER: usize = 2; const FULL: usize = 3; const VOLUME: usize = 4; const SOUND: usize = 5; const CONTROLS: usize = 6; const SCROLL: usize = 7; const ALERTS: usize = 8; const RESUME: usize = 9; const QUIT: usize = 10;
+const ROWS_: usize = RESUME;
+const LABELS: [&str; ROWS_] = ["Picture Size", "Resolution", "Filter", "Fullscreen", "Volume", "Sound", "Controls", "Scroll Speed", "Turn Alerts"];
+const X: i32 = 150; const Y: i32 = 6; const W_: i32 = 340; const H_: i32 = 467;
 const PX: i32 = X + 24; const PY: i32 = Y + 44; const PW: i32 = W_ - 48; const RH: i32 = 35;
 const VX: i32 = PX + 120; const VW: i32 = PW - 134; // where a row's value stands
 const TRACK: (i32, i32) = (VX + 6, 104); // the sliders: x, width
-const BTN_RESUME: (i32, i32, i32, i32) = (X + 60, Y + H_ - 62, 90, 44);
-const BTN_QUIT: (i32, i32, i32, i32) = (X + W_ - 150, Y + H_ - 62, 90, 44);
+const BTN_RESUME: (i32, i32, i32, i32) = (X + 60, Y + H_ - 58, 90, 44);
+const BTN_QUIT: (i32, i32, i32, i32) = (X + W_ - 150, Y + H_ - 58, 90, 44);
 fn row_y(i: usize) -> i32 { PY + 8 + RH * i as i32 }
 fn arrow_box(i: usize, left: bool) -> (i32, i32, i32, i32) { (if left { VX } else { VX + VW - 18 }, row_y(i) + 10, 18, 18) }
 
 pub fn draw(app: &App, cv: &mut Canvas) {
     let Some(sel) = app.sys else { return };
-    let sel = (0..8).find(|&i| online::tapped((PX + 6, row_y(i), PW - 12, RH))).unwrap_or(sel);
+    let sel = (0..ROWS_).find(|&i| online::tapped((PX + 6, row_y(i), PW - 12, RH))).unwrap_or(sel);
     online::dialog(app, cv, X, Y, W_, H_, "Game Menu");
-    let ph = 8 * RH + 16;
+    let ph = ROWS_ as i32 * RH + 16;
     cv.rect(PX, PY, PW, ph, online::PINK); online::bevel(cv, PX, PY, PW, ph, false);
-    let vals = [app.sys_info.size.clone(), app.sys_info.filter.to_string(), if app.sys_info.full { "On" } else { "Off" }.to_string(), format!("{}%", app.opts.volume),
+    let vals = [app.sys_info.size.to_string(), app.sys_info.res.clone(), app.sys_info.filter.to_string(), if app.sys_info.full { "On" } else { "Off" }.to_string(), format!("{}%", app.opts.volume),
         ["PC Speaker", "Soundblaster", "Off"][app.opts.sound as usize % 3].to_string(), if app.opts.modern { "Modern" } else { "Original" }.to_string(), String::new(), alerts::NAMES[app.opts.alerts as usize % 3].to_string()];
     for (i, t) in vals.iter().enumerate() {
         let (y, on) = (row_y(i), sel == i);
@@ -56,6 +57,7 @@ impl App {
     fn sys_do(&mut self, i: usize, dir: i32) {
         match i {
             SIZE => { self.sys_req = Some(Req::Size(dir)); self.sfx(sound::Sfx::Click); }
+            RES => { self.sys_req = Some(Req::Res(dir)); self.sfx(sound::Sfx::Click); }
             FILTER => { self.sys_req = Some(Req::Filter(dir)); self.sfx(sound::Sfx::Click); }
             FULL => { self.sys_req = Some(Req::Fullscreen); self.sfx(sound::Sfx::Click); }
             VOLUME => { self.opts.volume = (self.opts.volume as i32 + dir * 5).clamp(0, 100) as u8; self.apply_volume(); }
@@ -82,7 +84,7 @@ impl App {
                 Key::Escape | Key::F12 => { self.sys = None; self.sys_drag = false; return; }
                 Key::Up => self.sys = Some(match s { SIZE => RESUME, RESUME | QUIT => ALERTS, _ => s - 1 }),
                 Key::Down => self.sys = Some(match s { RESUME | QUIT => SIZE, _ => s + 1 }),
-                Key::Tab => self.sys = Some((s + 1) % 10),
+                Key::Tab => self.sys = Some((s + 1) % (QUIT + 1)),
                 Key::Left | Key::Right if s >= RESUME => self.sys = Some(RESUME + QUIT - s),
                 Key::Left => self.sys_do(s, -1),
                 Key::Right | Key::Enter | Key::NumPadEnter | Key::Space => self.sys_do(s, 1),
@@ -93,7 +95,7 @@ impl App {
         if press {
             if online::in_rect(BTN_RESUME, p) { self.sys_do(RESUME, 1); return; }
             if online::in_rect(BTN_QUIT, p) { self.sys_do(QUIT, 1); return; }
-            for i in 0..8 {
+            for i in 0..ROWS_ {
                 if !online::in_rect((PX + 6, row_y(i), PW - 12, RH), p) { continue; }
                 self.sys = Some(i);
                 if i == VOLUME || i == SCROLL { self.sys_drag = p.0 >= TRACK.0 - 8 && p.0 < TRACK.0 + TRACK.1 + 8; }
@@ -144,67 +146,135 @@ pub fn prefer_x11() {
 #[cfg(windows)]
 pub fn prefer_x11() {}
 
-const FULL_SIZE: (usize, usize) = (1280, 960);
-/// The picture's size in a new window: 2x, or the largest 4:3 size the room on the screen allows. Windows cuts a window that is larger than
-/// the screen without the window library noticing, and then the pointer is taken for somewhere else than it is.
-fn fit_window(w: i32, h: i32) -> (usize, usize) {
-    if w >= FULL_SIZE.0 as i32 && h >= FULL_SIZE.1 as i32 { return FULL_SIZE; }
-    let n = (w / 4).min(h / 3).clamp(80, 320) as usize;
-    (4 * n, 3 * n)
-}
-/// Where a window can stand (left, top) and the room for the picture inside its frame (width, height): the screen without the taskbar.
+/// Windows stretches the windows of programs that do not know about its scaling; then a resolution would not be the screen's own pixels.
 #[cfg(windows)]
-fn window_room() -> Option<(i32, i32, i32, i32)> {
-    extern "system" {
-        fn SystemParametersInfoW(action: u32, n: u32, out: *mut [i32; 4], flags: u32) -> i32;
-        fn AdjustWindowRect(r: *mut [i32; 4], style: u32, menu: i32) -> i32;
-    }
-    let (mut a, mut f) = ([0i32; 4], [0i32; 4]); // left, top, right, bottom
-    // 0x30 = the work area, 0xCF0000 = a window with title bar and sizing frame
-    if unsafe { SystemParametersInfoW(0x30, 0, &mut a, 0) == 0 || AdjustWindowRect(&mut f, 0xCF_0000, 0) == 0 } { return None; }
-    let r = (a[0], a[1], a[2] - a[0] - (f[2] - f[0]), a[3] - a[1] - (f[3] - f[1]));
+pub fn real_pixels() { extern "system" { fn SetProcessDPIAware() -> i32; } unsafe { SetProcessDPIAware(); } }
+#[cfg(not(windows))]
+pub fn real_pixels() {}
+
+/// left, top, width, height
+type Area = (i32, i32, i32, i32);
+/// The main screen, and the room for the picture of a window on it (without the taskbar and the window's frame).
+#[derive(Clone, Copy, Debug)]
+pub struct Space { screen: Area, room: Area }
+impl Space {
+    pub fn now() -> Space { let screen = screen_area(); Space { screen, room: window_room(screen).unwrap_or(screen) } }
+    /// The largest picture there is room for.
+    pub fn max(&self, full: bool) -> (u32, u32) { let a = if full { self.screen } else { self.room }; (a.2 as u32, a.3 as u32) }
+    /// Where the window's picture stands: in the middle of the room; native takes all of it.
+    fn window(&self, res: Option<(u32, u32)>) -> Area { let (x, y, w, h) = self.room; let (a, b) = res.map_or((w, h), |r| (r.0 as i32, r.1 as i32)); (x + (w - a) / 2, y + (h - b) / 2, a, b) }
+}
+/// The part of a `dw` x `dh` window that the picture gets: all of it, or in fullscreen the chosen resolution in the middle.
+pub fn part(dw: usize, dh: usize, full: bool, res: Option<(u32, u32)>) -> (usize, usize, usize, usize) {
+    match res { Some((w, h)) if full && w as usize <= dw && h as usize <= dh => ((dw - w as usize) / 2, (dh - h as usize) / 2, w as usize, h as usize), _ => (0, 0, dw, dh) }
+}
+
+/// (Windows positions the frame, whose left and top edges are this much outside the picture.)
+#[cfg(windows)]
+fn frame() -> Option<[i32; 4]> {
+    extern "system" { fn AdjustWindowRect(r: *mut [i32; 4], style: u32, menu: i32) -> i32; }
+    let mut f = [0i32; 4]; // left, top, right, bottom; 0xCF0000 = a window with title bar and sizing frame
+    (unsafe { AdjustWindowRect(&mut f, 0xCF_0000, 0) } != 0).then_some(f)
+}
+#[cfg(windows)]
+fn window_room(_: Area) -> Option<Area> {
+    extern "system" { fn SystemParametersInfoW(action: u32, n: u32, out: *mut [i32; 4], flags: u32) -> i32; }
+    let (mut a, f) = ([0i32; 4], frame()?);
+    if unsafe { SystemParametersInfoW(0x30, 0, &mut a, 0) } == 0 { return None; } // the work area
+    let r = (a[0] - f[0], a[1] - f[1], a[2] - a[0] - (f[2] - f[0]), a[3] - a[1] - (f[3] - f[1]));
     (r.2 > 0 && r.3 > 0).then_some(r)
 }
+/// The desktop's work area less a usual title bar. None without a window manager (then there is no frame either).
 #[cfg(not(windows))]
-fn window_room() -> Option<(i32, i32, i32, i32)> { None }
+fn window_room(s: Area) -> Option<Area> {
+    use x11_dl::xlib;
+    let x = xlib::Xlib::open().ok()?;
+    unsafe {
+        let d = (x.XOpenDisplay)(std::ptr::null()); if d.is_null() { return None; }
+        let name = (x.XInternAtom)(d, c"_NET_WORKAREA".as_ptr(), 1);
+        let (mut ty, mut fmt, mut n, mut left, mut p) = (0, 0, 0, 0, std::ptr::null_mut());
+        let ok = name != 0 && (x.XGetWindowProperty)(d, (x.XDefaultRootWindow)(d), name, 0, 4, 0, xlib::XA_CARDINAL, &mut ty, &mut fmt, &mut n, &mut left, &mut p) == 0 && !p.is_null() && fmt == 32 && n == 4;
+        let v = if ok { let q = p as *const std::ffi::c_long; Some([*q as i32, *q.add(1) as i32, *q.add(2) as i32, *q.add(3) as i32]) } else { None };
+        if !p.is_null() { (x.XFree)(p as *mut _); }
+        (x.XCloseDisplay)(d);
+        v.and_then(|v| inside(s, (v[0], v[1], v[2], v[3])))
+    }
+}
+#[cfg(not(windows))]
+const FRAME: (i32, i32) = (4, 40);
+/// What the work area leaves of the main screen, less the frame.
+#[cfg(not(windows))]
+fn inside(s: Area, a: Area) -> Option<Area> {
+    let (l, t, r, b) = (s.0.max(a.0), s.1.max(a.1), (s.0 + s.2).min(a.0 + a.2), (s.1 + s.3).min(a.1 + a.3));
+    let q = (l + FRAME.0 / 2, t + FRAME.1 - FRAME.0 / 2, r - l - FRAME.0, b - t - FRAME.1);
+    (q.2 >= 320 && q.3 >= 240).then_some(q)
+}
 
-/// The game window: 2x size and resizable, or borderless over the whole screen.
-pub fn make_window(full: bool) -> Window {
+/// The game window: the chosen resolution and resizable, or borderless over the whole screen.
+pub fn make_window(full: bool, space: &Space, res: Option<(u32, u32)>) -> Window {
     let mut w = if full {
-        let (sw, sh) = screen_size();
+        let (x, y, sw, sh) = space.screen;
         // on Windows `borderless` alone keeps the title bar, which pushed the picture down and off the screen; `none` is a bare window
-        let mut w = Window::new("Capture the Flag", sw, sh, WindowOptions { borderless: true, none: cfg!(windows), resize: false, ..Default::default() }).expect("window");
-        w.set_position(0, 0);
+        let mut w = Window::new("Capture the Flag", sw as usize, sh as usize, WindowOptions { borderless: true, none: cfg!(windows), resize: false, ..Default::default() }).expect("window");
+        w.set_position(x as isize, y as isize);
         w
     } else {
-        let room = window_room();
-        let (ww, wh) = room.map_or(FULL_SIZE, |r| fit_window(r.2, r.3));
-        let mut w = Window::new("Capture the Flag", ww, wh, WindowOptions { resize: true, ..Default::default() }).expect("window");
-        // a window made smaller for the screen also has to stand where all of it is seen
-        if let (Some(r), true) = (room, (ww, wh) != FULL_SIZE) { w.set_position((r.0 + (r.2 - ww as i32) / 2) as isize, r.1 as isize); }
+        let (_, _, ww, wh) = space.window(res);
+        let mut w = Window::new("Capture the Flag", ww as usize, wh as usize, WindowOptions { resize: true, ..Default::default() }).expect("window");
+        resize(&mut w, space, res);
         w
     };
     w.set_target_fps(60);
     w
 }
-
+/// Give the open window another resolution. False where that cannot be done (Wayland): it needs a new window.
 #[cfg(windows)]
-fn screen_size() -> (usize, usize) {
-    extern "system" { fn GetSystemMetrics(i: i32) -> i32; }
-    let (w, h) = unsafe { (GetSystemMetrics(0), GetSystemMetrics(1)) };
-    if w > 0 && h > 0 { (w as usize, h as usize) } else { (1920, 1080) }
+pub fn resize(win: &mut Window, space: &Space, res: Option<(u32, u32)>) -> bool {
+    extern "system" { fn ShowWindow(w: *mut std::ffi::c_void, how: i32) -> i32; fn IsZoomed(w: *mut std::ffi::c_void) -> i32; fn SetWindowPos(w: *mut std::ffi::c_void, after: *mut std::ffi::c_void, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32; }
+    let (x, y, w, h) = space.window(res); let Some(f) = frame() else { return false };
+    let hwnd = win.get_window_handle() as *mut std::ffi::c_void;
+    unsafe { if IsZoomed(hwnd) != 0 { ShowWindow(hwnd, 9); } SetWindowPos(hwnd, std::ptr::null_mut(), x + f[0], y + f[1], w + f[2] - f[0], h + f[3] - f[1], 0x14) != 0 } // no other order, not activated
 }
 #[cfg(not(windows))]
-fn screen_size() -> (usize, usize) {
-    // "Screen 0: minimum 320 x 200, current 1920 x 1080, maximum ..."
-    if let Ok(o) = std::process::Command::new("xrandr").arg("--current").output() {
-        let t = String::from_utf8_lossy(&o.stdout).to_string();
-        if let Some(i) = t.find("current ") {
-            let mut it = t[i + 8..].split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty());
-            if let (Some(w), Some(h)) = (it.next().and_then(|v| v.parse().ok()), it.next().and_then(|v| v.parse().ok())) { return (w, h); }
-        }
+pub fn resize(win: &mut Window, space: &Space, res: Option<(u32, u32)>) -> bool {
+    use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+    use x11_dl::xlib;
+    let (Ok(RawWindowHandle::Xlib(h)), Ok(RawDisplayHandle::Xlib(d))) = (win.window_handle().map(|h| h.as_raw()), win.display_handle().map(|d| d.as_raw())) else { return false };
+    let (Some(d), Ok(x)) = (d.display.map(|p| p.as_ptr() as *mut xlib::Display), xlib::Xlib::open()) else { return false };
+    let (l, t, w, hh) = space.window(res);
+    unsafe {
+        // a maximized window would keep its size
+        let atom = |n: &std::ffi::CStr| (x.XInternAtom)(d, n.as_ptr(), 0) as std::ffi::c_long;
+        let mut data = xlib::ClientMessageData::new();
+        for (i, v) in [0, atom(c"_NET_WM_STATE_MAXIMIZED_VERT"), atom(c"_NET_WM_STATE_MAXIMIZED_HORZ"), 1].into_iter().enumerate() { data.set_long(i, v); }
+        let mut ev = xlib::XEvent { client_message: xlib::XClientMessageEvent { type_: xlib::ClientMessage, serial: 0, send_event: 1, display: d, window: h.window, message_type: atom(c"_NET_WM_STATE") as _, format: 32, data } };
+        (x.XSendEvent)(d, (x.XDefaultRootWindow)(d), 0, xlib::SubstructureRedirectMask | xlib::SubstructureNotifyMask, &mut ev);
+        (x.XMoveResizeWindow)(d, h.window, l, t, w as u32, hh as u32); (x.XFlush)(d);
     }
-    (1920, 1080)
+    true
+}
+
+#[cfg(windows)]
+fn screen_area() -> Area {
+    extern "system" { fn GetSystemMetrics(i: i32) -> i32; }
+    let (w, h) = unsafe { (GetSystemMetrics(0), GetSystemMetrics(1)) };
+    if w > 0 && h > 0 { (0, 0, w, h) } else { (0, 0, 1920, 1080) }
+}
+#[cfg(not(windows))]
+fn screen_area() -> Area {
+    let t = std::process::Command::new("xrandr").arg("--current").output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    main_screen(&t).unwrap_or((0, 0, 1920, 1080))
+}
+/// From xrandr's list: the main monitor, else the first one, else the whole desktop.
+#[cfg(not(windows))]
+fn main_screen(t: &str) -> Option<Area> {
+    // "HDMI-1 connected primary 1920x1080+0+0 (normal ..."
+    let on: Vec<&str> = t.lines().filter(|l| l.contains(" connected ")).collect();
+    let area = |l: &&str| l.split_whitespace().find_map(|w| { let v: Vec<i32> = w.split(['x', '+']).map(|n| n.parse().ok()).collect::<Option<_>>()?; (v.len() == 4 && v[0] > 0 && v[1] > 0).then(|| (v[2], v[3], v[0], v[1])) });
+    if let Some(a) = on.iter().filter(|l| l.contains(" primary ")).find_map(area).or_else(|| on.iter().find_map(area)) { return Some(a); }
+    // "Screen 0: minimum 320 x 200, current 1920 x 1080, maximum ..."
+    let mut it = t[t.find("current ")? + 8..].split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty());
+    Some((0, 0, it.next()?.parse().ok()?, it.next()?.parse().ok()?))
 }
 
 #[cfg(test)]
@@ -227,12 +297,24 @@ mod tests {
         assert!(k.pressed(true, ms(4300)));
     }
     #[test]
-    fn the_window_fits_the_screen() {
-        assert_eq!(fit_window(2544, 1361), (1280, 960)); assert_eq!(fit_window(1280, 960), (1280, 960));
-        for (w, h) in [(1008, 689), (1350, 689), (1520, 785), (784, 521), (1264, 960), (1279, 2000)] {
-            let (a, b) = fit_window(w, h);
-            assert!(a as i32 <= w && b as i32 <= h && a * 3 == b * 4 && (w - a as i32 <= 4 || h - b as i32 <= 3), "{w}x{h}: {a}x{b}");
-        }
+    fn the_window_and_the_picture_stand_in_the_middle() {
+        let s = Space { screen: (0, 0, 1920, 1080), room: (2, 38, 1916, 1000) };
+        assert_eq!((s.max(true), s.max(false)), ((1920, 1080), (1916, 1000)));
+        assert_eq!((s.window(None), s.window(Some((1280, 960)))), ((2, 38, 1916, 1000), (320, 58, 1280, 960)));
+        assert_eq!(part(1920, 1080, true, Some((1280, 960))), (320, 60, 1280, 960));
+        assert_eq!(part(1920, 1080, true, None), (0, 0, 1920, 1080));
+        assert_eq!(part(1280, 960, false, Some((800, 600))), (0, 0, 1280, 960)); // a window the player pulled larger is filled
+        assert_eq!(part(1280, 960, true, Some((1920, 1080))), (0, 0, 1280, 960));
+    }
+    #[cfg(not(windows))]
+    #[test]
+    fn the_main_screen_counts() {
+        let t = "Screen 0: minimum 320 x 200, current 4480 x 1440, maximum 16384 x 16384\nDP-1 connected 2560x1440+1920+0 (normal left) 597mm x 336mm\n   2560x1440 60.0*+\nHDMI-1 connected primary 1920x1080+0+0 (normal) 5mm x 3mm\nDP-2 disconnected (normal)\n";
+        assert_eq!(main_screen(t), Some((0, 0, 1920, 1080)));
+        assert_eq!(main_screen(&t.replace(" primary", "")), Some((1920, 0, 2560, 1440)));
+        assert_eq!(main_screen("Screen 0: minimum 1 x 1, current 1280 x 960, maximum 1 x 1\nscreen connected (normal)\n"), Some((0, 0, 1280, 960)));
+        assert_eq!(main_screen(""), None);
+        assert_eq!(inside((0, 0, 1920, 1080), (0, 32, 4480, 1408)), Some((2, 70, 1916, 1008)));
     }
     #[test]
     fn rows_do_not_overlap_the_buttons() { assert!(row_y(ALERTS) + RH < BTN_RESUME.1 && Y + H_ <= H as i32 && VX + VW <= PX + PW && TRACK.0 + TRACK.1 < VX + VW - 30); }
