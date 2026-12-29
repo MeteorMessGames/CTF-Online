@@ -1,3 +1,9 @@
 [workspace]
 members = ["ctf-verify", "ctf-formats", "ctf-cli", "ctf-crt", "ctf-rules", "ctf-client"]
 resolver = "2"
+
+# small programs: no symbol names, unused code of the libraries left out
+[profile.release]
+strip = "symbols"
+lto = "fat"
+codegen-units = 1

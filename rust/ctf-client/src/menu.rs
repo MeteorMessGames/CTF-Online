@@ -3,7 +3,7 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Act { EndTurn, Options, Sound, Vision, Status, Settings }
+pub enum Act { EndTurn, Options, Sound, Vision, Status, Settings, Chat }
 #[derive(Clone, Copy, PartialEq)]
 pub enum FileAct { Demo, New, Load, Online, MapBuilder, Save, Scores, About, Exit, Order, Page(usize), Print }
 
@@ -16,6 +16,8 @@ const ITEMS: [(&str, char, &str, Act); 6] = [
     ("Status", 'T', "T", Act::Status),
     ("Settings", 'I', "I", Act::Settings),
 ];
+/// The rows of the Commands menu: one more in an online match, for the chat with the opponent.
+fn items(chat: bool) -> Vec<(&'static str, char, &'static str, Act)> { let mut v = ITEMS.to_vec(); if chat { v.push(("Chat ...", 'C', "F6", Act::Chat)); } v }
 /// The File menu (Alt+F; on the title screen it is always open). "Load PBEM game" is replaced by "Online games".
 pub const FILE_ITEMS: [(&str, char, &str, FileAct); 9] = [
     ("Demo/Tutorial", 'D', "", FileAct::Demo),
@@ -59,7 +61,7 @@ fn help_rows(v14: bool) -> Vec<((&'static str, char, &'static str), char, usize)
         (row, key, k)
     }).collect()
 }
-fn count(id: u8, v14: bool) -> usize { match id { 0 => file_items(v14).len(), 1 => ITEMS.len(), _ => help_rows(v14).len() } }
+fn count(app: &App, id: u8) -> usize { let v14 = app.etext.v14; match id { 0 => file_items(v14).len(), 1 => items(app.board_foe().is_some()).len(), _ => help_rows(v14).len() } }
 
 /// The original's text face: the standard PC 8x16 screen font plus a bolder 7x10 face for the shortcut letters in the menus.
 /// Both are read at run time from `vgafont.bin` (4096 bytes of font, then per key letter: the letter and 10 rows of 16 bits), found next to the
@@ -130,9 +132,10 @@ pub fn draw_list(cv: &mut Canvas, mx: i32, my: i32, mw: i32, rows: &[(&str, char
     }
 }
 
-pub fn draw_menu(cv: &mut Canvas, sel: usize, id: u8, v14: bool) {
+pub fn draw_menu(app: &App, cv: &mut Canvas, sel: usize) {
+    let (id, v14) = (app.menu_id, app.etext.v14);
     let (mx, mw) = geom(id);
-    let rows: Vec<(&str, char, &str)> = match id { 0 => file_items(v14).iter().map(|i| (i.0, i.1, i.2)).collect(), 1 => ITEMS.iter().map(|i| (i.0, i.1, i.2)).collect(), _ => help_rows(v14).iter().map(|r| r.0).collect() };
+    let rows: Vec<(&str, char, &str)> = match id { 0 => file_items(v14).iter().map(|i| (i.0, i.1, i.2)).collect(), 1 => items(app.board_foe().is_some()).iter().map(|i| (i.0, i.1, i.2)).collect(), _ => help_rows(v14).iter().map(|r| r.0).collect() };
     draw_list(cv, mx, 24, mw, &rows, sel);
 }
 
@@ -165,6 +168,7 @@ impl App {
             Act::Settings => self.show_settings(),
             Act::Sound => self.open_sound(),
             Act::Vision => self.open_vision(),
+            Act::Chat => self.board_chat(),
         }
     }
 
@@ -191,14 +195,14 @@ impl App {
     }
 
     fn menu_pick(&mut self, id: u8, k: usize) {
-        match id { 0 => { let a = file_items(self.etext.v14)[k].3; self.file_act(a) }, 1 => self.run(ITEMS[k].3), _ => { self.menu = None; self.sfx(sound::Sfx::Click); let t = help_rows(self.etext.v14)[k].2; self.open_help(t); } }
+        match id { 0 => { let a = file_items(self.etext.v14)[k].3; self.file_act(a) }, 1 => if let Some(i) = items(self.board_foe().is_some()).get(k) { self.run(i.3) }, _ => { self.menu = None; self.sfx(sound::Sfx::Click); let t = help_rows(self.etext.v14)[k].2; self.open_help(t); } }
     }
 
     pub fn menu_keys(&mut self, keys: &[Key]) {
         let Some(mut s) = self.menu else { return };
         let mut id = self.menu_id;
         for k in keys {
-            let n = count(id, self.etext.v14);
+            let n = count(self, id);
             // Alt+F / Alt+C / Alt+H close the open menu
             if self.alt { if matches!(k, Key::F | Key::C | Key::H) {
                 self.menu = None; return; // any Alt+F / C / H closes the open menu (observed: even another menu's letter)
@@ -211,7 +215,7 @@ impl App {
                 Key::Right => { id = (id + 1) % 3; s = 0; }
                 Key::Enter => { if s >= n { s = 0; } self.menu_pick(id, s); return; }
                 k => if let Some(ch) = key_char(*k) {
-                    let hot: Vec<char> = match id { 0 => file_items(self.etext.v14).iter().map(|i| i.1).collect(), 1 => ITEMS.iter().map(|i| i.1).collect(), _ => help_rows(self.etext.v14).iter().map(|r| r.1).collect() };
+                    let hot: Vec<char> = match id { 0 => file_items(self.etext.v14).iter().map(|i| i.1).collect(), 1 => items(self.board_foe().is_some()).iter().map(|i| i.1).collect(), _ => help_rows(self.etext.v14).iter().map(|r| r.1).collect() };
                     if let Some(i) = hot.iter().position(|h| h.eq_ignore_ascii_case(&ch)) { self.menu_pick(id, i); return; }
                 },
             }
@@ -233,7 +237,7 @@ impl App {
         }
         let id = self.menu_id;
         let (mx, mw) = geom(id);
-        let n = count(id, self.etext.v14);
+        let n = count(self, id);
         let inside = p.0 >= mx && p.0 < mx + mw && p.1 >= 24 && p.1 < 24 + n as i32 * RH + 3;
         if inside { let k = ((p.1 - 25).max(0) / RH) as usize; if k < n { self.menu = Some(k); self.menu_pick(id, k); } }
         else { self.menu = None; }

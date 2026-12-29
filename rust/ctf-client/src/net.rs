@@ -22,7 +22,26 @@ pub struct GameSummary {
     /// game options as `Options::encode` text (empty for games made before options were carried online)
     #[serde(default)]
     pub options: String,
+    /// an invitation this player has not answered yet
+    #[serde(default)]
+    pub invite: bool,
 }
+
+/// A friend as the server tells it: state online, idle or offline; `last` is the newest unread message.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct Friend { pub name: String, pub state: String, pub secs: i64, pub unread: i64, pub last_id: i64, pub last: String }
+/// An opponent who is not a friend. `left`: the match is over and the chat closes in so many seconds (0: the match runs).
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct Foe { pub name: String, pub map: String, pub turn: i64, pub left: i64, pub unread: i64, pub last_id: i64, pub last: String }
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct Msg { pub id: i64, pub mine: bool, pub text: String, pub at: i64 }
+#[derive(Deserialize, Clone, Debug)]
+pub struct ChatNews { pub with: String, pub msgs: Vec<Msg>, pub seen: i64, pub more: bool }
+#[derive(Deserialize, Clone, Debug)]
+pub struct Roster { pub friends: Vec<Friend>, /** (none from a server before 0.9.30) */ #[serde(default)] pub foes: Vec<Foe>, pub incoming: Vec<String>, pub outgoing: Vec<String>, pub hidden: bool, pub chat: Option<ChatNews> }
+/// The regular request; `chat` = friend, newest message known, newest message seen.
+#[derive(Clone, Default, Debug)]
+pub struct Ask { pub idle: bool, pub secs: u64, pub hidden: Option<bool>, pub chat: Option<(String, i64, i64)> }
 
 /// What the server needs to replay a turn: the encoded actions and, when the turn began from a board the player arranged
 /// (a new game, or the Placement option), that board as a turn file.
@@ -39,7 +58,11 @@ pub struct Client {
     pub token: Option<String>,
 }
 
+/// Tells the TLS library to use ring. Every agent needs it before it connects.
+pub fn tls() { static ONCE: std::sync::Once = std::sync::Once::new(); ONCE.call_once(|| { let _ = rustls::crypto::ring::default_provider().install_default(); }); }
+
 fn agent() -> ureq::Agent {
+    tls();
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(20)))
         .http_status_as_error(false)
@@ -103,6 +126,16 @@ impl Client {
     pub fn join_game(&self, id: i64) -> Result<GameSummary, String> {
         serde_json::from_value(self.call("POST", &format!("/games/{id}/join"), None)?).map_err(|e| format!("bad reply: {e}"))
     }
+    /// Turn an invitation down (before the first turn).
+    pub fn decline_game(&self, id: i64) -> Result<(), String> { self.call("POST", &format!("/games/{id}/decline"), None).map(|_| ()) }
+    pub fn social(&self, a: &Ask) -> Result<Roster, String> {
+        let chat = a.chat.as_ref().map(|c| json!({"with": c.0, "after": c.1, "seen": c.2}));
+        serde_json::from_value(self.call("POST", "/social", Some(json!({"idle": a.idle, "secs": a.secs, "hidden": a.hidden, "chat": chat})))?).map_err(|e| format!("bad reply: {e}"))
+    }
+    /// add (or accept), decline, remove, block
+    pub fn friend(&self, act: &str, name: &str) -> Result<Roster, String> { serde_json::from_value(self.call("POST", "/friends", Some(json!({"act": act, "name": name})))?).map_err(|e| format!("bad reply: {e}")) }
+    pub fn say(&self, to: &str, text: &str) -> Result<Msg, String> { serde_json::from_value(self.call("POST", &format!("/chat/{to}"), Some(json!({"text": text})))?).map_err(|e| format!("bad reply: {e}")) }
+    pub fn older(&self, with: &str, before: i64) -> Result<ChatNews, String> { serde_json::from_value(self.call("GET", &format!("/chat/{with}?before={before}"), None)?).map_err(|e| format!("bad reply: {e}")) }
     pub fn cancel_game(&self, id: i64) -> Result<(), String> { self.call("POST", &format!("/games/{id}/cancel"), None).map(|_| ()) }
     pub fn submit_turn(&self, id: i64, turn_file: &[u8], proof: &Proof) -> Result<GameSummary, String> {
         let v = self.call("POST", &format!("/games/{id}/turn"), Some(json!({"state_b64": STANDARD.encode(turn_file),

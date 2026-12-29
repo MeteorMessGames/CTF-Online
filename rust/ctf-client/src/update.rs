@@ -130,7 +130,7 @@ const PUBKEY: [u8; 32] = [0xe8, 0x74, 0x4a, 0x58, 0xdf, 0xfe, 0x78, 0x9b, 0xd4, 
 
 fn skip_path() -> String { format!("{}/.config/ctf-remake-update-skip.txt", home_dir()) }
 fn skipped() -> u32 { std::fs::read_to_string(skip_path()).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0) }
-fn agent() -> ureq::Agent { ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(120))).http_status_as_error(false).build().into() }
+fn agent() -> ureq::Agent { crate::net::tls(); ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(120))).http_status_as_error(false).build().into() }
 fn sign_message(platform: &str, build: u32, sha: &str) -> String { format!("ctf-update|{platform}|{build}|{sha}") }
 fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
 fn unhex(s: &str) -> Option<Vec<u8>> { if s.len() % 2 != 0 { return None; } (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()).collect() }

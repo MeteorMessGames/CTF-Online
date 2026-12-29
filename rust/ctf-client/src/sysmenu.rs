@@ -8,10 +8,10 @@ pub struct Info { pub size: String, pub filter: &'static str, pub full: bool }
 pub enum Req { Size(i32), Filter(i32), Fullscreen }
 
 // the rows in the order the arrow keys take them; Resume and Quit are the two buttons at the bottom
-const SIZE: usize = 0; const FILTER: usize = 1; const FULL: usize = 2; const VOLUME: usize = 3; const SOUND: usize = 4; const CONTROLS: usize = 5; const SCROLL: usize = 6; const RESUME: usize = 7; const QUIT: usize = 8;
-const LABELS: [&str; 7] = ["Picture Size", "Filter", "Fullscreen", "Volume", "Sound", "Controls", "Scroll Speed"];
+const SIZE: usize = 0; const FILTER: usize = 1; const FULL: usize = 2; const VOLUME: usize = 3; const SOUND: usize = 4; const CONTROLS: usize = 5; const SCROLL: usize = 6; const ALERTS: usize = 7; const RESUME: usize = 8; const QUIT: usize = 9;
+const LABELS: [&str; 8] = ["Picture Size", "Filter", "Fullscreen", "Volume", "Sound", "Controls", "Scroll Speed", "Turn Alerts"];
 const X: i32 = 150; const Y: i32 = 24; const W_: i32 = 340; const H_: i32 = 432;
-const PX: i32 = X + 24; const PY: i32 = Y + 44; const PW: i32 = W_ - 48; const RH: i32 = 38;
+const PX: i32 = X + 24; const PY: i32 = Y + 44; const PW: i32 = W_ - 48; const RH: i32 = 35;
 const VX: i32 = PX + 120; const VW: i32 = PW - 134; // where a row's value stands
 const TRACK: (i32, i32) = (VX + 6, 104); // the sliders: x, width
 const BTN_RESUME: (i32, i32, i32, i32) = (X + 60, Y + H_ - 62, 90, 44);
@@ -21,12 +21,12 @@ fn arrow_box(i: usize, left: bool) -> (i32, i32, i32, i32) { (if left { VX } els
 
 pub fn draw(app: &App, cv: &mut Canvas) {
     let Some(sel) = app.sys else { return };
-    let sel = (0..7).find(|&i| online::tapped((PX + 6, row_y(i), PW - 12, RH))).unwrap_or(sel);
+    let sel = (0..8).find(|&i| online::tapped((PX + 6, row_y(i), PW - 12, RH))).unwrap_or(sel);
     online::dialog(app, cv, X, Y, W_, H_, "Game Menu");
-    let ph = 7 * RH + 16;
+    let ph = 8 * RH + 16;
     cv.rect(PX, PY, PW, ph, online::PINK); online::bevel(cv, PX, PY, PW, ph, false);
     let vals = [app.sys_info.size.clone(), app.sys_info.filter.to_string(), if app.sys_info.full { "On" } else { "Off" }.to_string(), format!("{}%", app.opts.volume),
-        ["PC Speaker", "Soundblaster", "Off"][app.opts.sound as usize % 3].to_string(), if app.opts.modern { "Modern" } else { "Original" }.to_string(), String::new()];
+        ["PC Speaker", "Soundblaster", "Off"][app.opts.sound as usize % 3].to_string(), if app.opts.modern { "Modern" } else { "Original" }.to_string(), String::new(), alerts::NAMES[app.opts.alerts as usize % 3].to_string()];
     for (i, t) in vals.iter().enumerate() {
         let (y, on) = (row_y(i), sel == i);
         if on { cv.rect(PX + 6, y + 3, PW - 12, 32, online::MAROON); }
@@ -60,6 +60,7 @@ impl App {
             FULL => { self.sys_req = Some(Req::Fullscreen); self.sfx(sound::Sfx::Click); }
             VOLUME => { self.opts.volume = (self.opts.volume as i32 + dir * 5).clamp(0, 100) as u8; self.apply_volume(); }
             SCROLL => { self.opts.scroll = (self.opts.scroll as i32 + dir).clamp(0, options::SCROLL_MAX as i32) as u8; let _ = self.opts.save(); self.sfx(sound::Sfx::Click); }
+            ALERTS => { self.opts.alerts = (self.opts.alerts as i32 + dir).rem_euclid(3) as u8; let _ = self.opts.save(); self.sfx(sound::Sfx::Click); }
             CONTROLS => { self.opts.modern ^= true; let _ = self.opts.save(); self.sfx(sound::Sfx::Click); }
             SOUND => { let m = (self.opts.sound as i32 + dir).rem_euclid(3) as u8; self.set_sound_mode(m); }
             RESUME => { self.sys = None; self.sfx(sound::Sfx::Click); }
@@ -79,9 +80,9 @@ impl App {
             let Some(s) = self.sys else { return };
             match k {
                 Key::Escape | Key::F12 => { self.sys = None; self.sys_drag = false; return; }
-                Key::Up => self.sys = Some(match s { SIZE => RESUME, RESUME | QUIT => SCROLL, _ => s - 1 }),
+                Key::Up => self.sys = Some(match s { SIZE => RESUME, RESUME | QUIT => ALERTS, _ => s - 1 }),
                 Key::Down => self.sys = Some(match s { RESUME | QUIT => SIZE, _ => s + 1 }),
-                Key::Tab => self.sys = Some((s + 1) % 9),
+                Key::Tab => self.sys = Some((s + 1) % 10),
                 Key::Left | Key::Right if s >= RESUME => self.sys = Some(RESUME + QUIT - s),
                 Key::Left => self.sys_do(s, -1),
                 Key::Right | Key::Enter | Key::NumPadEnter | Key::Space => self.sys_do(s, 1),
@@ -92,7 +93,7 @@ impl App {
         if press {
             if online::in_rect(BTN_RESUME, p) { self.sys_do(RESUME, 1); return; }
             if online::in_rect(BTN_QUIT, p) { self.sys_do(QUIT, 1); return; }
-            for i in 0..7 {
+            for i in 0..8 {
                 if !online::in_rect((PX + 6, row_y(i), PW - 12, RH), p) { continue; }
                 self.sys = Some(i);
                 if i == VOLUME || i == SCROLL { self.sys_drag = p.0 >= TRACK.0 - 8 && p.0 < TRACK.0 + TRACK.1 + 8; }
@@ -234,5 +235,5 @@ mod tests {
         }
     }
     #[test]
-    fn rows_do_not_overlap_the_buttons() { assert!(row_y(SCROLL) + RH < BTN_RESUME.1 && Y + H_ <= H as i32 && VX + VW <= PX + PW && TRACK.0 + TRACK.1 < VX + VW - 30); }
+    fn rows_do_not_overlap_the_buttons() { assert!(row_y(ALERTS) + RH < BTN_RESUME.1 && Y + H_ <= H as i32 && VX + VW <= PX + PW && TRACK.0 + TRACK.1 < VX + VW - 30); }
 }

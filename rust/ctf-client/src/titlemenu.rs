@@ -21,7 +21,7 @@ pub fn draw(app: &App, cv: &mut Canvas) {
         menu::tall_text(cv, x0 + 8, 4, label, c);
         cv.rect(x0 + 7, 17, 9, 1, c);
     }
-    if !idle { if let Some(sel) = app.menu { menu::draw_menu(cv, sel, app.menu_id, app.etext.v14); } }
+    if !idle { if let Some(sel) = app.menu { menu::draw_menu(app, cv, sel); } }
 }
 
 impl App {

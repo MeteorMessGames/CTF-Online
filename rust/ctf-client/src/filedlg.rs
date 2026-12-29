@@ -1,7 +1,7 @@
 //! The original's Load / Save Commercial Game dialogs (one layout): directory + name box, "List of Files" with a scroll bar, OK / Drive / Directory / Cancel.
 use crate::*;
 
-pub enum Dlg { Leave, File(FileDlg), About(usize, Vec<(String, Vec<String>)>) }
+pub enum Dlg { Leave, /** Play on the turn banner: leave this game for the waiting turn */ LeaveFor(i64), File(FileDlg), About(usize, Vec<(String, Vec<String>)>) }
 pub struct FileDlg { pub save: bool, pub files: Vec<String>, pub typed: String, pub scroll: usize }
 
 const ROWS: usize = 10;
@@ -102,7 +102,7 @@ const ASK_CANCEL: (i32, i32, i32, i32) = (215, 261, 71, 44);
 fn stem(f: &str) -> String { let l = f.to_ascii_lowercase(); l.strip_suffix(".sv2").map(|s| s.to_string()).unwrap_or(l) }
 
 pub fn draw(app: &App, cv: &mut Canvas) {
-    let d = match &app.picker { Some(Dlg::File(d)) => d, Some(Dlg::About(i, pages)) => { draw_about(app, cv, &pages[*i]); return } Some(Dlg::Leave) => { online::message_box(app, cv, "Leave Current Game?", &[], &[("OK", 1), ("NO", 2)]); return } None => return };
+    let d = match &app.picker { Some(Dlg::File(d)) => d, Some(Dlg::About(i, pages)) => { draw_about(app, cv, &pages[*i]); return } Some(Dlg::Leave | Dlg::LeaveFor(_)) => { online::message_box(app, cv, "Leave Current Game?", &[], &[("OK", 1), ("NO", 2)]); return } None => return };
     let (maroon, black) = (online::MAROON, 0xFF_00_00_00u32);
     let (path, wide) = newgame::path_line(app, app.saves_dir(), "*.sv2"); let m = wide / 2;
     online::dialog_ex(app, cv, 34, 72, 301 + wide, 339, match (d.save, app.etext.v14) { (true, false) => "Save Commercial Game", (false, false) => "Load Commercial Game", (true, true) => "Save Game", (false, true) => "Load Game" }, (0, 1));
@@ -158,6 +158,7 @@ impl App {
     pub fn picker_keys(&mut self, keys: &[Key]) {
         if self.folder_ask.is_some() { self.folder_input(keys, None); return; }
         let mut accept = false;
+        if let Some(Dlg::LeaveFor(id)) = self.picker { for k in keys { match k { Key::Enter | Key::O => { self.play_turn(id); return; } Key::Escape | Key::N => { self.picker = None; return; } _ => {} } } return; }
         if matches!(self.picker, Some(Dlg::Leave)) { for k in keys { match k { Key::Enter | Key::O => std::process::exit(0), Key::Escape | Key::N => { self.picker = None; return; } _ => {} } } return; }
         if matches!(self.picker, Some(Dlg::About(..))) { if keys.iter().any(|k| matches!(k, Key::Enter | Key::Space | Key::Escape)) { self.about_next(); } return; }
         {
@@ -190,6 +191,7 @@ impl App {
 
     pub fn picker_click(&mut self, p: (i32, i32)) {
         if self.folder_ask.is_some() { self.folder_input(&[], Some(p)); return; }
+        if let Some(Dlg::LeaveFor(id)) = self.picker { if online::in_rect((180, 174, 69, 42), p) { self.play_turn(id); } else if online::in_rect((289, 173, 71, 44), p) { self.picker = None; } return; }
         if matches!(self.picker, Some(Dlg::Leave)) { if online::in_rect((180, 174, 69, 42), p) { std::process::exit(0); } else if online::in_rect((289, 173, 71, 44), p) { self.picker = None; } return; }
         if matches!(self.picker, Some(Dlg::About(..))) { if online::in_rect(ABOUT_OK, p) { self.about_next(); } return; }
         // the list and the buttons stand further right when the box is widened for a long path

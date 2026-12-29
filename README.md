@@ -1,115 +1,117 @@
 # CTF-Online
 
-An unofficial fan remake of **Capture the Flag** (1993), the DOS game by **Richard Carr** of **Carr Software**, in Rust, with online play-by-turn added. It aims to look, sound and behave like the original DOS game, plus extras.
+**Capture the Flag**, the 1993 DOS game by Richard Carr, remade for Windows and Linux. Play it the classic way, or switch on modern controls and a wide picture. Play friends online, one turn at a time.
 
-> **You need your own copy of the original game.** No game data is included or ever will be: the program reads the graphics, sounds, maps and most of the text from *your* copy of the game at run time; some short messages and option texts worded as in the original are in this program's code. **[Buy the original from Carr Software](http://www.carrsoft.com/).** The shareware version 1.4 works too, with its own rules and its one built-in map. This project is not affiliated with or endorsed by Carr Software or anyone who owns the original.
+**[Download](https://github.com/MeteorMessGames/CTF-Online/releases)** &nbsp;·&nbsp; **[Buy the original](http://www.carrsoft.com/)** &nbsp;·&nbsp; [Get started](#get-started)
 
-## What it is
+> **You need your own copy of the original game.** The download has no game files in it: graphics, sounds and maps are read from your copy. This is an unofficial fan project, not affiliated with Carr Software.
 
-- **A faithful client.** Menus, dialogs, board, sidebar, sounds (including the original's Sound Blaster / OPL2 music and effects), the computer opponent, Learn mode tips and the turn playback follow the original and were checked against it running in DOSBox, pixel for pixel where possible.
-- **Same files.** It loads and saves the original's `.SV2` saves and `.MD2` play-by-e-mail turn files.
-- **Added features**
-  - **Online games** against other players (F2): register, invite someone or post an open game, and take turns over the internet. The server replays every turn against the same rules engine, so moves are checked, not trusted.
-  - **Windows and Linux** builds, window scaling, fullscreen, display filters (including a CRT filter that runs on the graphics card), mouse wheel in lists.
-  - **Map Builder** (File menu): the original's map editor inside the game. It needs your `MAPBUILD.EXE`. Your own maps can be played online.
-  - **Any folder:** Load, Save, Map Builder and the map list can open other folders and, on Windows, other drives.
-  - **Updates** from inside the game: a patch-notes screen, signed downloads, and a version check before you start or join an online game.
+<p align="center"><b>Modern</b><br><img src="docs/screenshots/modern-board.png" alt="The playing field in the wide picture, with the way and its cost shown before the click"></p>
+<p align="center"><b>Classic</b><br><img src="docs/screenshots/classic-board.png" width="66%" alt="The same moment in the original 4:3 picture"></p>
 
-## Screenshots
+<p align="center"><i>Same rules, same turn. Modern is off until you choose it.</i></p>
 
-![The playing field: first turn, the global map at the top right, the team list below it](docs/screenshots/board.png)
+## Classic or Modern
 
-![The game options dialog](docs/screenshots/game-options.png)
+**Classic** is how the game starts: the original look and controls (the menu calls them "Original"). **Modern** changes how you see and steer the game, never the rules, and it shows nothing that Classic would hide.
 
-![The New Online Game screen, added by this remake: invite a player or post an open game, pick a map and preview it with View](docs/screenshots/online-new-game.png)
+### See more of the map
 
-![The in-game update screen: patch notes, then OK installs, Cancel asks again next time, Skip ignores that version](docs/screenshots/update-available.png)
+<img src="docs/screenshots/modern-view.png" alt="The wide picture with a yellow frame around the part that Classic shows">
 
-![The settings summary for both sides](docs/screenshots/settings.png)
+The yellow frame is what Classic shows. **Picture Size: Wide** fills a wide screen without stretching. Black ground is still unexplored.
 
-![The vision mode picker](docs/screenshots/vision-mode.png)
+### Move with one click
 
-## Running
+<table>
+<tr><th width="50%">Classic</th><th width="50%">Modern</th></tr>
+<tr><td><img src="docs/screenshots/classic-move.png" alt="Pick a way of moving, then steer step by step."></td><td><img src="docs/screenshots/modern-move.png" alt="Point at a spot to see the way and its cost. One click walks it."></td></tr>
+<tr><td>Pick a way of moving, then steer step by step.</td><td>Point at a spot to see the way and its cost. One click walks it.</td></tr>
+</table>
 
-1. **Make the game folder.** You need the commercial DOS version of Capture the Flag (the one with `CAPFLAG2.EXE`), or the shareware version 1.4 (see below). Put a folder named `game` right next to the program and copy files from the original into it (copying the whole original folder also works). I tested which files the program really needs by starting it from folders with files taken away:
+<p align="center"><img src="docs/screenshots/modern-walk.gif" alt="A person walks along the dotted way after one click"></p>
 
-   ```
-   ctf-client(.exe)          <- this program
-   game/
-     CAPFLAG2.EXE            REQUIRED  menus, help and message text, sounds
-     CAPFLAG.BIN             REQUIRED  graphics (sprites, title picture, fonts)
-     BADLAND1.MAP            REQUIRED  the map it starts on when you give no map name
-     CAPFLAG2.SCE            optional  the numbered scenarios; without it the Scenarios setting says "None"
-     MAPBUILD.EXE            optional  needed for the Map Builder (version 3.0)
-     the other .MAP files    optional  every .MAP file in the folder shows up in the map list
-   ```
+### End your turn
 
-   The 40 maps of the original are `BADLAND1-3`, `BARREN1`, `BIGVIEW1-2`, `CABBAGE1`, `CHKRBRD1-3`, `CLUMBS1-3`, `DIAGON1`, `HEDGE1-4`, `HHW1-2`, `HOLLAND1`, `HW1-3`, `HWMT1-2`, `MAINE1`, `MERCED1-2`, `MW1`, `MWMC1-3`, `ORCHARD1-3`, `SOLIDWDS` and `WOODRDS1-3` (all `.MAP`).
+<table>
+<tr><th width="50%">Classic</th><th width="50%">Modern</th></tr>
+<tr><td><img src="docs/screenshots/classic-end-turn.png" alt="Commands menu, or the E key."></td><td><img src="docs/screenshots/modern-end-turn.png" alt="A button that also tells you how many people can still move."></td></tr>
+<tr><td>Commands menu, or the E key.</td><td>A button that also tells you how many people can still move.</td></tr>
+</table>
 
-   **Shareware 1.4:** the folder needs `CAPTURE.EXE` and `CAPTURE.BIN`. Versions 1.01 to 1.3 start as well, but without message texts and sounds.
+### Switch any time
 
-   Nothing else from the original is used (not `FLAG.SCO`, the `.TXT`, `.BAT`, `.ICO` and `.DIZ` files). The game creates `FLAG.SCO` (high scores) and your saves (`.SV2`) and turn files (`.MD2`) in this folder. The folder can be anywhere if you pass its path as the first argument.
-2. **Start it:** `ctf-client` (double-click on Windows), or `ctf-client path/to/game [MAPFILE-or-save] [seed]`. If `CAPFLAG2.EXE`, `CAPFLAG.BIN` or the start map is missing it shows a message saying so.
+<img align="right" width="45%" src="docs/screenshots/game-menu.png" alt="The Game Menu with Picture Size set to Wide and Controls set to Modern">
 
-Handy keys while playing: `Esc` / `F12` Game Menu (picture size, filter, fullscreen, volume, sound, controls, scroll speed), `F10` File menu, `F2` online games, `F9` next filter, `F11` fullscreen. The in-game Help menu explains the rest. Set `CTF_NOSOUND=1` to run silently.
+Press `Esc` for the Game Menu.
 
-Two options in the Game Menu, both off at first: **Picture Size: Wide** fills wide screens without stretching and shows more of the map, and **Controls: Modern** lets you click to select people, move the view and walk, with the way and its cost shown first and an End Turn button under the team list. Neither shows anything the original would hide.
+- **Picture Size: Wide** for the wide picture
+- **Controls: Modern** for click-to-move and the End Turn button
+- **Scroll Speed** for the screen edges
+- **Turn Alerts** for off, banner, or banner and desktop
 
-## Download
+Use one, both or neither.
 
-Ready-to-run programs for Windows and Linux (64-bit) are on the [Releases](https://github.com/MeteorMessGames/CTF-Online/releases) page. They contain no game files and know no server.
+<br clear="both">
 
-## Building
+## New in both styles
 
-You need a recent stable Rust toolchain.
+<table>
+<tr><td width="50%"><img src="docs/screenshots/online-games.png" alt="Your Online Games: a list of games and whose turn it is"></td><td width="50%"><img src="docs/screenshots/chat.png" alt="A chat with an opponent"></td></tr>
+<tr><td><b>Online games.</b> Invite a friend or post an open game. Take your turn when it suits you.</td><td><b>Friends and chat.</b> See who is online, and talk to your friends and your opponents.</td></tr>
+<tr><td><img src="docs/screenshots/alert.png" alt="A banner over the board: Ann invites you to a game"></td><td><img src="docs/screenshots/map-builder.png" alt="The Map Builder with a river, a path and woods"></td></tr>
+<tr><td><b>Alerts.</b> A banner tells you about your turn, a message or an invitation.</td><td><b>Map Builder.</b> The original editor, inside the game. Your own maps can be played online.</td></tr>
+</table>
+
+Also: display filters with a CRT look, fullscreen, and signed updates from inside the game.
+
+## What stays original
+
+- Rules, menus, sounds and music were checked against the DOS game, pixel for pixel where possible.
+- It loads and saves the original `.SV2` games and `.MD2` turn files.
+- The shareware version 1.4 works too, with its own rules and its one map.
+- **Not perfect yet:** the computer opponent makes the original's moves in most of our recorded games, but not in all of them.
+
+## Get started
+
+1. **[Download](https://github.com/MeteorMessGames/CTF-Online/releases)** the game for Windows or Linux and unpack it.
+2. **Copy your whole original game** into the folder named `game` beside the program.
+3. **Start** `ctf-client`. Press `F2` for online games or `Esc` for the Game Menu.
+
+<details>
+<summary><b>Which files do I need?</b></summary>
+
+Copy your whole original game folder. It has everything: all 40 maps, the scenarios and the Map Builder.
+
+If the game doesn't start, check that these three are there: `CAPFLAG2.EXE`, `CAPFLAG.BIN` and `BADLAND1.MAP`.
+
+The shareware version 1.4 has one map, and needs `CAPTURE.EXE` and `CAPTURE.BIN`.
+
+</details>
+
+<details>
+<summary><b>How does online play work?</b></summary>
+
+You play your turn, and End Turn sends it to our master server. Your opponent then watches a replay of what they could see, and plays theirs. Every turn is checked by replaying it against the rules, so a doctored turn is refused.
+
+</details>
+
+<details>
+<summary><b>Build it yourself</b></summary>
 
 ```
 cd rust
-cargo build --release -p ctf-client                                   # Linux
-cargo build --release --target x86_64-pc-windows-gnu -p ctf-client    # Windows from Linux (mingw-w64)
+cargo build --release -p ctf-client
 ```
 
-Tests (some read your own game files; point `CTF_GAME_DIR` at them, they skip or fail without):
+More in [docs/BUILDING.md](docs/BUILDING.md): Windows builds, tests and what each folder holds.
 
-```
-CTF_NOSOUND=1 CTF_GAME_DIR=/path/to/game cargo test --release
-```
-
-Build options (environment variables at compile time): `CTF_BUILD=<n>` turns on the update check for that build number.
-
-## Layout
-
-| Crate | What it holds |
-|---|---|
-| `rust/ctf-client` | the game: window, drawing, sound, menus, computer opponent, online screens, updater |
-| `rust/ctf-rules` | the rules engine (movement, sight, capture, flags, scoring) |
-| `rust/ctf-formats` | readers and writers for the original's save, map and data files |
-| `rust/ctf-verify` | replays a submitted turn against the rules and compares the result (used by the online server) |
-| `rust/ctf-crt` | the CRT display filter |
-| `rust/ctf-cli` | `ctf`, a small command-line tool for accounts and turn files |
-| `tools/` | `mkfont.py` (builds the menu font) and the OPL2 test generator |
-
-## Online play
-
-Play a game against another person over the internet, taking turns whenever it suits you, like the original's play-by-e-mail mode but without the e-mail. Press `F2` in the game to open the online screens:
-
-- **Account:** register a name and log in. Your login is remembered on that machine.
-- **Games:** see your games and whose turn it is, open one and play your turn.
-- **New game:** invite a named player, or post an open game that anyone can join, with the usual game options.
-- **Playing a turn:** you play your turn as normal, then End Turn sends it. When your opponent opens the game they watch a playback of what they could see you do, just like the original's PBEM playback.
-- **Fair play:** every turn is checked by replaying it against the same rules engine the client uses, so a doctored turn is refused.
-- **Games end properly:** a captured flag is announced to the other side, and a won game is marked finished for both players.
-
-Online play needs a server to connect to, which is separate from this project.
-
-## Updates
-
-Published builds check the server for a newer build when they start and before you start or join an online game. A download is installed only if its size, checksum and an Ed25519 signature check out against the public key built into the program. The previous program is kept as `.old`.
+</details>
 
 ## Status
 
-Work in progress. Menus and dialogs match the original closely; the computer opponent matches the original's moves in most of the recorded games but not all; online play has been tested between two clients on a live server, not at scale. Expect rough edges and please open an issue.
+Work in progress. Online play has been tested between two players at a time, not with a crowd. Found a problem? Please open an issue.
 
 ## Legal
 
-Unofficial fan project; "Capture the Flag" and the original game belong to their owners. This repository contains no files of the original game. The code is under the MIT licence (`LICENSE`), except the sound chip emulator `opl2.rs`, which comes from Nuked OPL3 and is under the LGPL 2.1 or later; the font is open-licensed (`NOTICES.md`). Don't send the original's files to anyone or put them in this repository.
+"Capture the Flag" and the original game belong to their owners. This repository contains no files of the original game; the pictures above show it running with a bought copy. The code is under the MIT licence, except the sound chip emulator (LGPL 2.1 or later). See [LICENSE](LICENSE) and [NOTICES.md](NOTICES.md).

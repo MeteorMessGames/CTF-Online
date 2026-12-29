@@ -6,7 +6,7 @@ use crate::net::{self, Client, GameSummary};
 use std::sync::mpsc::Receiver;
 
 #[derive(PartialEq, Clone, Copy)]
-pub enum Screen { Login, Lobby, NewGame, Browse, Combos }
+pub enum Screen { Login, Lobby, NewGame, Browse, Combos, Friends, Chat }
 
 pub enum Reply {
     Token(String),
@@ -17,6 +17,8 @@ pub enum Reply {
     Joined(GameSummary),
     Cancelled,
     Sent(GameSummary),
+    Declined,
+    Roster(net::Roster),
 }
 
 /// Which online game the board on screen belongs to.
@@ -57,6 +59,12 @@ pub struct OnlineUi {
     pub status: String,
     pub busy: Option<(&'static str, Receiver<Result<Reply, String>>)>,
     pub back: Mode,
+    /// the screen that New Online Game was opened from: Cancel goes back there
+    pub new_from: Screen,
+    /// the opponent of the online match on the board
+    pub foe: String,
+    /// first row of the list in view
+    top: std::cell::Cell<usize>,
     /// the title picture, drawn behind every online screen
     pub bg: Option<Vec<u32>>,
 }
@@ -91,7 +99,7 @@ impl OnlineUi {
         let mut client = Client::new(&server);
         client.token = token.filter(|t| !t.is_empty());
         let screen = if client.token.is_some() { Screen::Lobby } else { Screen::Login };
-        let ui = OnlineUi { prev: None, to_title: false, client, screen, name, password: String::new(), field: 0, games: vec![], sel: 0, opp: String::new(), open: false, open_games: vec![], open_sel: 0, placement: false, sw_rules: true, opts: Options::default(), opts_backup: Options::default(), map: "BADLAND1.MAP".into(), status: String::new(), busy: None, back: Mode::Pass, bg: None };
+        let ui = OnlineUi { prev: None, to_title: false, client, screen, name, password: String::new(), field: 0, games: vec![], sel: 0, opp: String::new(), open: false, open_games: vec![], open_sel: 0, placement: false, sw_rules: true, opts: Options::default(), opts_backup: Options::default(), map: "BADLAND1.MAP".into(), status: String::new(), busy: None, back: Mode::Pass, new_from: Screen::Lobby, foe: String::new(), top: Default::default(), bg: None };
         if legacy && !ui.client.base.is_empty() { ui.save_cfg(); }
         ui
     }
@@ -124,10 +132,23 @@ pub fn typed(k: Key, shift: bool) -> Option<char> {
 impl App {
     fn ou(&mut self) -> &mut OnlineUi { &mut self.ui }
 
-    pub fn open_online(&mut self) {
-        if self.mode == Mode::Online { return; }
+    pub fn enter_online(&mut self) {
         self.ui.back = std::mem::replace(&mut self.mode, Mode::Online);
         if self.ui.bg.is_none() { self.ui.bg = load_title(&self.dir); }
+    }
+    /// Play on the turn banner: the waiting turn of game `id`, by way of the online list.
+    pub fn play_turn(&mut self, id: i64) {
+        self.picker = None; self.menu = None; self.title = None; self.tmenu = None;
+        if self.mode != Mode::Online { self.enter_online(); }
+        self.ui.screen = Screen::Lobby;
+        if self.ui.busy.is_some() { return; }
+        self.fetch_turn(id);
+    }
+    fn fetch_turn(&mut self, id: i64) { let c = self.ui.client.clone(); self.start("Fetching turn", move || c.get_game(id), |(s, d)| Reply::Opened(s, d)); }
+
+    pub fn open_online(&mut self) {
+        if self.mode == Mode::Online { return; }
+        self.enter_online();
         if self.ui.screen == Screen::Lobby && self.ui.busy.is_none() { self.refresh_games(); }
     }
 
@@ -137,7 +158,7 @@ impl App {
         self.title = None; self.tmenu = None; self.ui.to_title = true; self.open_online();
     }
 
-    fn leave_online(&mut self) {
+    pub fn leave_online(&mut self) {
         if self.ui.to_title { self.ui.to_title = false; self.ui.back = Mode::Play; self.mode = Mode::Play; self.title = load_title(&self.dir); self.tmenu = None; return; }
         // only back to a board that exists; a finished remote turn leaves nothing to play
         self.mode = if self.ui.back == Mode::Online { Mode::Pass } else { std::mem::replace(&mut self.ui.back, Mode::Pass) };
@@ -145,7 +166,7 @@ impl App {
         if self.mode == Mode::Pass && self.online.is_none() && self.base.is_none() { self.ui.back = Mode::Play; self.mode = Mode::Play; self.title = load_title(&self.dir); self.tmenu = None; }
     }
 
-    fn start<T: Send + 'static>(&mut self, what: &'static str, f: impl FnOnce() -> Result<T, String> + Send + 'static, wrap: impl FnOnce(T) -> Reply + Send + 'static) {
+    pub fn start<T: Send + 'static>(&mut self, what: &'static str, f: impl FnOnce() -> Result<T, String> + Send + 'static, wrap: impl FnOnce(T) -> Reply + Send + 'static) {
         if self.ui.busy.is_some() { return; }
         let rx = net::spawn(move || f().map(wrap));
         self.ui.busy = Some((what, rx));
@@ -193,10 +214,12 @@ impl App {
             Ok(Reply::Games(g)) => {
                 self.ui.status = if g.is_empty() { "No games yet - N invites a player, O starts an open game".into() } else { format!("{} game(s)", g.len()) };
                 self.ui.sel = self.ui.sel.min(g.len().saturating_sub(1));
+                self.alerts_saw(&g); self.social.now(); // (a new opponent, or one more turn: who can chat)
                 self.ui.games = g;
             }
             Ok(Reply::Opened(sum, _)) if Options::decode(&sum.options).rules > ctf_rules::game::RULES_VERSION => { self.ui.status = "This game uses newer rules than this program. Update the client to play it.".into(); }
-            Ok(Reply::Opened(sum, data)) => { self.ui.to_title = false; match load_save_with(&self.dir.clone(), &data.turn_file, true, Some(data.terrain.clone()).filter(|t| !t.is_empty()), Some(Options::decode(&sum.options))) {
+            Ok(Reply::Opened(sum, _)) if !sum.your_turn => { self.refresh_games(); } // played or ended elsewhere in the meantime
+            Ok(Reply::Opened(sum, data)) => { self.alerts_saw(std::slice::from_ref(&sum)); self.ui.foe = foe_of(&sum, &self.ui.name).clone(); self.social.now(); self.ui.to_title = false; match load_save_with(&self.dir.clone(), &data.turn_file, true, Some(data.terrain.clone()).filter(|t| !t.is_empty()), Some(Options::decode(&sum.options))) {
                 Ok(l) => { self.apply_loaded(l, true); self.rng = ctf_verify::turn_rng(data.seed); self.actions.clear(); self.start_snapshot = None; self.apply_darkness(); self.update_explored(); self.online = Some(Online::Game { id: sum.id }); self.mode = if self.viewer_log.is_empty() { Mode::Play } else { Mode::Playback }; self.msgs.clear(); let n = self.side() + 1; self.msg(format!("Online game {} vs {} - your turn (player {n})", sum.id, if sum.blue == self.ui.name { &sum.red } else { &sum.blue }));
                     if sum.placement && sum.turn_no <= 2 { let a = if sum.turn_no == 1 { placement::After::SendTurn } else { placement::After::Play }; let s = self.side(); self.begin_placement(vec![s], a); } }
                 Err(e) => self.ui.status = format!("Cannot open that turn: {}", e.replace('\n', " ")),
@@ -208,6 +231,8 @@ impl App {
                 self.ui.open_games = g;
             }
             Ok(Reply::Joined(sum)) => { self.ui.screen = Screen::Lobby; self.ui.status = format!("Joined game {} - open it from the list (it is your turn)", sum.id); self.refresh_games(); }
+            Ok(Reply::Declined) => self.refresh_games(),
+            Ok(Reply::Roster(r)) => { self.ui.status.clear(); self.took_roster(r); }
             Ok(Reply::Cancelled) => { self.ui.status = "Open game withdrawn".into(); self.refresh_games(); }
             Ok(Reply::Sent(_)) => { self.online = None; self.ui.screen = Screen::Lobby; self.ui.status = "Turn sent - waiting for your opponent".into(); self.refresh_games(); }
         }
@@ -296,6 +321,7 @@ impl App {
             self.end_turn();
             return;
         }
+        self.ui.to_title = false;
         self.mode = Mode::Play; self.msgs.clear(); self.msg(if open { "New open game: play your opening turn, then End turn (Enter) posts it for anyone to join".to_string() } else { "New online game: play your opening turn, then End turn (Enter) sends it".to_string() });
     }
 
@@ -317,9 +343,11 @@ impl App {
     pub fn online_click(&mut self, x: i32, y: i32) {
         if let Some(t) = self.ui.alert() { let n = self.alert_lines(t).len(); if in_rect(box_geometry(n, 1).4[0], (x, y)) { self.ui.status.clear(); } return; }
         if self.ui.prev.is_some() { self.ui.prev = None; return; }
+        if self.social_box_click((x, y)) { return; }
         let hit = |bx: i32, by: i32, bw: i32, bh: i32| x >= bx && x < bx + bw && y >= by && y < by + bh;
-        if let Some(b) = screen_buttons(self.ui.screen).into_iter().find(|b| in_rect(b.0, (x, y))) { self.online_keys(&[b.3], false); return; }
+        if let Some(b) = screen_buttons(self, self.ui.screen).into_iter().find(|b| in_rect(b.0, (x, y))) { self.online_keys(&[b.3], false); return; }
         match self.ui.screen {
+            Screen::Friends | Screen::Chat => self.social_click((x, y)),
             Screen::Login => {
                 if hit(274, 165, 198, 24) { self.ui.field = 0; }
                 if hit(274, 201, 198, 24) { self.ui.field = 1; }
@@ -358,8 +386,8 @@ impl App {
                 }
             }
             Screen::Lobby => {
-                if hit(108, 130, 424, 228) {
-                    let k = ((y - 130).max(0) / 16) as usize;
+                if hit(108, 130, 424, LOBBY_ROWS as i32 * 16) {
+                    let k = ((y - 130).max(0) / 16) as usize + scrolled(&self.ui.top, self.ui.sel, LOBBY_ROWS);
                     if k < self.ui.games.len() { if self.ui.sel == k { self.online_keys(&[Key::Enter], false); } else { self.ui.sel = k; } }
                 }
             }
@@ -377,7 +405,8 @@ impl App {
         if self.ui.prev.is_some() { if !keys.is_empty() { self.ui.prev = None; } return; }
         if self.ui.alert().is_some() { if keys.iter().any(|k| matches!(k, Key::Enter | Key::Space | Key::Escape)) { self.ui.status.clear(); } return; }
         for &k in keys {
-            if k == Key::Escape { if self.ui.screen == Screen::Combos { self.ui.opts = self.ui.opts_backup.clone(); self.ui.screen = Screen::NewGame; } else if self.ui.screen == Screen::NewGame || self.ui.screen == Screen::Browse { self.ui.screen = Screen::Lobby; } else { self.leave_online(); } continue; }
+            if matches!(self.ui.screen, Screen::Friends | Screen::Chat) { self.social_keys(k, shift); continue; }
+            if k == Key::Escape { if self.ui.screen == Screen::Combos { self.ui.opts = self.ui.opts_backup.clone(); self.ui.screen = Screen::NewGame; } else if self.ui.screen == Screen::NewGame { self.ui.screen = if self.ui.new_from == Screen::Chat && self.social.chat.is_none() { Screen::Friends } else { self.ui.new_from }; self.social.now(); } else if self.ui.screen == Screen::Browse { self.ui.screen = Screen::Lobby; } else { self.leave_online(); } continue; }
             let busy = self.ui.busy.is_some();
             match self.ui.screen {
                 Screen::Login => {
@@ -394,20 +423,23 @@ impl App {
                     Key::Up => self.ui.sel = self.ui.sel.saturating_sub(1),
                     Key::Down => if self.ui.sel + 1 < self.ui.games.len() { self.ui.sel += 1 },
                     Key::R | Key::F5 => if !busy { self.refresh_games() },
-                    Key::N => { self.ui.screen = Screen::NewGame; self.ui.field = 0; self.ui.open = false; }
-                    Key::O => { self.ui.screen = Screen::NewGame; self.ui.field = 0; self.ui.open = true; }
+                    Key::N => { self.ui.new_from = Screen::Lobby; self.ui.screen = Screen::NewGame; self.ui.field = 0; self.ui.open = false; }
+                    Key::O => { self.ui.new_from = Screen::Lobby; self.ui.screen = Screen::NewGame; self.ui.field = 0; self.ui.open = true; }
                     Key::J | Key::B => if !busy { self.ui.screen = Screen::Browse; self.refresh_open(); },
                     Key::C => if !busy { if let Some(g) = self.ui.games.get(self.ui.sel).cloned() {
                         if g.status == "open" { let (c, id) = (self.ui.client.clone(), g.id); self.start("Withdrawing", move || c.cancel_game(id), |_| Reply::Cancelled); }
                         else { self.ui.status = "Only an open game nobody has joined can be withdrawn".into(); }
                     } },
+                    Key::F => self.open_friends(),
+                    Key::F6 => self.lobby_chat(),
+                    Key::D => if !busy { if let Some(g) = self.ui.games.get(self.ui.sel).filter(|g| g.invite) { let id = g.id; self.decline_invite(id); } },
                     Key::S => if !busy && self.online.is_some() { self.send_turn() },
                     Key::L => { if self.ui.client.token.is_some() { let c = self.ui.client.clone(); std::thread::spawn(move || { let _ = c.logout(); }); } self.ui.client.token = None; self.ui.save_cfg(); self.ui.screen = Screen::Login; self.ui.games.clear(); }
                     Key::Enter => if !busy { if let Some(g) = self.ui.games.get(self.ui.sel).cloned() {
                         if g.status == "open" { self.ui.status = "Waiting for someone to join (C withdraws it)".into(); }
                         else if g.status != "active" { self.ui.status = "That game is over".into(); }
                         else if !g.your_turn { self.ui.status = "Waiting for your opponent".into(); }
-                        else { let c = self.ui.client.clone(); let id = g.id; self.start("Fetching turn", move || c.get_game(id), |(s, d)| Reply::Opened(s, d)); }
+                        else { self.fetch_turn(g.id); }
                     } },
                     _ => {}
                 },
@@ -438,6 +470,7 @@ impl App {
                     } },
                     _ => {}
                 },
+                Screen::Friends | Screen::Chat => {}
             }
         }
         let _ = self.ou();
@@ -526,10 +559,12 @@ fn list_box(app: &App, cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, cols: &[
 /// The button under the mouse (or, with the mouse elsewhere, the default one) gets the original's black outline; a pressed button's label drops 1 px.
 pub fn button(app: &App, cv: &mut Canvas, r: (i32, i32, i32, i32), label: &str, icon: u8, outline: bool) { button_ex(app, cv, r, label, icon, outline, None) }
 /// `lab`: (x, y) of the label from the button's corner where the original places it off the usual rule.
-pub fn button_ex(app: &App, cv: &mut Canvas, r: (i32, i32, i32, i32), label: &str, icon: u8, outline: bool, lab: Option<(i32, i32)>) {
+pub fn button_ex(app: &App, cv: &mut Canvas, r: (i32, i32, i32, i32), label: &str, icon: u8, outline: bool, lab: Option<(i32, i32)>) { button_at(app, cv, r, label, icon, outline, lab, app.mdown && in_rect(r, app.mpos)) }
+/// `down`: the button is held under the pointer.
+pub fn button_at(app: &App, cv: &mut Canvas, r: (i32, i32, i32, i32), label: &str, icon: u8, outline: bool, lab: Option<(i32, i32)>, down: bool) {
     let (x, y, w, h) = r;
     let hit = tapped(r); if hit { TAP_HIT.with(|t| t.set(true)); }
-    let pressed = hit || app.mdown && in_rect(r, app.mpos);
+    let pressed = hit || down;
     let outline = if TAP_HIT.with(|t| t.get()) { hit } else { outline }; // a pressed button takes the black outline from the default one
     if outline {
         let k = 0xFF_00_00_00; // two rings of black with the corner pixel cut
@@ -613,14 +648,22 @@ fn combo_summary(o: &Options) -> String {
     format!("Dark {}  Vision {}/{}  Flag seen {}  People seen {}  {}  Captures {}/{}", t(o.darkness), o.vision_pct[0], o.vision_pct[1], t(o.flag_visible), t(o.people_visible), if o.prison { "Prison" } else { "Prisonless" }, o.flag_captures_needed[0], o.flag_captures_needed[1])
 }
 
+/// The other player of a game.
+pub fn foe_of<'a>(g: &'a net::GameSummary, me: &str) -> &'a String { if g.blue.eq_ignore_ascii_case(me) { &g.red } else { &g.blue } }
+/// Rows of Your Online Games in view, and the first one of them.
+const LOBBY_ROWS: usize = 12;
+/// The first row in view: it moves only as far as the selected row needs, so that nothing shifts under the mouse.
+pub fn scrolled(top: &std::cell::Cell<usize>, sel: usize, rows: usize) -> usize { let t = top.get().clamp((sel + 1).saturating_sub(rows), sel); top.set(t); t }
+
 /// Button rectangles per online screen: (rect, label, icon, key it stands for).
-fn screen_buttons(s: Screen) -> Vec<((i32, i32, i32, i32), &'static str, u8, Key)> {
+fn screen_buttons(app: &App, s: Screen) -> Vec<((i32, i32, i32, i32), &'static str, u8, Key)> {
     match s {
         Screen::Login => vec![((176, 321, 69, 42), "OK", 1, Key::Enter), ((260, 331, 82, 23), "Register", 0, Key::F4), ((357, 320, 126, 44), "Cancel", 2, Key::Escape)],
         Screen::NewGame => vec![((142, 348, 82, 42), "Start", 1, Key::Enter), ((380, 347, 71, 44), "Cancel", 2, Key::Escape)],
         Screen::Combos => vec![(crate::newgame::CB_OK, "OK", 1, Key::Enter), (crate::newgame::CB_CANCEL, "Cancel", 2, Key::Escape)],
+        Screen::Friends | Screen::Chat => crate::social::buttons(app, s),
         Screen::Browse => vec![((104, 376, 82, 42), "Join", 1, Key::Enter), ((210, 386, 90, 23), "Refresh", 0, Key::R), ((465, 375, 71, 44), "Back", 2, Key::Escape)],
-        Screen::Lobby => vec![((104, 390, 60, 23), "Play", 0, Key::Enter), ((172, 390, 70, 23), "Invite", 0, Key::N), ((250, 390, 100, 23), "Open game", 0, Key::O), ((358, 390, 70, 23), "Browse", 0, Key::J), ((465, 375, 71, 44), "Close", 2, Key::Escape)],
+        Screen::Lobby => vec![((104, 362, 64, 23), "Play", 0, Key::Enter), ((176, 362, 88, 23), "Chat", 0, Key::F6), ((104, 393, 64, 23), "Invite", 0, Key::N), ((176, 393, 88, 23), "Open game", 0, Key::O), ((272, 393, 66, 23), "Browse", 0, Key::J), ((346, 393, 88, 23), "Friends", 0, Key::F), ((465, 375, 71, 44), "Close", 2, Key::Escape)],
     }
 }
 
@@ -679,20 +722,31 @@ pub fn draw_online(app: &App, cv: &mut Canvas) {
             }).collect();
             list_box(app, cv, 104, 100, 432, 262, &[(8, "Started by"), (146, "Map"), (276, "Options")], &rows, "No open games. Start one with New game and choose Open.");
         }
+        Screen::Friends => crate::social::draw_friends(app, cv),
+        Screen::Chat => crate::social::draw_chat(app, cv),
         Screen::Lobby => {
             dialog_ex(app, cv, 90, 40, 460, 400, "Your Online Games", (0, 1));
             a.gtext(cv, 104, 78, &format!("Logged in as {}.  Pick a game and press Enter (Play).", u.name), MAROON);
             let rows: Vec<(Vec<String>, bool)> = u.games.iter().enumerate().map(|(k, g)| {
-                let opp = if g.blue == u.name { &g.red } else { &g.blue };
-                let st = if g.status == "open" { "OPEN" } else if g.status != "active" { "game over" } else if g.your_turn { "YOUR TURN" } else { "waiting" };
+                let opp = foe_of(g, &u.name);
+                let st = if g.status == "open" { "OPEN" } else if g.status == "declined" { "declined" } else if g.status != "active" { "game over" } else if g.invite { "INVITES YOU" } else if g.your_turn { "YOUR TURN" } else { "waiting" };
                 (vec![opp.clone(), g.map.clone(), g.turn_no.to_string(), st.to_string()], k == u.sel)
             }).collect();
-            list_box(app, cv, 104, 100, 432, 262, &[(8, "Opponent"), (146, "Map"), (276, "Turn"), (326, "State")], &rows, "No games yet. Invite, Open game or Browse.");
-            a.gtext(cv, 104, 366, &format!("{} game(s)   R refresh   C withdraw open game   L log out", u.games.len()), MAROON);
+            let first = scrolled(&u.top, u.sel, LOBBY_ROWS);
+            list_box(app, cv, 104, 100, 432, 238, &[(8, "Opponent"), (146, "Map"), (268, "Turn"), (314, "State")], &rows[first.min(rows.len())..], "No games yet. Invite, Open game or Browse.");
+            // new messages, at the newest game with that player
+            for (k, g) in u.games.iter().enumerate().skip(first).take(LOBBY_ROWS) {
+                let foe = foe_of(g, &u.name); let n = app.social.unread(foe);
+                let has = |g: &net::GameSummary| g.status != "open" && !g.invite;
+                if n > 0 && has(g) && !u.games[..k].iter().any(|x| has(x) && foe_of(x, &u.name) == foe) { let t = format!("{} new", n.min(99)); a.gtext(cv, 529 - a.text_width(&t), 130 + 16 * (k - first) as i32, &t, if k == u.sel { PINK } else { rgb(200, 0, 0) }); }
+            }
+            a.gtext(cv, 104, 342, &if u.games.get(u.sel).map_or(false, |g| g.invite) { "Press Enter to play, or D to decline the invitation.".to_string() } else { format!("{} game(s)   R refresh   C withdraw open game   L log out", u.games.len()) }, MAROON);
         }
     }
-    let list: Vec<_> = screen_buttons(u.screen).into_iter().map(|b| (b.0, if u.screen == Screen::Login && u.to_title && b.3 == Key::Escape { "Single player" } else { b.1 }, b.2)).collect();
+    let news = app.social.count(); let friends = if news > 0 { format!("Friends {}", news.min(99)) } else { "Friends".into() };
+    let list: Vec<_> = screen_buttons(app, u.screen).into_iter().map(|b| (b.0, if u.screen == Screen::Login && u.to_title && b.3 == Key::Escape { "Single player" } else if b.3 == Key::F { &friends } else { b.1 }, b.2)).collect();
     if u.screen != Screen::Combos { draw_buttons(app, cv, &list); } else { draw_buttons(app, cv, &[]); }
+    if matches!(u.screen, Screen::Friends | Screen::Chat) { crate::social::draw_over(app, cv); }
     if let Some(t) = &u.prev {
         // the chosen map as the game's global map shows it: every square as its 2 x 2 pattern
         dialog_ex(app, cv, 100, 80, 440, 311, &u.map, (0, 1));
