@@ -22,7 +22,7 @@ pub fn draw_folder_ask(app: &App, cv: &mut Canvas, drive: bool, typed: &str) {
     cv.rect(f.0, f.1, f.2, f.3, online::PINK); online::bevel(cv, f.0, f.1, f.2, f.3, false);
     let mut t = typed; while app.atlas.text_width(t) > f.2 - 22 { t = &t[t.chars().next().unwrap().len_utf8()..]; }
     app.atlas.gtext(cv, 152, 202, t, 0xFF_00_00_00);
-    cv.rect(153 + app.atlas.text_width(t), 203, 1, 13, 0xFF_00_00_00);
+    if app.popup.is_none() { online::caret(cv, 153 + app.atlas.text_width(t), 203); }
     online::button(app, cv, ASK_OK, "OK", 1, true);
     online::button_ex(app, cv, ASK_CANCEL, "Cancel", 2, false, Some((31, 14)));
 }
@@ -112,6 +112,7 @@ pub fn draw(app: &App, cv: &mut Canvas) {
     app.atlas.gtext(cv, 98, 149, "Name:", maroon);
     cv.rect(142, 147, 108, 24, online::PINK); online::bevel(cv, 142, 147, 108, 24, false);
     app.atlas.gtext(cv, 152, 152, &d.typed, black);
+    if app.folder_ask.is_none() && app.popup.is_none() { online::caret(cv, 153 + app.atlas.text_width(&d.typed), 153); }
     cv.rect(86 + m, 194, 96, 197, online::PINK); online::bevel(cv, 86 + m, 194, 96, 197, false);
     app.atlas.gtext(cv, 100 + m, 201, "List of Files", maroon);
     cv.rect(86 + m, 219, 94, 1, online::SLATE); cv.rect(88 + m, 220, 94, 1, online::WHITE);

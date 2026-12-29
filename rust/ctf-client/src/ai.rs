@@ -298,6 +298,7 @@ impl App {
         match ev {
             Event::Moved { .. } => Some(false),
             Event::FlagCaptured { result: FlagResult::Win, .. } => { self.ai_won(); Some(true) }
+            Event::Rescued { .. } | Event::FlagCaptured { .. } if self.hold.is_some() => { self.walk_ev = Some((keys[si], ev)); None }
             _ => None,
         }
     }

@@ -115,6 +115,8 @@ fn key_text(cv: &mut Canvas, x: i32, y: i32, key: &str, c: u32) {
 /// the selected row inverted (18 px), the hot letter underlined.
 pub fn draw_list(cv: &mut Canvas, mx: i32, my: i32, mw: i32, rows: &[(&str, char, &str)], sel: usize) {
     let h = rows.len() as i32 * RH + 1;
+    // the row that is being pressed lights up before it runs
+    let sel = (0..rows.len()).find(|&k| online::tapped((mx, my + 1 + k as i32 * RH, mw, RH))).unwrap_or(sel);
     cv.rect(mx, my, mw + 1, h + 2, 0xFF_00_00_00); cv.rect(mx + 1, my + 1, mw - 1, h, 0xFF_FF_FF_FF);
     // with no row lit (menu just opened by a mouse press) the original's top line is white, not black
     if sel >= rows.len() { cv.rect(mx + 1, my, mw - 1, 1, 0xFF_FF_FF_FF); }

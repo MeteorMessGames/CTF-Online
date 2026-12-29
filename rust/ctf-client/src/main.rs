@@ -52,7 +52,11 @@ const PER_SIDE: usize = 24;
 /// (shorter waits by choice: 1.5 s each instead of the original's typical 7.5 s and 15 s)
 const CALLOUT_WAIT_MS: u64 = 1_500;
 const CALLOUT_MOVING_MS: u64 = 1_500;
-fn held(w: &Window, locked: bool, b: MouseButton) -> bool { !locked && w.get_mouse_down(b) }
+fn held(w: &Window, locked: bool, b: MouseButton) -> bool { !locked && (w.get_mouse_down(b) || b == MouseButton::Left && LATCH.with(|l| l.get()).is_some()) }
+/// How long a press in a menu or box shows on what it hits before it acts.
+const TAP_MS: u64 = 90;
+// a press that has just been shown still counts, at its own place, though the button may be up by now
+thread_local!(static LATCH: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) });
 /// A capture on the board (0x1E5A9): both people vanish under the burst; then the winner stands there with his arms up and the loser slumped
 /// (sheet cells 108 / 109 blue, 132 / 133 red) for delay_ticks(1300) while the tune plays, and only then everything is normal again.
 struct CapShow { a: usize, d: usize, from: (i32, i32), at: (i32, i32), won: bool, sung: bool }
@@ -437,7 +441,13 @@ struct App {
     viewer_log: Vec<[u8; 10]>,
     play_next: usize,
     /// playback: the entry whose "is the next person you saw move" box (message 114) was shown, and whether to run it once the box is closed
+    /// The original's DS:0xF770 / 0xF772 (settings +59 / +61, 1 = yes): the opponent has had somebody arrive in side s's jail and sees it on its maps.
+    jail_seen: [bool; 2],
     pb_announced: Option<usize>,
+    /// modern controls: PLAY goes on by itself until it is clicked again
+    pb_run: bool,
+    /// how the last step of a mouse walk ended when it was no plain step (a rescue, a flag that must be captured again)
+    walk_ev: Option<(Dir, Event)>,
     pb_resume: bool,
     /// how often a person was picked (the original's DS:0x10C8, which paces the Learnmode tips)
     sel_count: u32,
@@ -855,7 +865,7 @@ impl App {
     /// Is `side` drawn with the red cells (10..19)? The original's side 0 is red.
     /// What the map shows at a square: in a playback the original draws the team's saved visible grid (DS:0x9133, loaded from the file), not the true terrain.
     fn shown_tile(&self, r: i32, c: i32) -> u8 {
-        if self.mode == Mode::Playback && self.demo.is_none() { if let Some(v) = &self.views[self.side()] { if let Some(&x) = v.get((c * ROWS + r) as usize) { if x != 72 { return if x < 20 { 46 } else { x }; } } } }
+        if self.mode == Mode::Playback && self.demo.is_none() { if let Some(v) = &self.views[self.side()] { if let Some(&x) = v.get((c * ROWS + r) as usize) { if x != 72 { return if x < 20 { self.g.tile(r, c) } else { x }; } } } }
         self.g.tile(r, c)
     }
     fn is_red(&self, side: usize) -> bool { (side == 0) != self.flip_col }
@@ -982,7 +992,6 @@ impl App {
             else if r[0] < 20 { r[0] as usize } else { side * 10 + stance_of(r[0]) };
             self.ghosts[slot] = Some((row, col, cell));
             if code < 50 { self.sfx(sound::Sfx::Noise); self.sfx(sound::Sfx::Success); }
-            else if r[0] < 20 { self.sfx(sound::Sfx::Blip); }
             if code < 50 { self.msg(format!("{} resisted a capture by {}", name(slot), name(actor))); } else { self.msg(format!("{} {verb} to row {row}, col {col}", name(slot))); }
             if code < 50 {
                 if actor != slot { self.ghosts[actor % 50] = None; } // (the sighting stood-in goes)
@@ -1047,7 +1056,7 @@ impl App {
     /// shows only the ground); the playback itself draws them where they were seen.
     fn playback_hides(&self, e: usize) -> bool { self.mode == Mode::Playback && self.demo.is_none() && self.g.side_of(e) as usize != self.side() && self.viewer_log.iter().any(|r| r[3] as usize == e || (r[2] < 50 && r[2] as usize == e)) }
 
-    fn center_on(&mut self, p: usize) {
+    fn center_on(&mut self, p: usize) { if off_board(&self.g.persons[p]) { return; }
         let pr = &self.g.persons[p];
         let (r, c) = (pr.row, pr.col);
         if r < self.scroll.0 + 4 || r >= self.scroll.0 + self.view.0 - 4 { self.scroll.0 = self.mid_row(r); }
@@ -1108,7 +1117,8 @@ impl App {
             self.do_step(ai::walk_keys(dc, dr)[0]);
             return;
         }
-        self.ai_pref = 0;
+        self.ai_pref = 0; self.walk_ev = None;
+        let (before, jailed) = (self.g.persons[who].clone(), self.jailed_mates());
         match self.ai_step(who, goal) {
             Some(false) => {
                 let now = (self.g.persons[who].row, self.g.persons[who].col);
@@ -1119,7 +1129,8 @@ impl App {
                 self.start_slide(who, pos, (now.0 - pos.0, now.1 - pos.1), frames);
             }
             Some(true) => { self.hold = None; }
-            None => self.hold = None,
+            // a rescue, or a flag that has to be captured again: the same boxes as after a key step
+            None => { self.hold = None; if let Some((d, ev)) = self.walk_ev.take() { self.step_result(who, d, pos, scroll0, before, jailed, ev); } }
         }
     }
     /// Modern controls: the square under the pointer, when a click there would send the selected person walking.
@@ -1130,6 +1141,7 @@ impl App {
         let q = self.tile_under()?;
         if self.mine().any(|i| self.g.persons[i].status == Status::Free && (self.g.persons[i].row, self.g.persons[i].col) == q) { None } else { Some(q) }
     }
+    fn movers_left(&self) -> usize { self.mine().filter(|&i| self.g.persons[i].status == Status::Free && self.g.persons[i].mp > 0).count() }
     /// The next person of the side with movement points left, after the selected one (or that one, while nobody is selected).
     fn next_mover(&self) -> Option<usize> {
         let ids: Vec<usize> = self.mine().filter(|&i| self.g.persons[i].status == Status::Free && self.g.persons[i].mp > 0).collect();
@@ -1225,12 +1237,22 @@ impl App {
         let (from, scroll0) = ((self.g.persons[who].row, self.g.persons[who].col), self.scroll);
         let before = self.g.persons[who].clone();
         // the jailed people of the rescuer's team stand where they are until the step happens (they are logged there)
-        let jailed: Vec<(usize, i32, i32)> = self.mine().filter(|&i| self.g.persons[i].status == Status::Jailed).map(|i| (i, self.g.persons[i].row, self.g.persons[i].col)).collect();
+        let jailed = self.jailed_mates();
         // message 102: the square holds an enemy prisoner of the mover's own jail (rules >= 3, Learnmode)
         let onto_prisoner = self.g.opts.rules >= 3 && self.g.persons.iter().enumerate().any(|(i, q)| q.status == Status::Jailed && self.g.side_of(i) != self.g.side && q.row == from.0 + d.delta().0 && q.col == from.1 + d.delta().1 && self.g.on_side(self.g.side, q.col));
         // the box comes first (0x1DD27 runs before the step is made); the step follows when it is closed
         if onto_prisoner && !self.prisoner_done && self.prisoner_due() && matches!(self.g.clone().step(who, d), Event::Moved { .. }) { self.learn_prisoner(); self.pending_step = Some(d); return; }
         let ev = self.step_core(who, d);
+        self.step_result(who, d, from, scroll0, before, jailed, ev);
+    }
+    /// Whether side `s`'s opponent knows where the jail of `s` is.
+    fn jail_known(&self, s: usize) -> bool { self.jail_seen[s] || self.g.opts.prison && self.g.persons[(1 - s) * PER_SIDE..(2 - s) * PER_SIDE].iter().any(|p| p.status == Status::Jailed) }
+    /// The jails `side` sees on the small map and the GLOBAL MAP (file 0x19872 / 0x11719): its own always, the other from the first arrival there. Top left corners.
+    fn jails_on_maps(&self, side: usize) -> Vec<(i32, i32)> { if self.g.opts.prison { [1usize, 0].into_iter().filter(|&s| s == side || self.jail_known(s)).map(|s| self.g.jails[s]).collect() } else { vec![] } }
+    fn jailed_mates(&self) -> Vec<(usize, i32, i32)> { self.mine().filter(|&i| self.g.persons[i].status == Status::Jailed).map(|i| (i, self.g.persons[i].row, self.g.persons[i].col)).collect() }
+
+    /// What a step brings with it on the screen: boxes, sounds, records for the other side's playback, the next person.
+    fn step_result(&mut self, who: usize, d: Dir, from: (i32, i32), scroll0: (i32, i32), before: Person, jailed: Vec<(usize, i32, i32)>, ev: Event) {
         match ev {
             Event::Moved { .. } => {
                 let frames = self.follow(who, d.delta(), scroll0); self.check_spotted(who); self.learn_cost(); self.after_move(); self.start_slide(who, from, d.delta(), frames); }
@@ -1342,7 +1364,8 @@ impl App {
     fn start_anim(&mut self, row: i32, col: i32) {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
         // the original takes the frame count from its shared rand() stream: 20 + rand() % 40 (the same in a playback, where it also moves the stream on)
-        self.anim_frames = if self.mode == Mode::Playback { 20 + (self.rng.next() % 40) as u32 } else { 20 + (nanos / 1000) % 40 };
+        // online the stream belongs to the turn the server replays: a capture watched in the playback must not move it on
+        self.anim_frames = if self.mode == Mode::Playback && self.online.is_none() { 20 + (self.rng.next() % 40) as u32 } else { 20 + (nanos / 1000) % 40 };
         self.anim = Some((row, col, std::time::Instant::now()));
     }
     /// One explosion frame lasts delay_ticks(40 * 1 or 2 when Slow Animation is on) = 5 or 11 ticks of the 145.65 Hz timer.
@@ -1480,6 +1503,8 @@ impl App {
         if !is_sv { if let Some(pre) = &self.pre_turn {
             let n = PER_SIDE; let s = self.g.side as usize;
             for i in s * n..(s + 1) * n { persons[i] = pre[i].clone(); persons[i].mp = 0; }
+            // the turn change has already counted down the way of the mover's own captives to the jail; whoever opens the file does that
+            for i in (1 - s) * n..(2 - s) * n { if matches!(pre[i].status, Status::Travelling { .. }) { persons[i] = pre[i].clone(); } }
         } }
         for (i, p) in persons.iter().enumerate() {
             if p.status == Status::Absent { continue; }
@@ -1514,6 +1539,7 @@ impl App {
         for s in 0..2 { sv.mid[6 + s] = self.flag_seen[s] as u16; }
         for s in 0..2 { sv.mid[2 + s] = self.g.jails[s].1 as u16; sv.mid[4 + s] = self.g.jails[s].0 as u16; }
         sv.settings[PRISON_FLAG] = self.g.opts.prison as u8;
+        for s in 0..2 { if self.jail_known(s) { sv.settings[59 + 2 * s..61 + 2 * s].copy_from_slice(&[1, 0]); } }
         // captures still needed against side 0's / side 1's flag (+42/+44), captures the owner has not been told about (+46/+48)
         for s in 0..2 { sv.settings[42 + 2 * s..44 + 2 * s].copy_from_slice(&(self.g.flag_remaining[s] as u16).to_le_bytes()); sv.settings[46 + 2 * s..48 + 2 * s].copy_from_slice(&(self.g.flag_hits[s] as u16).to_le_bytes()); }
         for s in 0..2 { let (r, c) = self.g.flags[s]; let u = self.g.terrain[(c * ROWS + r) as usize]; sv.set_flag(s, r as u16, c as u16, u); }
@@ -1566,6 +1592,7 @@ impl App {
         self.started = vec![false; 2 * PER_SIDE];
         self.warned = vec![false; 2 * PER_SIDE];
         self.g.end_turn(&mut self.rng);
+        for s in 0..2 { self.jail_seen[s] = self.jail_known(s); }
         if self.g.side == 1 { self.turn += 1; }
         // online the notices stay in the turn file (flag_hits) for the opponent's client to show when it opens the file; taking them here would also make the file differ from the server's replay
         self.flag_queue = if self.ai_active() || self.online.is_some() { vec![] } else { self.g.take_flag_notices() };
@@ -1610,8 +1637,14 @@ impl App {
     }
 
     /// Mouse clicks on the side panel: stance buttons, roster, minimap.
+    /// Modern controls: the End Turn button under the team list.
+    fn end_btn(&self) -> Option<(i32, i32, i32, i32)> {
+        if !self.opts.modern || self.mode != Mode::Play || self.placing.is_some() || self.demo.is_some() || self.title.is_some() { return None; }
+        Some((486, 435, 148, 25))
+    }
     fn click_panel(&mut self, x: i32, y: i32) {
         if x < 480 { return; }
+        if self.end_btn().map_or(false, |b| online::in_rect(b, (x, y))) { self.learn_end_turn(); return; }
         if (226..257).contains(&y) {
             let k = (x - 493) / 35;
             if (0..4).contains(&k) && (x - 493) % 35 < 31 { self.set_stance([2u8, 1, 0, 3][k as usize]); }
@@ -1638,6 +1671,12 @@ impl App {
     }
     fn mid_row(&self, r: i32) -> i32 { (r - self.view.0 / 2).clamp(-1, ROWS - self.view.0) }
     fn mid_col(&self, c: i32) -> i32 { (c - self.view.1 / 2).clamp(0, COLS - self.view.1) }
+    /// Whether something with rows or buttons is open that shows a press before it acts.
+    fn taps(&self) -> bool {
+        if self.boot_box || self.demo.is_some() { return false; }
+        if let Some(e) = &self.mapedit { return self.popup.is_some() || self.folder_ask.is_some() || e.boxed(); }
+        self.menu.is_some() || self.sys.is_some() || self.mode == Mode::Online || self.boxed() && !self.gmap || self.end_btn().map_or(false, |b| online::in_rect(b, self.mpos))
+    }
     /// Whether a box or dialog in the middle of the picture has the mouse.
     fn boxed(&self) -> bool {
         self.popup.is_some() || self.confirm.is_some() || self.letter_ask || self.pb_ask != 0 || self.end_ask || self.opts_dlg.is_some() || self.sound_dlg.is_some() || self.vision_dlg.is_some()
@@ -1806,7 +1845,7 @@ fn pointer(win: &Window, set: &DisplaySettings, app: &mut App) -> Option<(i32, i
     let (dw, dh) = win.get_size();
     let (w, h, crt) = picture(app, set, (dw, dh));
     app.pic = (w as i32, h as i32);
-    let at = win.get_mouse_pos(MouseMode::Discard);
+    let at = LATCH.with(|l| l.get()).or_else(|| win.get_mouse_pos(MouseMode::Discard));
     app.edge = at.map_or((0, 0), |(x, y)| edge_of(x, y, dw, dh));
     // whole scales leave a few pixels at the right and the bottom: there the pointer counts as on the wide picture's edge
     let at = at.map(|(x, y)| if w == W { (x, y) } else { let r = crt.fit_rect(dw as i32, dh as i32, w as i32, h as i32); (x.clamp(r.x0 as f32, (r.x0 + r.w - 1) as f32), y.clamp(r.y0 as f32, (r.y0 + r.h - 1) as f32)) });
@@ -1826,6 +1865,8 @@ fn fit(win: &Window, set: &DisplaySettings, app: &mut App, cv: &mut Canvas) -> c
     crt
 }
 
+/// Captured and returning people are parked at (500, 500) or (600, 600), off the map.
+fn off_board(p: &Person) -> bool { !(0..ROWS).contains(&p.row) || !(0..COLS).contains(&p.col) }
 /// The playing field, as many squares as the canvas holds left of the side panel (partly visible ones too).
 fn draw_field(app: &App, cv: &mut Canvas, side: usize) {
     let (fw, fh) = (cv.w as i32 - 160, cv.h as i32);
@@ -2041,7 +2082,7 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
     cv.rect(488, 3, 144, 144, black);
     let (mx, my, mw, mh) = (489, 4, 142, 142);
     let pbm = app.mode == Mode::Playback && app.demo.is_none();
-    let (wr, wc) = if let (true, Some((r, c))) = (pbm, app.pb_last.map(|l| (l.1, l.2)).or(app.pb_focus)) { (r - 35, c - 35) } else { let q = &app.g.persons[app.sel]; (q.row - 35, q.col - 35) };
+    let (wr, wc) = if let (true, Some((r, c))) = (pbm, app.pb_last.map(|l| (l.1, l.2)).or(app.pb_focus)) { (r - 35, c - 35) } else { let q = &app.g.persons[app.sel]; if off_board(q) { (app.scroll.0 + app.view.0 / 2 - 35, app.scroll.1 + app.view.1 / 2 - 35) } else { (q.row - 35, q.col - 35) } };
     let px = |i: u8| app.atlas.pal[i as usize];
     for ty in 0..71 { for tx in 0..71 {
         let (r, c) = (wr + ty, wc + tx);
@@ -2065,6 +2106,8 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
         let (x, y) = mm(fr, fc);
         if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, 3.min(mx + mw - 2 - x), 3.min(my + mh - 2 - y), rgb(255, 255, 0)); }
     } }
+    // the jails: a yellow frame of 13 x 13 px
+    for (r, c) in app.jails_on_maps(side) { let (x, y) = mm(r, c); for k in 0..13 { for (px_, py_) in [(x + k, y), (x + k, y + 12), (x, y + k), (x + 12, y + k)] { if px_ >= mx && py_ >= my && px_ < mx + mw && py_ < my + mh { cv.rect(px_, py_, 1, 1, px(14)); } } } }
     let foe_c = if app.is_red(side) { rgb(0, 0, 255) } else { rgb(255, 0, 0) };
     // (playback marks the logged people in the watcher's own colour: seen on a Blue team's playback, blue; Red's not checked)
     // playback: an opponent the team once saw is marked by a hollow ring where it was last seen (the saved pair at +4/+6), unless the log shows it
@@ -2116,7 +2159,7 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
         let v = cls(p.row + dr, p.col + dc);
         menu::tall_text(cv, cx, cy, &if v > 9 { String::new() } else { v.to_string() }, white);
     }
-    app.atlas.gtext(cv, 498, 207, &format!("row {}, column {}", p.row, p.col), rgb(0, 125, 0));
+    if !off_board(p) { app.atlas.gtext(cv, 498, 207, &format!("row {}, column {}", p.row, p.col), rgb(0, 125, 0)); }
     // stance buttons
     for k in 0..4usize {
         let x = 493 + k as i32 * 35;
@@ -2138,11 +2181,19 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
         for (j, (v, c)) in [(a.agility, rgb(255, 0, 0)), (a.movement, rgb(255, 255, 0)), (a.stealth, rgb(130, 0, 0)), (a.vision, rgb(255, 223, 190))].iter().enumerate() { cv.rect(x + 10 + j as i32 * 3, y + 12 - bh(*v), 3, bh(*v), *c); }
         if q.status == Status::Free { app.atlas.sprite(cv, app.cell(i), x, y + 15); }
        
-        else if app.g.opts.rules >= 2 && !app.g.opts.prison { let (sx, sy) = if app.is_red(side) { (288, 144) } else { (192, 120) }; app.atlas.blit_rect(cv, sx, sy, 24, 24, x, y + 15, app.atlas.pal[0]); } // no prison: the "caught" cell (file 0x1AC70)
+        // on the way home: the cheering cell, as the original's prison games have it (file 0x1AC70); its games without prison show the bars here, the
+        // remake shows the cheering cell there too, by choice
+        else if matches!(q.status, Status::Returning { .. }) && (app.g.opts.rules >= 2 || app.g.opts.prison) { let (sx, sy) = if app.is_red(side) { (288, 144) } else { (192, 120) }; app.atlas.blit_rect(cv, sx, sy, 24, 24, x, y + 15, app.atlas.pal[0]); }
         else { app.atlas.sprite(cv, app.fam(side) + 4, x, y + 15); }
         if i == app.sel { cv.frame(x, y + 15, 24, 24, white); }
         // large teams use short cards without the movement points (they are on the person card above)
         if present <= 18 { let mpv = if q.status == Status::Free { q.mp } else { 0 }; let fullq = base_mp(q.attrs.movement) * app.g.opts.move_pct[app.g.side_of(i) as usize] / 100; menu::tall_text(cv, x + 3, y + 39, &format!("{:>2}", mpv), if app.g.opts.rules < 2 { if mpv < fullq { gold } else { black } } else if mpv == fullq { black } else if mpv == 0 { rgb(255, 223, 190) } else { gold }); /* file 0x1AE11 */ }
+    }
+    if let Some(b) = app.end_btn() {
+        let n = app.movers_left();
+        online::button_ex(app, cv, b, "End Turn", 0, n == 0, None);
+        let s = match n { 0 => "nobody can move".to_string(), 1 => "1 can still move".into(), n => format!("{n} can still move") };
+        app.atlas.gtext(cv, 485 + (150 - app.atlas.text_width(&s)) / 2, 463, &s, black);
     }
 }
 
@@ -2426,7 +2477,7 @@ fn main() {
         rng: Lcg(seed ^ 0x9e37), ai_seed: None, ai_pref: 0, ai_forced_capture: false, ai_mp0: None, ai_mem: Default::default(), confirm: None, folder_ask: None, file_dirs: [None, None, None], map_dir: None, popup: None, menu: None, menu_id: 1, bar_hold: None, alt: false, demo: None, sys: None, sys_info: sysmenu::Info::default(), sys_req: None, sys_drag: false, quit: false, picker: None, opts: opts0, opts_dlg: None, sound_dlg: None, vision_dlg: None, vision_pick: None, vision_cells: None, vision_on: false, settings_dlg: false, actions: vec![], start_snapshot: None, cheat: false, help: None, newgame: None, ng_prefs: None, ng_sw: (false, true), pb_ask: 0, placing: None, scores_ui: None, scenario_idx: 0, after_pass: None, ai: None, ai_playback: false, gmap: false, ln: Default::default(), etext: exetext::Texts::load(&dir), popup_co: None, learn_queue: vec![], last_stance: (usize::MAX, 0), sound: None, anim: None, step_anim: None, pending_slide: None, flip_col: false, anim_pop: None, anim_rumble: 0, anim_frames: 40, hold: None, tmenu: None, title: if std::env::var_os("CTF_NOTITLE").is_some() || std::env::var_os("CTF_AITRACE").is_some() { None } else { load_title(&dir) }, last_seen: [vec![None; 50], vec![None; 50]], spotted: vec![], frame: 0, end_ask: false, letter_ask: false, move_dlg: false, gm_frame: None, gm_info: false, won_fill: None, flag_queue: vec![], after_more: vec![], panel_hold: None, held_scores: None, eog: 0, won_view: (0, 0), eog_stats: (0, 0, false), mpos: (-1, -1), mdown: false, mtile: std::cell::Cell::new((0, 0)), msg_at: std::cell::Cell::new((0, std::time::Instant::now())), palette: palette(), atlas, base, views, map_name, dir: dir.clone(), player_name: String::new(),
         facing: vec![true; 2 * PER_SIDE], log: vec![], pending: vec![], started: vec![false; 2 * PER_SIDE], move_kind: 0, move_pending: None, warned: vec![false; 2 * PER_SIDE], pb_freed: false, pb_boxes: vec![], startup_boxes: vec![], boot_box: false, startup_up: false, pending_step: None, prisoner_done: false, callout_box: None, defer_end_turn: false, defer_run: false, defer_start: None, callout_since: std::time::Instant::now(), show_callouts: false, start_go: false,
         pb_btn: None, pb_bar: false, pb_last: None, pb_trail: vec![], pb_cap: None, pb_mark: 0, pb_focus: None,
-        viewer_log: vec![], play_next: 0, pb_announced: None, pb_resume: false, sel_count: 0, ghosts: vec![None; 50], pre_turn, turn, ui: OnlineUi::load(), online: None };
+        viewer_log: vec![], play_next: 0, jail_seen: [false; 2], pb_announced: None, pb_run: false, walk_ev: None, pb_resume: false, sel_count: 0, ghosts: vec![None; 50], pre_turn, turn, ui: OnlineUi::load(), online: None };
     if gamefiles::is_shareware(&app.dir) { app.ui.map = gamefiles::BUILTIN_MAP.to_string(); }
     app.init_from_base(lower.ends_with(".md2"));
     app.boot_box = opts_err.is_some(); // 119 / 120 (OPTIONS.FLG): the original draws them before its fonts and colours are set up, so the box is empty (see boot_box_frame)
@@ -2836,8 +2887,27 @@ fn main() {
     let (mut pb_step, mut pb_slid) = (std::time::Instant::now(), false); // the playback's last step by PLAY, and whether it slid
     let mut swallow = false; // a click that closed a dialog must not also act on the board underneath
     let mut locked = false;
+    let mut tap_was = false;
     while window.is_open() {
         let mut keys = window.get_keys_pressed(KeyRepeat::Yes);
+        LATCH.with(|l| l.set(None));
+        // a press in a menu or box first shows on what it hits (row lit, button down), then acts
+        let press = held(&window, locked, MouseButton::Left);
+        if press && !tap_was && app.callout_box.is_none() && app.cap_show.is_none() && app.taps() {
+            if let (Some(at), Some(p)) = (window.get_mouse_pos(MouseMode::Discard), pointer(&window, &settings, &mut app)) {
+                let crt = fit(&window, &settings, &mut app, &mut cv);
+                online::set_tap(Some(app.update.as_ref().map_or(p, |_| app.update_pointer(p))));
+                for _ in 0..2 { draw(&app, &mut cv, settings.filter, settings.integer_scale); } // (the first round finds out whether a button is hit)
+                online::set_tap(None);
+                let t0 = std::time::Instant::now();
+                screen.show(&mut window, &crt, &cv);
+                std::thread::sleep(std::time::Duration::from_millis(TAP_MS).saturating_sub(t0.elapsed()));
+                keys.extend(window.get_keys_pressed(KeyRepeat::No));
+                LATCH.with(|l| l.set(Some(at)));
+            }
+        }
+        tap_was = press;
+        if !keys.is_empty() { online::typed_now(); }
         // as this frame's press finds them: a box or Help window that the press itself opens must not take it too
         let (help_open, box_open) = (app.help.is_some(), app.popup.is_some() || app.confirm.is_some());
         // under "Computer Moving" / "Please wait" nothing takes the mouse or the keys; a button held then counts again only once it is let go
@@ -3148,6 +3218,13 @@ fn main() {
                 app.playback_next(); pb_step = std::time::Instant::now(); pb_slid = app.step_anim.is_some();
             }
         }
+        // modern controls: one click on PLAY plays on by itself; every box waits for its OK, another click on PLAY or any other button stops it
+        if app.pb_run {
+            if app.mode != Mode::Playback || app.demo.is_some() || app.pb_ask != 0 || app.help.is_some() || app.play_next == 0 && !modal_now && !app.pb_resume { app.pb_run = false; }
+            else if !down && !modal_now && !app.pb_resume && app.pb_boxes.is_empty() && app.anim_pop.is_none() && app.step_anim.is_none() && app.anim.is_none() && pb_step.elapsed().as_millis() >= if pb_slid { 150 } else { 300 } {
+                app.playback_next(); pb_step = std::time::Instant::now(); pb_slid = app.step_anim.is_some();
+            }
+        }
         if down && !mouse_was_down && app.mode == Mode::Playback && !help_open {
             {
                 if let Some((sx, sy)) = pointer(&window, &settings, &mut app) {
@@ -3158,7 +3235,7 @@ fn main() {
                         // OK of "... is the next person you saw move" and the other boxes of the playback
                         if box_open && online::in_rect(online::box_geometry(lines, 1).4[0], (sx as i32, sy as i32)) { app.popup = None; app.sfx(sound::Sfx::Click); }
                     } else if app.help.is_none() {
-                        match PB_BUTTONS.iter().position(|r| online::in_rect(*r, (sx as i32, sy as i32))) { Some(0) => { app.pb_btn = Some(0); app.playback_next(); pb_step = std::time::Instant::now(); pb_slid = app.step_anim.is_some(); } Some(1) => { app.pb_btn = Some(1); app.playback_rewind() } Some(2) => { app.pb_btn = Some(2); app.pb_ask = 1 } Some(3) => { app.pb_btn = Some(3); app.open_help(6) } _ => {} }
+                        match PB_BUTTONS.iter().position(|r| online::in_rect(*r, (sx as i32, sy as i32))) { Some(0) if app.pb_run => app.pb_run = false, Some(0) => { app.pb_btn = Some(0); app.pb_run = app.opts.modern; app.playback_next(); pb_step = std::time::Instant::now(); pb_slid = app.step_anim.is_some(); } Some(1) => { app.pb_btn = Some(1); app.playback_rewind() } Some(2) => { app.pb_btn = Some(2); app.pb_ask = 1 } Some(3) => { app.pb_btn = Some(3); app.open_help(6) } _ => {} }
                     }
                 }
             }

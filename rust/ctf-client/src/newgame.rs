@@ -752,6 +752,7 @@ fn draw_sub(app: &App, cv: &mut Canvas, n: &NewGame) {
 
 /// the arrow of a scroll bar button at (x, y), 16x16 (5 rows of triangle and a base line)
 pub fn arrow(cv: &mut Canvas, x: i32, y: i32, up: bool) {
+    if online::tapped((x, y, 16, 16)) { online::bevel(cv, x, y, 16, 16, false); }
     let (k, s) = (0xFF_00_00_00u32, online::SLATE);
     // rows of the triangle from tip to base: (slate left offset, black width)
     let tri: [(i32, i32); 5] = [(7, 0), (6, 1), (5, 3), (4, 5), (3, 7)];
@@ -801,7 +802,7 @@ fn draw_map_dialog(app: &App, cv: &mut Canvas, n: &NewGame) {
     app.atlas.gtext(cv, 164, 114, "Name:", maroon);
     cv.rect(208, 112, 108, 24, online::PINK); online::bevel(cv, 208, 112, 108, 24, false);
     app.atlas.gtext(cv, 218, 117, &n.typed, black);
-    let cx = 218 + app.atlas.text_width(&n.typed) + 1; cv.rect(cx, 117, 1, 13, black);
+    if app.folder_ask.is_none() && app.popup.is_none() { online::caret(cv, 218 + app.atlas.text_width(&n.typed) + 1, 117); }
     // list
     cv.rect(152 + m, 159, 96, 197, online::PINK); online::bevel(cv, 152 + m, 159, 96, 197, false);
     app.atlas.gtext(cv, 152 + m + (96 - app.atlas.text_width("Maps")) / 2, 166, "Maps", maroon); // ("List of Files" in the original)
@@ -912,7 +913,7 @@ fn draw_name(app: &App, cv: &mut Canvas, n: &NewGame) {
     let fw = if pw { 108 } else { 198 };
     cv.rect(208, 197, fw, 24, online::PINK); online::bevel(cv, 208, 197, fw, 24, false);
     app.atlas.gtext(cv, 218, 202, &n.typed, 0xFF_00_00_00);
-    let cx = 218 + app.atlas.text_width(&n.typed) + 1; cv.rect(cx, 202, 1, 13, 0xFF_00_00_00);
+    if (pw || app.newgame.as_ref().map_or(true, |g| g.page == 4)) && app.popup.is_none() { online::caret(cv, 218 + app.atlas.text_width(&n.typed) + 1, 202); }
     online::button(app, cv, NM_OK, "OK", 1, true);
     online::button_ex(app, cv, NM_CANCEL, "Cancel", 2, false, Some((31, 14)));
 }

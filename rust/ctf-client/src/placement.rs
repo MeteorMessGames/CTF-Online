@@ -102,8 +102,8 @@ impl App {
             self.placing = None;
             self.update_explored();
             if after == After::SendTurn { self.end_turn(); } else {
-                // the server replays this turn from the board as arranged
-                if self.online.is_some() { let st = self.build_save(false); self.actions.clear(); self.start_snapshot = Some(st); }
+                // the server replays this turn from the board as arranged (a turn file holds the mover's people as in `pre_turn`: without this, where they stood before)
+                if self.online.is_some() { self.pre_turn = Some(self.g.persons.clone()); let st = self.build_save(false); self.actions.clear(); self.start_snapshot = Some(st); }
                 self.mode = Mode::Play; self.msg("Placement done - play your turn");
             }
         } else {

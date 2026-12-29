@@ -88,6 +88,8 @@ pub struct Editor {
 fn text(m: &[u8], at: usize) -> String { m.get(at..).map(|s| s.iter().take_while(|&&b| b != 0).map(|&b| b as char).collect()).unwrap_or_default() }
 
 impl Editor {
+    /// A menu, box or Help window is open.
+    pub fn boxed(&self) -> bool { !matches!(self.modal, Modal::None) || self.help.is_some() }
     /// Opens the editor on a blank map. Without the player's MAPBUILD.EXE there is nothing to take the texts from: `Err(why)`.
     pub fn open(dir: &str, table: Option<ctf_formats::mapcodec::Table>) -> Result<Editor, String> {
         let exe = std::fs::read(format!("{dir}/MAPBUILD.EXE")).map_err(|_| "The map builder needs MAPBUILD.EXE from the original game in the game folder.".to_string())?;
@@ -571,7 +573,7 @@ pub fn draw(app: &App, cv: &mut Canvas) {
             for (i, (lab, v, cur)) in [("How wide:", w, !*on_h), ("How tall:", h, *on_h)].into_iter().enumerate() {
                 let y = 175 + 52 * i as i32;
                 cv.rect(175, y, 161, 36, online::PINK); online::bevel(cv, 175, y, 161, 36, false);
-                a.gtext(cv, 190 + 10 * i as i32, y + 10, &format!("{lab} {v}{}", if cur && !v.is_empty() { "_" } else { "" }), online::MAROON);
+                a.gtext(cv, 190 + 10 * i as i32, y + 10, &format!("{lab} {v}{}", if cur && !v.is_empty() && online::caret_on() { "_" } else { "" }), online::MAROON);
             }
             let (okr, nor) = ((172, 284, 69, 42), (273, 283, 71, 44));
             let any = online::in_rect(okr, app.mpos) || online::in_rect(nor, app.mpos);
@@ -595,14 +597,16 @@ fn draw_file(app: &App, cv: &mut Canvas, e: &Editor, save: bool, typed: &str, fi
     a.gtext(cv, 98 + dx, 149 + dy, "Name:", maroon);
     cv.rect(142 + dx, 147 + dy, 108, 24, online::PINK); online::bevel(cv, 142 + dx, 147 + dy, 108, 24, false);
     a.gtext(cv, 152 + dx, 152 + dy, typed, black);
-    cv.rect(152 + dx + a.text_width(typed), 153 + dy, 1, 13, black);
+    if app.folder_ask.is_none() && app.popup.is_none() { online::caret(cv, 153 + dx + a.text_width(typed), 153 + dy); }
     let dx = dx + m;
     cv.rect(86 + dx, 194 + dy, 96, 197, online::PINK); online::bevel(cv, 86 + dx, 194 + dy, 96, 197, false);
     a.gtext(cv, 86 + dx + (96 - a.text_width("Maps")) / 2, 201 + dy, "Maps", maroon); // ("List of Files" in the original; as in New Game's Select Map)
     cv.rect(86 + dx, 219 + dy, 94, 1, online::SLATE); cv.rect(88 + dx, 220 + dy, 94, 1, online::WHITE);
     for (i, f) in files.iter().skip(scroll).take(FROWS).enumerate() {
         let y = 224 + dy + 16 * i as i32;
-        a.gtext(cv, 101 + dx, y, &Editor::stem(f), black);
+        let sel = !typed.is_empty() && Editor::stem(f) == typed.to_ascii_lowercase(); // as in the Load and Save boxes
+        if sel { cv.rect(99 + dx, y + 1, 60, 15, maroon); }
+        a.gtext(cv, 101 + dx, y, &Editor::stem(f), if sel { online::PINK } else { black });
     }
     cv.rect(163 + dx, 221 + dy, 16, 168, online::PINK); cv.rect(162 + dx, 221 + dy, 1, 168, black); cv.rect(179 + dx, 221 + dy, 1, 168, black);
     online::bevel(cv, 163 + dx, 221 + dy, 16, 16, true); newgame::arrow(cv, 163 + dx, 221 + dy, true);

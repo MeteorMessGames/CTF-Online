@@ -82,6 +82,7 @@ pub fn draw_gmap(app: &App, cv: &mut Canvas) {
     } }
     let (own_c, foe_c) = if app.is_red(side) { (rgb(255, 0, 0), rgb(0, 0, 255)) } else { (rgb(0, 0, 255), rgb(255, 0, 0)) };
     let cell = |r: i32, c: i32| (x0 + c * 2, y0 + r * 2);
+    for (r, c) in app.jails_on_maps(side) { let (x, y) = cell(r, c); cv.frame(x, y, 13, 13, app.atlas.pal[14]); }
     for fs in 0..2usize { let (fr, fc) = app.g.flags[fs]; if fs == side || app.enemy_flag_known(side) { let (x, y) = cell(fr, fc); cv.rect(x, y, 3, 3, rgb(255, 255, 0)); } }
     for d in app.drawn_enemies() { let p = &app.g.persons[d]; let (x, y) = cell(p.row, p.col); cv.rect(x, y, 3, 3, foe_c); }
     for i in app.mine() { let p = &app.g.persons[i]; if p.status == Status::Free {

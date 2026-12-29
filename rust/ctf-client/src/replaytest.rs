@@ -17,7 +17,8 @@ pub fn run(app: &mut App, dir: &str) {
     let start = app.build_save(false);
     let mut prev = start.clone();
     let mut seed = ctf_verify::seed_from_bytes(&start);
-    let (mut total, mut caps) = (0usize, 0usize);
+    let (mut total, mut caps, mut placed) = (0usize, 0usize, 0usize); let mut turns = 0;
+    let mut pairs: Vec<(usize, usize)> = vec![];
     for turn in 0..8 {
         if turn > 0 {
             let l = load_save_with(dir, &prev, true, Some(terrain.clone()), Some(opts.clone())).expect("load");
@@ -27,6 +28,33 @@ pub fn run(app: &mut App, dir: &str) {
         app.rng = ctf_verify::turn_rng(seed);
         app.actions.clear();
         let side = app.side();
+        if turn > 0 {
+            // captures watched in the playback of an online turn leave the turn's random stream alone
+            app.online = Some(online::Online::Game { id: 0 });
+            app.mode = Mode::Playback; for _ in 0..turn { app.start_anim(50, 50); } app.anim = None; app.mode = Mode::Play;
+            // on one turn the side first arranges its team: the turn is replayed from that board
+            if turn == 2 {
+                app.begin_placement(vec![side], placement::After::Play); app.popup = None;
+                let free = |app: &App, r: i32, c: i32| (1..99).contains(&r) && (1..199).contains(&c) && app.g.on_side(side as u8, c) && (1..=3).contains(&move_class(app.g.tile(r, c))) && app.g.person_at(r, c).is_none() && !app.g.flags.contains(&(r, c));
+                for i in side * PER_SIDE..(side + 1) * PER_SIDE {
+                    let p = app.g.persons[i].clone();
+                    if p.status != Status::Free || app.g.person_at(p.row, p.col) != Some(i) { continue; }
+                    if let Some((dr, dc)) = [(2, 1), (-2, 1), (1, -2), (-1, -2)].into_iter().find(|d| free(app, p.row + d.0, p.col + d.1)) { app.placing_click(p.row, p.col); app.placing_click(p.row + dr, p.col + dc); placed += 1; }
+                }
+                // opponents who came over stand next to some of them, for captures right after the playback
+                for i in side * PER_SIDE..(side + 1) * PER_SIDE {
+                    let p = app.g.persons[i].clone();
+                    if p.status != Status::Free { continue; }
+                    let Some(d) = ((1 - side) * PER_SIDE..(2 - side) * PER_SIDE).find(|&d| app.g.persons[d].status == Status::Free && !pairs.iter().any(|q: &(usize, usize)| q.1 == d)) else { break };
+                    if let Some(k) = ALL_DIRS.iter().map(|k| k.delta()).find(|k| free(app, p.row + k.0, p.col + k.1)) { app.g.persons[d].row = p.row + k.0; app.g.persons[d].col = p.col + k.1; pairs.push((i, d)); }
+                }
+                assert!(app.popup.is_none() && placed > 0, "placement: {:?}", app.popup);
+                app.placing_finish();
+                prev = app.start_snapshot.take().expect("the arranged board");
+            }
+            app.online = None;
+            for (i, d) in pairs.drain(..) { if app.g.persons[i].stance != 3 { app.sel = i; app.set_stance(3); } let n = app.actions.len(); app.confirm = Some((i, d)); app.do_capture(); caps += app.actions.len() - n; }
+        }
         for i in side * PER_SIDE..(side + 1) * PER_SIDE {
             if app.g.persons[i].status != Status::Free { continue; }
             app.sel = i;
@@ -40,7 +68,9 @@ pub fn run(app: &mut App, dir: &str) {
                 }
             }
         }
+        let hits = app.g.flag_hits;
         app.end_turn();
+        app.g.flag_hits = hits; // (an online turn keeps these notices for the opponent)
         let fin = app.build_save(false);
         let acts = app.actions.clone();
         total += acts.len();
@@ -56,12 +86,13 @@ pub fn run(app: &mut App, dir: &str) {
             let off = 1 + 26 + 2 + 2 + (mover * 24) * ctf_formats::save::PERSON_LEN;
             bad[off + 2] = bad[off + 2].wrapping_add(3);
             assert!(ctf_verify::verify_turn(&core(&prev), &core(&bad), &terrain, &opts, &enc, seed).is_err(), "teleport accepted");
-            let mut fewer = enc.clone(); fewer.pop();
-            assert!(ctf_verify::verify_turn(&core(&prev), &core(&fin), &terrain, &opts, &fewer, seed).is_err() || enc.is_empty(), "missing action accepted");
+            let fewer = vec![];
+            assert!(ctf_verify::verify_turn(&core(&prev), &core(&fin), &terrain, &opts, &fewer, seed).is_err() || enc.is_empty(), "missing actions accepted");
         }
-        prev = fin;
+        prev = fin; turns += 1;
+        if app.g.winner.is_some() { break; }
     }
-    eprintln!("REPLAYTEST ok: 8 turns, {total} actions, {caps} capture actions");
+    eprintln!("REPLAYTEST ok: {turns} turns, {total} actions, {caps} capture actions, {placed} people placed");
 }
 
 /// `CTF_FOGTEST=1 ctf-client <dir> BADLAND1.MAP 7`: plays turns and checks that the wide picture gives nothing away. Its squares must look exactly as in

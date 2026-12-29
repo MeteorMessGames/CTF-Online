@@ -226,7 +226,7 @@ impl App {
         }
         self.scenario_idx = u16::from_le_bytes([l.base.settings[30], l.base.settings[31]]);
         self.flag_queue = l.flag_notices.clone();
-        self.g = l.game; self.explored = l.explored; self.flag_seen = l.flag_seen; self.base = Some(l.base); self.views = l.views; self.map_name = l.map_name;
+        self.g = l.game; self.explored = l.explored; self.flag_seen = l.flag_seen; self.jail_seen = [59, 61].map(|o| l.base.settings[o] == 1 && l.base.settings[o + 1] == 0); self.base = Some(l.base); self.views = l.views; self.map_name = l.map_name;
         self.pre_turn = l.pre_turn; self.turn = l.turn;
         if l.cheat { self.cheat = true; }
         self.log.clear(); self.pending.clear(); self.started = vec![false; 2 * PER_SIDE];
@@ -244,7 +244,7 @@ impl App {
         self.last_seen = [vec![None; 50], vec![None; 50]]; self.learn_reset();
         self.g = new_game_hand(terrain, seed, opts, defenders, scenario, hand, personas);
         self.ai = None; self.ai_playback = false;
-        self.explored = [vec![false; 20000], vec![false; 20000]]; self.flag_seen = [false; 2];
+        self.explored = [vec![false; 20000], vec![false; 20000]]; self.flag_seen = [false; 2]; self.jail_seen = [false; 2];
         self.base = None; self.views = [None, None]; self.map_name = file.to_ascii_lowercase();
         self.pre_turn = None; self.turn = 1;
         self.log.clear(); self.pending.clear(); self.started = vec![false; 2 * PER_SIDE];
@@ -506,7 +506,7 @@ fn field(app: &App, cv: &mut Canvas, x: i32, y: i32, label: &str, val: &str, foc
     cv.rect(x + 100, y, 198, 24, PINK); bevel(cv, x + 100, y, 198, 24, false);
     let shown: String = { let mut s = val.to_string(); while app.atlas.text_width(&s) > 176 { s.remove(0); } s };
     app.atlas.gtext(cv, x + 109, y + 6, &shown, 0xFF_00_00_00);
-    if focus { let cx = x + 109 + app.atlas.text_width(&shown) + 1; cv.rect(cx, y + 6, 1, 13, 0xFF_00_00_00); }
+    if focus { caret(cv, x + 109 + app.atlas.text_width(&shown) + 1, y + 6); }
 }
 
 /// A list in the original's style: sunken pink box, maroon heading over a groove, 16 px rows, the selected row a maroon bar.
@@ -528,7 +528,9 @@ pub fn button(app: &App, cv: &mut Canvas, r: (i32, i32, i32, i32), label: &str, 
 /// `lab`: (x, y) of the label from the button's corner where the original places it off the usual rule.
 pub fn button_ex(app: &App, cv: &mut Canvas, r: (i32, i32, i32, i32), label: &str, icon: u8, outline: bool, lab: Option<(i32, i32)>) {
     let (x, y, w, h) = r;
-    let pressed = app.mdown && in_rect(r, app.mpos);
+    let hit = tapped(r); if hit { TAP_HIT.with(|t| t.set(true)); }
+    let pressed = hit || app.mdown && in_rect(r, app.mpos);
+    let outline = if TAP_HIT.with(|t| t.get()) { hit } else { outline }; // a pressed button takes the black outline from the default one
     if outline {
         let k = 0xFF_00_00_00; // two rings of black with the corner pixel cut
         cv.rect(x - 1, y - 2, w + 2, 1, k); cv.rect(x - 1, y + h + 1, w + 2, 1, k); cv.rect(x - 2, y - 1, 1, h + 2, k); cv.rect(x + w + 1, y - 1, 1, h + 2, k);
@@ -554,6 +556,16 @@ pub fn button_ex(app: &App, cv: &mut Canvas, r: (i32, i32, i32, i32), label: &st
         app.atlas.gtext(cv, x + lx + pressed as i32, y + ly + oy, label, MAROON);
     }
 }
+// TAP: the place of the press that is being shown before it acts (see TAP_MS in main.rs); TAP_HIT: it is on a button; TYPED: the last key press.
+thread_local!(pub static TAP: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) }; static TAP_HIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; static TYPED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) });
+pub fn tapped(r: (i32, i32, i32, i32)) -> bool { TAP.with(|t| t.get()).map_or(false, |p| in_rect(r, p)) }
+/// Start (or end) showing a press.
+pub fn set_tap(p: Option<(i32, i32)>) { TAP.with(|t| t.set(p)); TAP_HIT.with(|t| t.set(false)); }
+/// A key was pressed: the text cursor shows at once, as in the original (0xC459).
+pub fn typed_now() { TYPED.with(|t| t.set(Some(std::time::Instant::now()))); }
+/// The original's text cursor (0xC459 / 0xC422): a 1 x 13 bar behind the text, shown after each key and flipped every 50 ticks of the 145.65 Hz timer (343 ms).
+pub fn caret_on() -> bool { TYPED.with(|t| { let t0 = t.get().unwrap_or_else(|| { let n = std::time::Instant::now(); t.set(Some(n)); n }); (t0.elapsed().as_millis() / 343) % 2 == 0 }) }
+pub fn caret(cv: &mut Canvas, x: i32, y: i32) { if caret_on() { cv.rect(x, y, 1, 13, 0xFF_00_00_00); } }
 pub fn in_rect(r: (i32, i32, i32, i32), p: (i32, i32)) -> bool { p.0 >= r.0 && p.0 < r.0 + r.2 && p.1 >= r.1 && p.1 < r.1 + r.3 }
 
 /// Draw a dialog's buttons; the first is the default (keyboard Enter) and is outlined unless the mouse is on one of them.

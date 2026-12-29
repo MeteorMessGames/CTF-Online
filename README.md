@@ -53,7 +53,7 @@ An unofficial fan remake of **Capture the Flag** (1993), the DOS game by **Richa
 
 Handy keys while playing: `Esc` / `F12` Game Menu (picture size, filter, fullscreen, volume, sound, controls, scroll speed), `F10` File menu, `F2` online games, `F9` next filter, `F11` fullscreen. The in-game Help menu explains the rest. Set `CTF_NOSOUND=1` to run silently.
 
-Two options in the Game Menu, both off at first: **Picture Size: Wide** fills wide screens without stretching and shows more of the map, and **Controls: Modern** lets you click to select people, move the view and walk, with the way and its cost shown first. Neither shows anything the original would hide.
+Two options in the Game Menu, both off at first: **Picture Size: Wide** fills wide screens without stretching and shows more of the map, and **Controls: Modern** lets you click to select people, move the view and walk, with the way and its cost shown first and an End Turn button under the team list. Neither shows anything the original would hide.
 
 ## Download
 

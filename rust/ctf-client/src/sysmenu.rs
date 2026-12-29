@@ -21,6 +21,7 @@ fn arrow_box(i: usize, left: bool) -> (i32, i32, i32, i32) { (if left { VX } els
 
 pub fn draw(app: &App, cv: &mut Canvas) {
     let Some(sel) = app.sys else { return };
+    let sel = (0..7).find(|&i| online::tapped((PX + 6, row_y(i), PW - 12, RH))).unwrap_or(sel);
     online::dialog(app, cv, X, Y, W_, H_, "Game Menu");
     let ph = 7 * RH + 16;
     cv.rect(PX, PY, PW, ph, online::PINK); online::bevel(cv, PX, PY, PW, ph, false);
@@ -40,7 +41,7 @@ pub fn draw(app: &App, cv: &mut Canvas) {
         } else {
             for left in [true, false] {
                 let (bx, by, bw, bh) = arrow_box(i, left);
-                cv.rect(bx, by, bw, bh, online::PINK); online::bevel(cv, bx, by, bw, bh, true);
+                cv.rect(bx, by, bw, bh, online::PINK); online::bevel(cv, bx, by, bw, bh, !online::tapped((bx, by, bw, bh)));
                 for k in 0..5 { let h = if left { k } else { 4 - k }; cv.rect(bx + 6 + k, by + 9 - h, 1, 2 * h + 1, 0xFF_00_00_00); }
             }
             app.atlas.gtext(cv, VX + (VW - tw) / 2, y + 12, t, vc);
