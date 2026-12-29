@@ -67,7 +67,7 @@ fn count(app: &App, id: u8) -> usize { let v14 = app.etext.v14; match id { 0 => 
 /// Both are read at run time from `vgafont.bin` (4096 bytes of font, then per key letter: the letter and 10 rows of 16 bits), found next to the
 /// program, in the game folder or in the current folder. Without the file the built-in open face is used.
 struct UiFont { vga: Vec<u8>, keys: Vec<(u8, [u16; 10])> }
-/// The built-in face (tools/mkfont.py, from DejaVu Sans Mono, see NOTICES.md): used when no vgafont.bin is found.
+/// The built-in face (tools/mkfont.py, from the open Uni-VGA font, see NOTICES.md): used when no vgafont.bin is found.
 const OPEN_FONT: &[u8] = include_bytes!("../assets/vgafont.bin");
 fn parse_font(b: &[u8]) -> UiFont {
     let keys = b[4096..].chunks_exact(21).map(|c| { let mut r = [0u16; 10]; for i in 0..10 { r[i] = u16::from_be_bytes([c[1 + i * 2], c[2 + i * 2]]); } (c[0], r) }).collect();

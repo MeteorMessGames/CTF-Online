@@ -1,30 +1,22 @@
 #!/usr/bin/env python3
-"""mkfont.py - build the clean-room UI font (rust/ctf-client/assets/vgafont.bin). Without the second argument it renders DejaVu Sans Mono Bold (Bitstream Vera / DejaVu licence,
-see NOTICES.md) and uses nothing of the original. With the path of a vgafont.bin made from the running original, that face and its shortcut letters are used as they are and only the missing shortcut letters are rendered. Layout as menu.rs reads it: 256 glyphs of 16 bytes (8x16), then per shortcut
-letter 21 bytes: the letter and 10 rows of 16 bits (big-endian, glyph starts at bit 2).
-  python3 tools/mkfont.py [DejaVuSansMono-Bold.ttf] [original vgafont.bin]"""
-import sys, os
-from PIL import Image, ImageDraw, ImageFont
-TTF = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] != '-' else '/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf'
+"""mkfont.py - build the UI font (rust/ctf-client/assets/vgafont.bin). Everything in it comes from one open font.
+Layout: 4096 bytes (256 glyphs of 8x16, one byte per row) then per shortcut letter 21 bytes: the letter and 10 rows of 16 bits (big-endian, glyph starts at bit 2).
+ - The 8x16 face is the standard PC VGA face as the open "Uni-VGA" console font (Dmitry Bolkhovityanov, MIT-style licence, see NOTICES.md),
+   read from a PSF file (Debian: /usr/share/consolefonts/Lat15-VGA16.psf.gz), with the apostrophe and the bar drawn by hand in the IBM form.
+ - The shortcut letters (E I O S T V, the only ones any menu draws) are the same font's letters, rows 2 to 11.
+  python3 tools/mkfont.py [font.psf.gz]"""
+import sys, os, gzip
+PSF = sys.argv[1] if len(sys.argv) > 1 else '/usr/share/consolefonts/Lat15-VGA16.psf.gz'
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'rust', 'ctf-client', 'assets', 'vgafont.bin')
-ORIG = sys.argv[2] if len(sys.argv) > 2 else None   # optional: a vgafont.bin made from the running original; its face and shortcut letters are used as they are
-def glyph(ch, size, w, h, dx=0, dy=0):
-    im = Image.new('1', (w, h), 0); d = ImageDraw.Draw(im); d.fontmode = '1'
-    d.text((dx, dy), ch, font=ImageFont.truetype(TTF, size), fill=1)
-    return im
-out = bytearray(4096)
-okeys = {}
-if ORIG:
-    ob = open(ORIG, 'rb').read(); out[:] = ob[:4096]
-    okeys = {ob[4096 + i * 21]: ob[4096 + i * 21: 4096 + (i + 1) * 21] for i in range((len(ob) - 4096) // 21)}
-for n in (range(32, 127) if not ORIG else []):
-    im = glyph(chr(n), 13, 8, 16)
-    for y in range(16): out[n * 16 + y] = sum(1 << (7 - x) for x in range(8) if im.getpixel((x, y)))
-for ch in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ':
-    if ord(ch) in okeys: out += okeys[ord(ch)]; continue
-    if ORIG: continue   # only the letters the menus draw (E I O S T V) are kept; the rest were never displayed
-    im = glyph(ch, 14, 10, 24)
-    box = im.getbbox(); top = box[1]
-    rows = [sum(1 << (15 - (x + 2)) for x in range(10) if im.getpixel((x, top + y))) for y in range(10)]
-    out += bytes([ord(ch)]) + b''.join(r.to_bytes(2, 'big') for r in rows)
+d = gzip.open(PSF).read()
+assert d[:2] == b'\x36\x04' and d[3] == 16, 'need a PSF1 8x16 font'
+face = bytearray(d[4:4 + 256 * 16])
+def rows(pic): return bytes(int(r.replace('.', '0').replace('#', '1'), 2) for r in pic)
+# the two ASCII glyphs where the Linux face differs from the IBM one
+face[0x27 * 16:0x28 * 16] = rows(['........', '..##....', '..##....', '..##....', '.##.....'] + ['........'] * 11)
+face[0x7c * 16:0x7d * 16] = rows(['........', '........'] + ['...##...'] * 4 + ['........'] + ['...##...'] * 5 + ['........'] * 4)
+# shortcut letters: the face's own capitals (10 rows from row 2), one column further right
+out = bytearray(face)
+for ch in b'EOSVTI':
+    out += bytes([ch]) + b''.join((face[ch * 16 + 2 + y] << 5).to_bytes(2, 'big') for y in range(10))
 open(OUT, 'wb').write(out); print('wrote', OUT, len(out))

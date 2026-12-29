@@ -20,5 +20,5 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-This licence covers this project's code only. One file has its own licence: rust/ctf-client/src/opl2.rs is under the LGPL 2.1 or later (LICENSE-LGPL-2.1.txt, NOTICES.md). Rust crates keep their own licences (see rust/Cargo.lock); the DejaVu font licence is in NOTICES.md.
+This licence covers this project's code only. One file has its own licence: rust/ctf-client/src/opl2.rs is under the LGPL 2.1 or later (LICENSE-LGPL-2.1.txt, NOTICES.md). Rust crates keep their own licences (see rust/Cargo.lock); the Uni-VGA font licence is in NOTICES.md.
 The original game "Capture the Flag" (1993, Carr Software) is not part of this project and is not covered by it.
