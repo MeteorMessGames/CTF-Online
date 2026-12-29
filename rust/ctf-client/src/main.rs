@@ -1415,6 +1415,7 @@ impl App {
                     self.log_open = true;
                 } else { self.log_lost(who); }
                 self.started[who] = true;
+                self.ai_clear_marks(who); // before the new view is worked out, as in the original
                 self.update_explored();
             }
             _ => {}
@@ -1483,6 +1484,8 @@ impl App {
         // the record shows the defender where it stood, so write it before it is parked in prison
         let before = (self.g.persons[d].row, self.g.persons[d].col);
         self.actions.push(ctf_verify::Action::Capture { attacker: a as u8, defender: d as u8 });
+        // the computer too must have the points to run onto the opponent's square (0xFA6B); without them there is no try and no roll
+        if self.ai_forced_capture && self.g.opts.rules >= 4 && self.g.persons[a].mp < self.g.capture_need(a, d) { self.actions.pop(); return Event::Illegal("no movement points left"); }
         let res = if self.ai_forced_capture && self.g.persons[a].mp < 3 {
             // the computer's capture has no 3-point gate (recorded: a try with 1 point left); the odds still come from the points it has
             struct Fixed(i32); impl Rng for Fixed { fn next(&mut self) -> i32 { self.0 } }
@@ -2798,10 +2801,13 @@ fn main() {
         if std::env::var_os("CTF_AIDEBUG").is_some() { for r in [28, 32, 63, 68] { println!("row {r}: {:?}", (96..132).map(|c| move_class(terrain[(c * ROWS + r) as usize])).collect::<Vec<_>>()); } }
         // the recording's terrain has ground (46) under the people and the flags when it was taken; the flags' tiles come back from the map file
         let mut terrain = terrain;
-        if let Ok(map) = load_terrain(&app.dir, &map_file) { for f in [fl(48), fl(49)] { let k = (f.1 * ROWS + f.0) as usize; if k < terrain.len() && terrain[k] == 46 && map[k] >= 19 { terrain[k] = map[k]; } } }
+        if let Ok(map) = load_terrain(&app.dir, &map_file) { for f in [fl(48), fl(49)] { let k = (f.1 * ROWS + f.0) as usize; if k < terrain.len() && terrain[k] == 46 && map[k] >= 19 { terrain[k] = map[k]; } }
+            // ... and so does the ground under everybody's first square, when the recording was made on this very map
+            let odd: Vec<usize> = (0..terrain.len().min(map.len())).filter(|&k| terrain[k] != map[k] && (1..99).contains(&(k % 100)) && (100..19900).contains(&k)).collect();
+            if odd.len() <= 100 { for k in odd { if terrain[k] == 46 && map[k] >= 19 { terrain[k] = map[k]; } } } }
         // the options as the recorded game had them (settings block DS:0xF735: darkness +32/+33, dusk +50/+52, flag/people visible +55..58, prison +54)
         let mut opts = if t["sw"].as_bool() == Some(true) { Options::shareware() } else { Options::default() };
-        opts.rules = std::env::var("CTF_AIRULES").ok().and_then(|v| v.parse().ok()).unwrap_or(3); // the new opponent behaviour is gated on rules >= 3
+        opts.rules = std::env::var("CTF_AIRULES").ok().and_then(|v| v.parse().ok()).unwrap_or(ctf_rules::game::RULES_VERSION);
         { let ds0 = b64(t["log"][0]["ds"].as_str().unwrap()); let st = &ds0[0xF735..0xF735 + 75];
           let vis = |o: usize| { let v = u16::from_le_bytes([st[o], st[o + 1]]) as i32; if v == 0 { 100 } else { v.clamp(1, 100) } };
           opts.darkness = [st[32] != 0, st[33] != 0]; opts.vision_pct = [vis(50), vis(52)];
@@ -2825,10 +2831,13 @@ fn main() {
             // differential test: feed the original's state before its AI turn k and its rand() seed, compare every AI person's end position with the original's state k+1
             let unz = |k: &str, e: &serde_json::Value| -> Vec<u8> { b64(e[k].as_str().unwrap()) };
             let logv: Vec<serde_json::Value> = t["log"].as_array().unwrap().iter().filter(|e| e["side"].as_u64().map_or(true, |sd| sd as usize == 1 - cs)).cloned().collect(); // only dumps taken at the human's turn (a dump mid-way through the computer's move is no start state)
-            let (mut same, mut total) = (0, 0);
+            let (mut same, mut total, mut fine, mut hsame, mut htotal, mut skipped) = (0, 0, 0, 0, 0, 0);
             for k in 0..logv.len() - 1 {
                 let (a, b) = (&logv[k], &logv[k + 1]);
                 if a.get("ds").is_none() || a.get("seed").is_none() || b.get("ds").is_none() { continue; }
+                // the recorder sometimes saved the next state before the computer had played: same turn number and nobody on another square (points may be refilled already). A new turn number always counts.
+                let stood = |i: usize| -> bool { let sq = |e: &serde_json::Value| e["persons"][i].as_str().unwrap()[..8].to_string(); sq(a) == sq(b) };
+                if a.get("after").is_none() && a["turn"] == b["turn"] && (0..2 * PER_SIDE).all(stood) { skipped += 1; println!("turn {k}->{}: skipped: computer had not played", k + 1); continue; }
                 // `after` = the persons at the end of the computer's turn (the next entry also holds the human's captures)
                 let b = if a.get("after").is_some() { serde_json::json!({ "persons": a["after"], "far": b["far"] }) } else { b.clone() };
                 let b = &b;
@@ -2850,7 +2859,7 @@ fn main() {
                 // the trace's terrain has ground (46) where a person stood when it was recorded; person[13] holds the tile under each person
                 for i in 0..2 * PER_SIDE { if i % PER_SIDE < tn[i / PER_SIDE] { let o = 0xE305 + i * 0x43; let (r, c) = (i16::from_le_bytes([ds[o], ds[o + 1]]) as usize, i16::from_le_bytes([ds[o + 2], ds[o + 3]]) as usize); let u = ds[o + 13]; if r < ROWS as usize && c < COLS as usize && u >= 19 { app.g.terrain[c * ROWS as usize + r] = u; } } }
                 { // the computer's memory of the human's people as the original had it at the start of its turn (P.4/P.6 = last sighting, P.12 = in view)
-                  let n = 2 * PER_SIDE; app.ai_mem = ai::AiMem { fresh: false, side: Some(cs), seen: vec![None; n], q: vec![None; n], vis: vec![false; n] };
+                  let n = 2 * PER_SIDE; app.ai_mem = ai::AiMem { head: (0..n).map(|i| { let h = b["persons"][i].as_str().unwrap(); u16::from_str_radix(&h[54..56], 16).unwrap() << 8 | u16::from_str_radix(&h[52..54], 16).unwrap() }).collect(), fresh: false, side: Some(cs), seen: vec![None; n], q: vec![None; n], vis: vec![false; n] };
                   if std::env::var_os("CTF_NOAIMEM").is_none() { for i in (1 - cs) * PER_SIDE..(2 - cs) * PER_SIDE { if i % PER_SIDE < tn[i / PER_SIDE] { let h = a["persons"][i].as_str().unwrap(); let v: Vec<u8> = (0..h.len() / 2).map(|j| u8::from_str_radix(&h[2 * j..2 * j + 2], 16).unwrap()).collect();
                       let w = |o: usize| i16::from_le_bytes([v[o], v[o + 1]]) as i32;
                       if w(6) != 0 { app.ai_mem.seen[i] = Some((w(4), w(6))); } app.ai_mem.vis[i] = v[12] == 1; } } } }
@@ -2872,16 +2881,21 @@ fn main() {
                 app.ai_mp0 = a.get("mp0").and_then(|v| v.as_array()).map(|v| v.iter().map(|x| x.as_i64().unwrap_or(0) as i32).collect::<Vec<_>>()).filter(|v| v.iter().sum::<i32>() >= 20 && std::env::var_os("CTF_NOMP0").is_none());
                 if std::env::var_os("CTF_AIDEBUGMP").is_some() { eprintln!("  failed attempts fed: {:?} rng {}", (0..13).map(|i| app.g.persons[i].failed_attempts).collect::<Vec<_>>(), app.rng.0); }
                 app.end_turn();
-                let bad: Vec<String> = (0..2 * PER_SIDE).filter(|i| i % PER_SIDE < tn[i / PER_SIDE]).filter_map(|i| { let o = ph(b, i); let m = (app.g.persons[i].row, app.g.persons[i].col); if (o.0, o.1) != m && !(o.0 >= 500 && (app.g.persons[i].status != Status::Free || m.1 == 100)) { Some(format!("p{i}: orig ({},{}) ours {:?} (start {:?})", o.0, o.1, m, (ph(a, i).0, ph(a, i).1))) } else { None } }).collect();
+                let bad: Vec<(usize, String)> = (0..2 * PER_SIDE).filter(|i| i % PER_SIDE < tn[i / PER_SIDE]).filter_map(|i| { let o = ph(b, i); let m = (app.g.persons[i].row, app.g.persons[i].col); if (o.0, o.1) != m && !(o.0 >= 500 && (app.g.persons[i].status != Status::Free || m.1 == 100)) { Some((i, format!("p{i}: orig ({},{}) ours {:?} (start {:?})", o.0, o.1, m, (ph(a, i).0, ph(a, i).1)))) } else { None } }).collect();
                 { let ofar = unz("far", b); let (mut miss, mut extra) = (vec![], 0); for c in 0..200usize { for r in 0..100usize { let o = ofar[c * 100 + r] != 72; let m = app.explored[cs][c * 100 + r]; if o && !m { miss.push((r, c)); } if m && !o { extra += 1; if std::env::var_os("CTF_SHOWEXTRA").is_some() { eprintln!("    extra ({r},{c})"); } } } }
                   println!("   map after turn: {} cells the original has seen that ours lacks, {} the other way{}", miss.len(), extra, if miss.is_empty() { String::new() } else { format!(" e.g. {:?}", miss.iter().take(8).collect::<Vec<_>>()) }); }
                 if let Some(f) = std::env::var_os("CTF_DUMPMAP") { let v: Vec<u8> = app.explored[0].iter().map(|&x| x as u8).collect(); let _ = std::fs::write(format!("{}{}", f.to_string_lossy(), k), v); }
-                let all = tn[0] + tn[1]; total += all; same += all - bad.len();
-                println!("turn {k}->{}: {} of {} persons identical ({} computer + {} human incl. captures)", k + 1, all - bad.len(), all, tn[0], tn[1]);
-                for l in bad.iter().take(6) { println!("   {l}"); }
+                let ours = bad.iter().filter(|(i, _)| i / PER_SIDE == cs).count(); let human = bad.len() - ours;
+                total += tn[cs]; same += tn[cs] - ours; htotal += tn[1 - cs]; hsame += tn[1 - cs] - human;
+                // same square, but other points left or another stance
+                let rest: Vec<String> = (cs * PER_SIDE..cs * PER_SIDE + tn[cs]).filter(|i| !bad.iter().any(|b| b.0 == *i)).filter_map(|i| { let o = ph(b, i); let p = &app.g.persons[i]; if o.0 < 100 && (o.2, o.3) != (p.mp, p.stance) { Some(format!("p{i}: points, stance orig {:?} ours {:?}", (o.2, o.3), (p.mp, p.stance))) } else { None } }).collect();
+                fine += tn[cs] - ours - rest.len();
+                println!("turn {k}->{}: computer {} of {}, human {} of {} (captures, own moves)", k + 1, tn[cs] - ours, tn[cs], tn[1 - cs] - human, tn[1 - cs]);
+                for l in &rest { println!("   {l}"); }
+                for (_, l) in &bad { println!("   {l}"); }
                 if t["prison"].as_bool() == Some(true) { let eb = logv[k + 1]["ds"].as_str().map(b64).unwrap(); let (mut om, mut mm) = (vec![], vec![]); for i in 0..13 { if eb[0xdfb3 + i * 17] == 0x62 { om.push(i); } if app.ai.as_ref().map_or(false, |a| a.rescue[i]) { mm.push(i); } } println!("   rescue mode (0x62): original {om:?} ours {mm:?}"); }
             }
-            println!("TOTAL {same}/{total}");
+            println!("TOTAL {same}/{total} squares, {fine}/{total} with points and stance, human {hsame}/{htotal}, skipped {skipped}");
             return;
         }
         let maxt = if std::env::var_os("CTF_AISEED").is_some() { 30 } else { 10 };

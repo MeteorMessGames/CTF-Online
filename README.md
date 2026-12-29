@@ -71,7 +71,6 @@ Also: display filters with a CRT look, fullscreen, and signed updates from insid
 - Rules, menus, sounds and music were checked against the DOS game, pixel for pixel where possible.
 - It loads and saves the original `.SV2` games and `.MD2` turn files.
 - The shareware version 1.4 works too, with its own rules and its one map.
-- **Not perfect yet:** the computer opponent makes the original's moves in most of our recorded games, but not in all of them.
 
 ## Get started
 

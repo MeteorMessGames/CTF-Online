@@ -65,7 +65,7 @@ pub fn sector_goal(sc: usize, side: usize, pos: (i32, i32)) -> (i32, i32) {
 /// What the computer player remembers of the opponent's people, as the original keeps it in each person's record:
 /// `seen` = P.4/P.6 (where an own person last saw it), `q` = P.8/P.10 (the "question mark" square), `vis` = P.12 (in view now).
 #[derive(Default, Clone)]
-pub struct AiMem { pub fresh: bool, pub side: Option<usize>, pub seen: Vec<Option<(i32, i32)>>, pub q: Vec<Option<(i32, i32)>>, pub vis: Vec<bool> }
+pub struct AiMem { /** key code of each person's last recorded move (P.26) */ pub head: Vec<u16>, pub fresh: bool, pub side: Option<usize>, pub seen: Vec<Option<(i32, i32)>>, pub q: Vec<Option<(i32, i32)>>, pub vis: Vec<bool> }
 
 const INF: u32 = u32::MAX;
 fn idx(r: i32, c: i32) -> usize { (c * ROWS + r) as usize }
@@ -218,9 +218,11 @@ impl App {
         'cands: for (k, d) in keys.iter().enumerate() {
             let (dr, dc) = d.delta();
             let (nr, nc) = (pos.0 + dr, pos.1 + dc);
-            dist[k] = cheb(nr, nc);
+            // the route walker (rules >= 3) is handed the person's real square for both tests below, not the square the simulation has reached (0x21d12 pushes P.0 / P.2)
+            let at = if new_rules && sim { (self.g.persons[who].row, self.g.persons[who].col) } else { pos };
+            dist[k] = cheb(at.0 + dr, at.1 + dc);
             // 0x22340: map border -> 101; else the cost routine 0x1ba0e on the side's own grid: unseen squares read as tile 72 (impassable to it), a person marker or impassable terrain = 99
-            let edge = (dc == -1 && pos.1 == 1) || (dc == 1 && pos.1 == 198) || (dr == 1 && pos.0 == 98) || (dr == -1 && pos.0 == 1);
+            let edge = (dc == -1 && at.1 == 1) || (dc == 1 && at.1 == 198) || (dr == 1 && at.0 == 98) || (dr == -1 && at.0 == 1);
             if edge { cost[k] = 101; continue; }
             let known = self.ai_known(side, nr, nc);
             let class = if known { move_class(self.g.tile(nr, nc)) } else { 9 };
@@ -289,7 +291,15 @@ impl App {
     /// `None` = no move happened (blocked or not enough points); `Some(true)` = the move won the game.
     pub(crate) fn ai_step(&mut self, who: usize, goal: (i32, i32)) -> Option<bool> {
         // a person that stands up when it is told to move first changes back to its marching stance (one point), as the original's step does
-        if self.g.persons[who].stance == 0 && self.ai_pref != 0 { self.ai_stance(who, self.ai_pref); if self.g.persons[who].mp <= 0 { return None; } }
+        if self.g.persons[who].stance == 0 && self.ai_pref != 0 {
+            if self.g.opts.rules >= 3 {
+                // 0xF9A5: a standing person needs 2 points to set off and then runs; a step that is not possible costs nothing and leaves it standing
+                let p = &self.g.persons[who];
+                if p.mp <= 1 || self.ai_pick(who, (p.row, p.col), 3, p.mp - 1, goal).is_none() { return None; }
+                self.ai_stance(who, 3);
+            } else { self.ai_stance(who, self.ai_pref); }
+            if self.g.persons[who].mp <= 0 { return None; }
+        }
         let (pos, stance, mp) = { let p = &self.g.persons[who]; ((p.row, p.col), p.stance, p.mp) };
         let Some((si, keys, _)) = self.ai_pick(who, pos, stance, mp, goal) else { return None };
         self.g.allow_stack = !self.hold.is_some();
@@ -419,7 +429,8 @@ impl App {
                 break;
             }
             // 2. defenders stay where they were set up (as in the original) and only react to intruders (step 1)
-            for &i in &defenders { self.g.persons[i].stance = 0; }
+            // one that went after somebody stays as it stopped, mostly running (0x1f60f..0x1f8a9 has no standing up at the end; also in the recorded v1.4 turns)
+            if self.g.opts.rules < 3 { for &i in &defenders { self.g.persons[i].stance = 0; } }
             // 0x22f86, run after the defenders: a sector with nothing left unseen gives up the attackers it holds (sector by sector, persons in order)
             let flag_known_now = |app: &App| app.enemy_flag_known(side);
             if flag_known_now(self) {
@@ -439,6 +450,8 @@ impl App {
             for &i in attackers.iter() {
                 if self.ai_attacker(&mut ai, &mut rng, i, per.stance, &attackers) { break 'turn; }
             }
+            // 4. whoever is not standing yet and has a point left stands up (0x2021a)
+            if self.g.opts.rules >= 3 { for &i in &mine { let p = &self.g.persons[i]; if p.status == Status::Free && p.stance != 0 && p.mp > 0 { self.ai_stance(i, 0); } } }
             let _ = own_cols;
         }
         // everyone ends the turn standing, which is when the original uncovers the (much wider) standing view
@@ -619,10 +632,24 @@ impl App {
         let n = self.g.persons.len();
         if self.ai_mem.vis.len() != n { return; }
         let s = self.side();
+        if s == aside {
+            // the computer reads the opponent's recorded turn: every entry leaves its key code with the person who acted (P.26, 0x25d5e)
+            self.ai_mem.head.resize(n, 0);
+            for r in &self.pending { if let Some(h) = self.ai_mem.head.get_mut(r[3] as usize) { *h = u16::from_le_bytes([r[8], r[9]]); } }
+        }
         for e in (1 - aside) * PER_SIDE..(2 - aside) * PER_SIDE {
             if s == aside { if !self.ai_mem.vis[e] && self.ai_mem.seen[e].is_some() { self.ai_mem.q[e] = self.ai_mem.seen[e]; } }
             else { self.ai_mem.seen[e] = None; self.ai_mem.q[e] = None; }
         }
+        if s == aside { for o in aside * PER_SIDE..(aside + 1) * PER_SIDE { if self.g.persons[o].status == Status::Free { self.ai_clear_marks(o); } } }
+    }
+
+    /// 0x27b38, called for the new square of every step (0xfc97) and for everybody at the start of the turn (0x1b6b5): question marks on the 3x3 squares
+    /// round the person go away, so nobody else goes after them. The square of the last sighting stays: whoever is already on the way there goes on.
+    pub(crate) fn ai_clear_marks(&mut self, who: usize) {
+        if self.g.opts.rules < 3 || self.ai_mem.side != Some(self.g.side_of(who) as usize) { return; }
+        let at = (self.g.persons[who].row, self.g.persons[who].col);
+        for q in self.ai_mem.q.iter_mut() { if q.map_or(false, |q| (q.0 - at.0).abs().max((q.1 - at.1).abs()) <= 1) { *q = None; } }
     }
 
     /// Route cost (0x21aa1): the greedy walker simulated towards `target` at running pace, 1 for getting up to run; 0 = does not get there.
@@ -671,12 +698,19 @@ impl App {
         if self.g.persons[i].status != Status::Free { return (false, false); }
         let side = self.side();
         let cands = self.ai_scan(i);
-        if cands.is_empty() { return (false, false); }
+        if std::env::var_os("CTF_AIDEFDEBUG").is_some() { // private test aid: what this defender knows and which way it could take
+            let p = &self.g.persons[i]; eprintln!("p{i} at ({},{}) mp {} st {}: cands {cands:?}", p.row, p.col, p.mp, p.stance);
+            for e in (1 - side) * PER_SIDE..(2 - side) * PER_SIDE { if self.g.persons[e].status != Status::Free { continue; } if self.ai_mem.vis.get(e) == Some(&true) || self.ai_mem.q.get(e).map_or(false, |q| q.is_some()) {
+                let q = &self.g.persons[e]; eprintln!("    foe p{e} at ({},{}) vis {} seen {:?} q {:?} cost {}", q.row, q.col, self.ai_mem.vis[e], self.ai_mem.seen[e], self.ai_mem.q[e], self.ai_sim_cost(i, if self.ai_mem.vis[e] { (q.row, q.col) } else { self.ai_mem.q[e].unwrap() })); } }
+        }
+        // every way out of this block looks at the "somebody new in view" flag and starts the pass again when it is set (0x1f8a9)
+        let new_rules = self.g.opts.rules >= 3;
+        if cands.is_empty() { return (false, new_rules && self.ai_mem.fresh); }
         if self.g.persons[i].mp > 0 && self.g.persons[i].stance != 3 { self.ai_stance(i, 3); }
         let mut best: Option<(usize, u32)> = None;
         for &(e, _, c) in &cands { if c > 0 && c < 200 && best.map_or(true, |b| c < b.1) { best = Some((e, c)); } }
-        let Some((e, cost)) = best else { return (false, false) };
-        if (self.g.persons[i].mp as u32) < cost { return (false, false); }
+        let Some((e, cost)) = best else { return (false, new_rules && self.ai_mem.fresh) };
+        if (self.g.persons[i].mp as u32) < cost { return (false, new_rules && self.ai_mem.fresh); }
         for _ in 0..400 {
             if self.mode == Mode::Won || self.g.persons[i].status != Status::Free || self.g.persons[e].status != Status::Free { return (true, false); }
             let p = &self.g.persons[i];
@@ -692,23 +726,52 @@ impl App {
                 let ev = self.capture_core(i, e);
                 self.ai_forced_capture = false;
                 match ev { Event::Captured { .. } => self.sfx(sound::Sfx::Fail), Event::CaptureFailed { .. } => self.sfx(sound::Sfx::Success), _ => {} }
-                return (true, false);
+                return (true, self.g.opts.rules >= 3 && self.ai_mem.fresh); // somebody new in view starts the pass again here too (0x1f8a9)
             }
             if dist == 0 {
                 // got to the remembered square and nobody is there: stand up to look around (the rays reach further), forget the sighting, look again
                 if self.g.persons[i].stance != 0 { self.ai_stance(i, 0); }
+                let left = self.g.persons[i].mp > 0;
                 self.ai_mem.seen[e] = None; self.ai_mem.q[e] = None;
                 self.ai_sight_update();
+                if self.g.opts.rules >= 3 {
+                    // 0x1f7e2..0x1f8a6: nobody else to go after -> search on the way the lost one was heading; then the whole pass starts again
+                    if !left { return (true, self.ai_mem.fresh); }
+                    if self.ai_scan(i).is_empty() {
+                        self.ai_search_on(i, self.ai_mem.head.get(e).copied().unwrap_or(0));
+                        if !self.ai_mem.fresh && self.mode != Mode::Won && self.g.persons[i].mp > 0 { self.ai_stance(i, 3); }
+                    }
+                    return (true, true);
+                }
                 let again = self.ai_scan(i);
                 if !again.is_empty() { { let (_, r) = self.ai_defend(i, min_pct); return (true, r); } }
                 if self.g.persons[i].mp > 0 { self.ai_stance(i, 3); }
                 return (true, false);
             }
-            if p.mp <= 0 { return (true, false); }
-            match self.ai_step(i, target) { Some(true) => return (true, false), Some(false) => { if self.ai_mem.fresh { return (true, true); } }, None => return (true, false) }
+            if p.mp <= 0 { return (true, new_rules && self.ai_mem.fresh); }
+            match self.ai_step(i, target) { Some(true) => return (true, false), Some(false) => { if self.ai_mem.fresh { return (true, true); } }, None => return (true, new_rules && self.ai_mem.fresh) }
         }
         let _ = side;
         (true, false)
+    }
+
+    /// 0x216c3: from the empty square run on in the direction `key` (the scan code of the lost person's last recorded move): 3 squares, or 2 or 1 when the
+    /// points don't reach, stand up to look, and once more from there. Stops as soon as somebody comes into view.
+    fn ai_search_on(&mut self, i: usize, key: u16) {
+        let (dr, dc) = match key { 0x147 => (-1, -1), 0x148 => (-1, 0), 0x149 => (-1, 1), 0x14b => (0, -1), 0x14d => (0, 1), 0x14f => (1, -1), 0x150 => (1, 0), 0x151 => (1, 1), _ => return };
+        for _ in 0..2 {
+            if self.g.persons[i].stance != 3 { if self.g.persons[i].mp < 3 { return; } self.ai_stance(i, 3); }
+            let p = &self.g.persons[i];
+            let (row, col, mp) = (p.row, p.col, p.mp);
+            let Some(goal) = [3, 2, 1].into_iter().map(|n| ((row + dr * n).clamp(1, 98), (col + dc * n).clamp(1, 198))).find(|&t| self.ai_sim_cost(i, t) as i32 <= mp + 1) else { return };
+            loop {
+                let p = &self.g.persons[i];
+                if (p.row, p.col) == goal { break; }
+                if p.mp <= 0 || self.ai_mem.fresh || self.ai_step(i, goal) != Some(false) { return; }
+            }
+            if self.ai_mem.fresh { return; }
+            if self.g.persons[i].mp > 0 { self.ai_stance(i, 0); if self.ai_mem.fresh { return; } }
+        }
     }
 
     /// 0x213da + 0x21101: a new wander goal near home for a defender that has nothing to hunt. Three kinds picked by rand()%3: a square in the
@@ -764,18 +827,18 @@ impl App {
         } else { mode = ai.dmode[i]; }
         self.ai_stance(i, mode);
         if self.g.persons[i].mp <= 1 { return false; }
-        let hold: i32 = 1;
+        let hold: i32 = 1; // kept back for standing up at the end; lost when somebody new comes into view on the way (0x1fadf goes straight to the restart)
         self.g.persons[i].mp -= hold;
         self.ai_pref = 0;
         loop {
             let p = &self.g.persons[i];
             if p.mp <= 0 || (p.row, p.col) == goal { break; }
-            match self.ai_step(i, goal) { Some(true) => return false, Some(false) => { if self.ai_mem.fresh { self.g.persons[i].mp += hold; return true; } }, None => break }
+            match self.ai_step(i, goal) { Some(true) => return false, Some(false) => { if self.ai_mem.fresh { if self.g.opts.rules < 3 { self.g.persons[i].mp += hold; } return true; } }, None => break }
         }
         let p = &self.g.persons[i];
         if (p.row, p.col) == goal { ai.dmode[i] = 0x63; }
         self.g.persons[i].mp += 1;
-        if self.g.persons[i].mp > 0 { self.ai_stance(i, 0); }
+        if self.g.persons[i].mp > 0 { self.ai_stance(i, 0); return self.g.opts.rules >= 3 && self.ai_mem.fresh; } // 0x1fb7b: standing up can show somebody new
         false
     }
 

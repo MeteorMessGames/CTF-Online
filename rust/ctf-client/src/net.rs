@@ -27,6 +27,9 @@ pub struct GameSummary {
     pub invite: bool,
 }
 
+/// The board's turn number (one round of both sides) for the server's, which counts every turn sent. A finished game shows the last turn played.
+pub fn board_turn(turn_no: i64, running: bool) -> i64 { (turn_no + if running { 3 } else { 2 }) / 2 }
+
 /// A friend as the server tells it: state online, idle or offline; `last` is the newest unread message.
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct Friend { pub name: String, pub state: String, pub secs: i64, pub unread: i64, pub last_id: i64, pub last: String }
@@ -157,4 +160,14 @@ pub fn spawn<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + '
     let (tx, rx) = channel();
     std::thread::spawn(move || { let _ = tx.send(f()); });
     rx
+}
+
+#[cfg(test)]
+mod turn_tests {
+    /// The numbers the board showed when turn files were passed back and forth (TURN 2, 2, 3, 3 ...); a finished game shows the turn just played.
+    #[test]
+    fn list_matches_board() {
+        assert_eq!((1..=8).map(|n| super::board_turn(n, true)).collect::<Vec<_>>(), [2, 2, 3, 3, 4, 4, 5, 5]);
+        assert_eq!((2..=8).map(|n| super::board_turn(n, false)).collect::<Vec<_>>(), [2, 2, 3, 3, 4, 4, 5]);
+    }
 }

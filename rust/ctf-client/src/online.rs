@@ -162,6 +162,12 @@ impl App {
         self.title = None; self.tmenu = None; self.ui.to_title = true; self.open_online();
     }
 
+    /// Forget the login here and tell the server.
+    pub fn log_out(&mut self) {
+        if self.ui.client.token.is_some() { let c = self.ui.client.clone(); std::thread::spawn(move || { let _ = c.logout(); }); }
+        self.ui.client.token = None; self.ui.save_cfg(); self.ui.screen = Screen::Login; self.ui.games.clear();
+    }
+
     pub fn leave_online(&mut self) {
         if self.ui.to_title { self.ui.to_title = false; self.ui.back = Mode::Play; self.mode = Mode::Play; self.title = load_title(&self.dir); self.tmenu = None; return; }
         // only back to a board that exists; a finished remote turn leaves nothing to play
@@ -398,7 +404,7 @@ impl App {
             Screen::Lobby => {
                 if hit(108, 130, 424, LOBBY_ROWS as i32 * 16) {
                     let k = ((y - 130).max(0) / 16) as usize + scrolled(&self.ui.top, self.ui.sel, LOBBY_ROWS);
-                    if k < self.ui.games.len() { if self.ui.sel == k { self.online_keys(&[Key::Enter], false); } else { self.ui.sel = k; } }
+                    if k < self.ui.games.len() { if self.ui.games[k].status == "open" && in_rect(withdraw_rect(((y - 130).max(0) / 16) as usize), (x, y)) { self.ui.sel = k; self.online_keys(&[Key::C], false); } else if self.ui.sel == k { self.online_keys(&[Key::Enter], false); } else { self.ui.sel = k; } }
                 }
             }
         }
@@ -444,9 +450,9 @@ impl App {
                     Key::F6 => self.lobby_chat(),
                     Key::D => if !busy { if let Some(g) = self.ui.games.get(self.ui.sel).filter(|g| g.invite) { let id = g.id; self.decline_invite(id); } },
                     Key::S => if !busy && self.online.is_some() { self.send_turn() },
-                    Key::L => { if self.ui.client.token.is_some() { let c = self.ui.client.clone(); std::thread::spawn(move || { let _ = c.logout(); }); } self.ui.client.token = None; self.ui.save_cfg(); self.ui.screen = Screen::Login; self.ui.games.clear(); }
+                    Key::L => self.log_out(),
                     Key::Enter => if !busy { if let Some(g) = self.ui.games.get(self.ui.sel).cloned() {
-                        if g.status == "open" { self.ui.status = "Waiting for someone to join (C withdraws it)".into(); }
+                        if g.status == "open" { self.ui.status = "Waiting for someone to join (Withdraw takes it back)".into(); }
                         else if g.status != "active" { self.ui.status = "That game is over".into(); }
                         else if !g.your_turn { self.ui.status = "Waiting for your opponent".into(); }
                         else { self.fetch_turn(g.id); }
@@ -666,6 +672,15 @@ const LOBBY_ROWS: usize = 12;
 pub fn scrolled(top: &std::cell::Cell<usize>, sel: usize, rows: usize) -> usize { let t = top.get().clamp((sel + 1).saturating_sub(rows), sel); top.set(t); t }
 
 /// Button rectangles per online screen: (rect, label, icon, key it stands for).
+/// Withdraw in the list, on row `k` in view.
+fn withdraw_rect(k: usize) -> (i32, i32, i32, i32) { (456, 131 + 16 * k as i32, 74, 14) }
+/// A flat button one text row high.
+pub fn row_button(app: &App, cv: &mut Canvas, r: (i32, i32, i32, i32), label: &str) {
+    let down = tapped(r) || (app.mdown && in_rect(r, app.mpos)); let k = 0xFF_00_00_00;
+    cv.rect(r.0, r.1, r.2, r.3, PINK); bevel(cv, r.0, r.1, r.2, r.3, !down); cv.frame(r.0 - 1, r.1 - 1, r.2 + 2, r.3 + 2, k);
+    app.atlas.gtext(cv, r.0 + (r.2 - app.atlas.text_width(label)) / 2, r.1 - 1 + down as i32, label, MAROON);
+}
+
 fn screen_buttons(app: &App, s: Screen) -> Vec<((i32, i32, i32, i32), &'static str, u8, Key)> {
     match s {
         Screen::Login => vec![((176, 321, 69, 42), "OK", 1, Key::Enter), ((260, 331, 82, 23), "Register", 0, Key::F4), ((357, 320, 126, 44), "Cancel", 2, Key::Escape)],
@@ -673,7 +688,7 @@ fn screen_buttons(app: &App, s: Screen) -> Vec<((i32, i32, i32, i32), &'static s
         Screen::Combos => vec![(crate::newgame::CB_OK, "OK", 1, Key::Enter), (crate::newgame::CB_CANCEL, "Cancel", 2, Key::Escape)],
         Screen::Friends | Screen::Chat => crate::social::buttons(app, s),
         Screen::Browse => vec![((104, 376, 82, 42), "Join", 1, Key::Enter), ((210, 386, 90, 23), "Refresh", 0, Key::R), ((465, 375, 71, 44), "Back", 2, Key::Escape)],
-        Screen::Lobby => vec![((104, 362, 64, 23), "Play", 0, Key::Enter), ((176, 362, 88, 23), "Chat", 0, Key::F6), ((104, 393, 64, 23), "Invite", 0, Key::N), ((176, 393, 88, 23), "Open game", 0, Key::O), ((272, 393, 66, 23), "Browse", 0, Key::J), ((346, 393, 88, 23), "Friends", 0, Key::F), ((465, 375, 71, 44), "Close", 2, Key::Escape)],
+        Screen::Lobby => vec![((104, 362, 64, 23), "Play", 0, Key::Enter), ((176, 362, 88, 23), "Chat", 0, Key::F6), ((104, 393, 64, 23), "Invite", 0, Key::N), ((176, 393, 88, 23), "Open game", 0, Key::O), ((272, 393, 66, 23), "Browse", 0, Key::J), ((346, 393, 88, 23), "Friends", 0, Key::F), ((465, 375, 71, 44), "Close", 2, Key::Escape), ((272, 362, 66, 23), "Log out", 0, Key::L)],
     }
 }
 
@@ -740,17 +755,19 @@ pub fn draw_online(app: &App, cv: &mut Canvas) {
             let rows: Vec<(Vec<String>, bool)> = u.games.iter().enumerate().map(|(k, g)| {
                 let opp = foe_of(g, &u.name);
                 let st = if g.status == "open" { "OPEN" } else if g.status == "declined" { "declined" } else if g.status != "active" { "game over" } else if g.invite { "INVITES YOU" } else if g.your_turn { "YOUR TURN" } else { "waiting" };
-                (vec![opp.clone(), g.map.clone(), g.turn_no.to_string(), st.to_string()], k == u.sel)
+                (vec![opp.clone(), g.map.clone(), net::board_turn(g.turn_no, matches!(g.status.as_str(), "active" | "open" | "declined")).to_string(), st.to_string()], k == u.sel)
             }).collect();
             let first = scrolled(&u.top, u.sel, LOBBY_ROWS);
             list_box(app, cv, 104, 100, 432, 238, &[(8, "Opponent"), (146, "Map"), (268, "Turn"), (314, "State")], &rows[first.min(rows.len())..], "No games yet. Invite, Open game or Browse.");
+            // an open game of your own: Withdraw stands in its row
+            for (k, g) in u.games.iter().enumerate().skip(first).take(LOBBY_ROWS) { if g.status == "open" { row_button(app, cv, withdraw_rect(k - first), "Withdraw"); } }
             // new messages, at the newest game with that player
             for (k, g) in u.games.iter().enumerate().skip(first).take(LOBBY_ROWS) {
                 let foe = foe_of(g, &u.name); let n = app.social.unread(foe);
                 let has = |g: &net::GameSummary| g.status != "open" && !g.invite;
                 if n > 0 && has(g) && !u.games[..k].iter().any(|x| has(x) && foe_of(x, &u.name) == foe) { let t = format!("{} new", n.min(99)); a.gtext(cv, 529 - a.text_width(&t), 130 + 16 * (k - first) as i32, &t, if k == u.sel { PINK } else { rgb(200, 0, 0) }); }
             }
-            a.gtext(cv, 104, 342, &if u.games.get(u.sel).map_or(false, |g| g.invite) { "Press Enter to play, or D to decline the invitation.".to_string() } else { format!("{} game(s)   R refresh   C withdraw open game   L log out", u.games.len()) }, MAROON);
+            a.gtext(cv, 104, 342, &if u.games.get(u.sel).map_or(false, |g| g.invite) { "Press Enter to play, or D to decline the invitation.".to_string() } else { format!("{} game(s)   R refresh", u.games.len()) }, MAROON);
         }
     }
     let news = app.social.count(); let friends = if news > 0 { format!("Friends {}", news.min(99)) } else { "Friends".into() };

@@ -279,7 +279,8 @@ fn foe_line(f: &Foe, asks: bool) -> Vec<String> {
         let (n, w) = if f.left > 86400 { ((f.left + 86399) / 86400, "day") } else { ((f.left + 3599) / 3600, "hour") }; let t = format!("{n} {w}{}", if n == 1 { "" } else { "s" });
         return vec![format!("Game over. Chat closes in {t} unless you are friends."), format!("Game over. Chat closes in {t}.")];
     }
-    vec![format!("Your opponent on {}, turn {}", f.map, f.turn), format!("Your opponent, turn {}", f.turn)]
+    let t = crate::net::board_turn(f.turn, true);
+    vec![format!("Your opponent on {}, turn {t}", f.map), format!("Your opponent, turn {t}")]
 }
 
 /// One line of the chat window, from the bottom up: a day, a message, or the word under the last one.
@@ -593,7 +594,7 @@ mod tests {
         assert!(of("ann") == Bond::Friend && of("fox") == Bond::Stranger && of("dave") == Bond::AsksMe);
         s.outgoing = vec!["fox".into()]; s.chat = Some(Chat::new("fox", Back::Board)); assert!(bond(&s) == Bond::Asked);
         let l = |left| foe_line(&foe("fox", left, 0, 0), false).remove(0);
-        assert_eq!((l(0).as_str(), l(259200).as_str()), ("Your opponent on ORCHARD1.MAP, turn 7", "Game over. Chat closes in 3 days unless you are friends."));
+        assert_eq!((l(0).as_str(), l(259200).as_str()), ("Your opponent on ORCHARD1.MAP, turn 5", "Game over. Chat closes in 3 days unless you are friends."));
         assert!(l(172801).contains("3 days") && l(86401).contains("2 days") && l(86400).contains("24 hours") && l(3600).contains("1 hour ") && l(1).contains("1 hour "));
     }
     #[test]

@@ -31,7 +31,7 @@ from the Dmitry Bolkhovityanov.
 
 ## Sound chip (`rust/ctf-client/src/opl2.rs`)
 A reduced Rust version of the **Nuked OPL3** emulator, Copyright (C) 2013-2020 Nuke.YKT (<https://github.com/nukeykt/Nuked-OPL3>), changed by MeteorMessGames in 2026. This file is under the **GNU Lesser General Public License, version 2.1 or later** (`LICENSE-LGPL-2.1.txt`), not the MIT licence. Earlier versions of this repository did not credit it; that was a mistake.
-The released programs contain it. To use a changed version of it, edit the file and build the program again (README, "Building"); the source of each release is under the tag of the same name.
+The released programs contain it. To use a changed version of it, edit the file and build the program again (`docs/BUILDING.md`); the source of each release is under the tag of the same name.
 
 ## Other
 The 8x8 fallback text uses the font8x8 crate (MIT).

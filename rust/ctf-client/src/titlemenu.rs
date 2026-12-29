@@ -5,6 +5,13 @@ use super::*;
 pub struct TitleMenu;
 impl TitleMenu { pub fn new() -> TitleMenu { TitleMenu } }
 
+/// Log on / Log out at the right end of the bar (none without a server address).
+fn log_button(app: &App) -> Option<((i32, i32, i32, i32), &'static str)> {
+    if app.ui.client.base.is_empty() { return None; }
+    let (l, w) = if app.ui.client.token.is_some() { ("Log out", 66) } else { ("Log on", 60) };
+    Some(((W as i32 - 4 - w, 4, w, 15), l))
+}
+
 pub fn draw(app: &App, cv: &mut Canvas) {
     // the full game only: the shareware v1.4 title has no such line
     if !app.etext.v14 { for (x, y, t) in [(312, 184, "Commercial"), (384, 178, "Series"), (312, 216, "Not Shareware")] { app.atlas.gtext(cv, x, y, t, 0xFF_FF_00_00); } }
@@ -20,6 +27,10 @@ pub fn draw(app: &App, cv: &mut Canvas) {
         let c = if sel { white } else if idle { 0xFF_A2_A2_A2 } else { black };
         menu::tall_text(cv, x0 + 8, 4, label, c);
         cv.rect(x0 + 7, 17, 9, 1, c);
+    }
+    if let (false, Some((b, l))) = (idle, log_button(app)) {
+        online::row_button(app, cv, b, l);
+        if app.ui.client.token.is_some() { let t = format!("Logged in as {}", app.ui.name); app.atlas.gtext(cv, b.0 - 10 - app.atlas.text_width(&t), 3, &t, black); }
     }
     if !idle { if let Some(sel) = app.menu { menu::draw_menu(app, cv, sel); } }
 }
@@ -41,6 +52,11 @@ impl App {
         }
         if self.sound_dlg.is_some() {
             if press { self.sfx(sound::Sfx::Click); self.sound_click(p); } else { self.sound_keys(keys); }
+            return;
+        }
+        if press && log_button(self).map_or(false, |b| online::in_rect(b.0, p)) {
+            self.sfx(sound::Sfx::Click);
+            if self.ui.client.token.is_some() { self.log_out(); } else { self.menu = None; self.login_on_open(); }
             return;
         }
         if self.menu.is_some() {
