@@ -159,7 +159,7 @@ impl App {
         if self.folder_ask.is_some() { self.folder_input(keys, None); return; }
         let mut accept = false;
         if let Some(Dlg::LeaveFor(id)) = self.picker { for k in keys { match k { Key::Enter | Key::O => { self.play_turn(id); return; } Key::Escape | Key::N => { self.picker = None; return; } _ => {} } } return; }
-        if matches!(self.picker, Some(Dlg::Leave)) { for k in keys { match k { Key::Enter | Key::O => std::process::exit(0), Key::Escape | Key::N => { self.picker = None; return; } _ => {} } } return; }
+        if matches!(self.picker, Some(Dlg::Leave)) { for k in keys { match k { Key::Enter | Key::O => { self.leave_game(menu::Leaving::Exit); return; } Key::Escape | Key::N => { self.picker = None; return; } _ => {} } } return; }
         if matches!(self.picker, Some(Dlg::About(..))) { if keys.iter().any(|k| matches!(k, Key::Enter | Key::Space | Key::Escape)) { self.about_next(); } return; }
         {
             let Some(Dlg::File(d)) = self.picker.as_mut() else { return };
@@ -192,7 +192,7 @@ impl App {
     pub fn picker_click(&mut self, p: (i32, i32)) {
         if self.folder_ask.is_some() { self.folder_input(&[], Some(p)); return; }
         if let Some(Dlg::LeaveFor(id)) = self.picker { if online::in_rect((180, 174, 69, 42), p) { self.play_turn(id); } else if online::in_rect((289, 173, 71, 44), p) { self.picker = None; } return; }
-        if matches!(self.picker, Some(Dlg::Leave)) { if online::in_rect((180, 174, 69, 42), p) { std::process::exit(0); } else if online::in_rect((289, 173, 71, 44), p) { self.picker = None; } return; }
+        if matches!(self.picker, Some(Dlg::Leave)) { if online::in_rect((180, 174, 69, 42), p) { self.leave_game(menu::Leaving::Exit); } else if online::in_rect((289, 173, 71, 44), p) { self.picker = None; } return; }
         if matches!(self.picker, Some(Dlg::About(..))) { if online::in_rect(ABOUT_OK, p) { self.about_next(); } return; }
         // the list and the buttons stand further right when the box is widened for a long path
         let p = (p.0 - newgame::path_line(self, self.saves_dir(), "*.sv2").1 / 2, p.1);

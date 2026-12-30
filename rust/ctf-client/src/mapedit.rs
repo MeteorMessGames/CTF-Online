@@ -3,6 +3,9 @@
 use crate::*;
 use ctf_formats::mapedit::{Clip, Grid, COLS as MC, ROWS as MR};
 
+#[path = "mapmodern.rs"]
+mod modern;
+
 const VC: i32 = 20; // tiles across the map view
 const VR: i32 = 19; // tiles down (the view starts under the 24 px bar)
 const PAL_ORIGIN: (i32, i32) = (495, 164);
@@ -76,13 +79,18 @@ pub struct Editor {
     name: String,
     dirty: bool,
     modal: Modal,
-    right_was: bool,
+    pub(crate) right_was: bool,
     pub(crate) left_was: bool, pub(crate) eat: bool,
     pub done: bool,
     /// Drive (true) or Directory was pressed in the file box: the App opens the box for it
     pub want_folder: Option<bool>,
     /// how far the file box's list and buttons stand to the right (the box is widened for a long path)
     pub file_shift: i32,
+    /// Controls: Modern (mapmodern.rs); the window's edge the pointer is at, and whether the view moves on in this frame
+    pub modern: bool, pub edge: (i32, i32),
+    /// Esc: the App opens the Game Menu over the builder
+    pub want_sys: bool,
+    m: modern::State,
 }
 
 fn text(m: &[u8], at: usize) -> String { m.get(at..).map(|s| s.iter().take_while(|&&b| b != 0).map(|&b| b as char).collect()).unwrap_or_default() }
@@ -96,10 +104,11 @@ impl Editor {
         let module = ctf_formats::lzexe::unpack(&exe).map_err(|_| "MAPBUILD.EXE could not be read.".to_string())?;
         if text(&module, txt::LOAD) != "Load Map" { return Err("MAPBUILD.EXE is not the version this map builder knows (3.0).".into()); }
         Ok(Editor { grid: Grid::blank(), table, module, scroll: (40, 90), cur: 20, picked: false, brush: (1, 1), help: None, grid_on: false, nums: false, scroll_mode: false, glob: false, flow: None, rng: 0x2545_f491, tool: Tool::Paint, clip: None,
-            name: String::new(), dirty: false, modal: Modal::None, right_was: false, left_was: false, eat: false, done: false, want_folder: None, file_shift: 0 })
+            name: String::new(), dirty: false, modal: Modal::None, right_was: false, left_was: false, eat: false, done: false, want_folder: None, file_shift: 0, modern: false, edge: (0, 0), want_sys: false, m: Default::default() })
     }
     /// Test hook for the screen dumps: put the editor into the state a dump spec names.
     pub fn preview(&mut self, spec: &str, dir: &str) {
+        if let Some(w) = spec.strip_prefix("MapModern") { self.modern_preview(w); return; }
         match spec { "MapEditGlobal" => self.glob = true,
             "MapEditVerify" => { self.grid_on = true; self.nums = true; }
             "MapEditHelpMenu" => self.modal = Modal::Menu(2, 0),
@@ -111,9 +120,11 @@ impl Editor {
             _ => {} }
     }
     fn t(&self, at: usize) -> String { text(&self.module, at) }
-    fn clamp(&mut self) { self.scroll = (self.scroll.0.clamp(0, MR as i32 - VR), self.scroll.1.clamp(0, MC as i32 - VC)); }
+    /// Rows of the map in view: the modern controls have their buttons in the last one.
+    fn vr(&self) -> i32 { VR - self.modern as i32 }
+    fn clamp(&mut self) { self.scroll = (self.scroll.0.clamp(0, MR as i32 - self.vr()), self.scroll.1.clamp(0, MC as i32 - VC)); }
     fn tile_at(&self, p: (i32, i32)) -> Option<(usize, usize)> {
-        if p.0 < 0 || p.0 >= VC * 24 || p.1 < 24 || p.1 >= 24 + VR * 24 { return None; }
+        if p.0 < 0 || p.0 >= VC * 24 || p.1 < 24 || p.1 >= 24 + self.vr() * 24 { return None; }
         Some(((self.scroll.1 + p.0 / 24) as usize, (self.scroll.0 + (p.1 - 24) / 24) as usize))
     }
     fn set_tile(&mut self, c: usize, r: usize, t: u8) { if self.grid.get(c, r) != t { self.grid.set(c, r, t); self.dirty = true; } }
@@ -128,7 +139,8 @@ impl Editor {
         vec![(l.trim_end_matches(' ').to_string(), 'L', key.to_string()), (self.t(txt::F_SAVE), 'S', String::new()), (self.t(txt::F_BLANK), 'B', String::new()), (self.t(txt::F_EXIT), 'X', String::new())]
     }
     fn help_menu_rows(&self) -> Vec<(String, char, String)> {
-        txt::HELP_ITEMS.iter().zip(['Q', 'K', 'H', 'T', 'C']).map(|(&o, h)| (self.t(o).trim_end().to_string(), h, String::new())).collect()
+        let own = self.modern.then(|| ("Modern Controls".to_string(), 'M', String::new()));
+        txt::HELP_ITEMS.iter().zip(['Q', 'K', 'H', 'T', 'C']).map(|(&o, h)| (self.t(o).trim_end().to_string(), h, String::new())).chain(own).collect()
     }
     fn cmd_menu_rows(&self) -> Vec<(String, char, String)> {
         let g = self.t(txt::C_GLOBAL); let g = g.split("  ").next().unwrap_or("").trim_end().to_string();
@@ -178,7 +190,7 @@ impl Editor {
         } else {
             match std::fs::read(&path) {
                 Ok(d) => match Grid::from_file(&d, table) {
-                    Ok(g) => { self.grid = g; self.name = name.to_ascii_lowercase(); self.dirty = false; self.modal = Modal::None; }
+                    Ok(g) => { self.grid = g; self.name = name.to_ascii_lowercase(); self.dirty = false; self.modal = Modal::None; self.history_clear(); }
                     Err(_) => self.modal = Modal::Msg(self.t(txt::BAD_MAP)),
                 },
                 Err(_) => self.modal = Modal::Msg(self.t(txt::NEED_NAME)),
@@ -201,10 +213,15 @@ impl Editor {
         for l in lines { if l.starts_with('<') { topics.push(vec![]); } topics.last_mut()?.push(l); }
         Some(topics)
     }
+    /// The wheel scrolls the Help window.
+    pub fn wheel(&mut self, notches: i32) { if let Some(h) = self.help.as_mut() { h.wheel(notches); } }
     fn open_help(&mut self, topic: usize) {
+        if topic == 5 { self.help = Some(crate::help::Help { topic: crate::modernhelp::TOPIC, ..crate::help::Help::new(vec![crate::modernhelp::builder_page()], 0) }); return; }
         // menu order: Quick Start, Keys, How To Build Woods, Tricks, Commands (the sixth topic, HOME BBS, is only reached by scrolling on)
         if let Some(t) = self.help_topics() { if topic < t.len() { self.help = Some(crate::help::Help::new(t, topic)); } }
     }
+    /// Quit in the Game Menu: the same as File > Exit, which asks about a map that is not saved.
+    pub fn leave(&mut self) { self.menu_pick(0, 3, ""); }
     fn menu_pick(&mut self, id: u8, k: usize, dir: &str) {
         self.modal = Modal::None;
         if id == 2 { self.open_help(k); return; }
@@ -222,6 +239,11 @@ impl Editor {
 
     /// One frame of input. `p` is the pointer in screen pixels; returns nothing: `done` says the editor wants to close.
     pub fn input(&mut self, keys: &[Key], p: Option<(i32, i32)>, left: bool, right: bool, shift: bool, ctrl: bool, alt: bool, dir: &str) {
+        if self.modern { self.history_keep(); }
+        self.frame_input(keys, p, left, right, shift, ctrl, alt, dir);
+        if self.modern { self.history_keep(); }
+    }
+    fn frame_input(&mut self, keys: &[Key], p: Option<(i32, i32)>, left: bool, right: bool, shift: bool, ctrl: bool, alt: bool, dir: &str) {
         let (lpress, rpress) = (left && !self.left_was, right && !self.right_was);
         self.left_was = left; self.right_was = right;
         // a press that worked a box, a menu, the Help window or the whole map (or that opened the builder) must not also paint while it is held
@@ -251,22 +273,22 @@ impl Editor {
                 if lpress {
                     if online::in_rect((172, 284, 69, 42), p) { let (bw, bh) = (w.parse::<usize>().unwrap_or(1).clamp(1, 50), h.parse::<usize>().unwrap_or(1).clamp(1, 50)); self.brush = (bw, bh); self.modal = Modal::None; return; }
                     if online::in_rect((273, 283, 71, 44), p) { self.modal = Modal::None; return; }
-                    if online::in_rect((175, 175, 161, 36), p) { *on_h = false; } else if online::in_rect((175, 227, 161, 36), p) { *on_h = true; }
+                    if online::in_rect((175, 175, 161, 36), p) { *on_h = false; self.m.fresh = self.modern; } else if online::in_rect((175, 227, 161, 36), p) { *on_h = true; self.m.fresh = self.modern; }
                 }
                 for k in keys { match k {
                     Key::Escape => { self.modal = Modal::None; return; }
-                    Key::Tab => *on_h = !*on_h,
-                    Key::Enter => { if !*on_h { *on_h = true; } else {
+                    Key::Tab => { *on_h = !*on_h; self.m.fresh = self.modern; }
+                    Key::Enter => { if !*on_h { *on_h = true; self.m.fresh = self.modern; } else {
                         let (bw, bh) = (w.parse::<usize>().unwrap_or(1).clamp(1, 50), h.parse::<usize>().unwrap_or(1).clamp(1, 50));
                         self.brush = (bw, bh); self.modal = Modal::None; return; } }
-                    Key::Backspace => { if *on_h { h.pop(); } else { w.pop(); } }
-                    k => if let Some(ch) = key_char(*k).filter(|c| c.is_ascii_digit()) { let f = if *on_h { &mut *h } else { &mut *w }; if f.len() < 2 { f.push(ch); } },
+                    Key::Backspace => { self.m.fresh = false; if *on_h { h.pop(); } else { w.pop(); } }
+                    k => if let Some(ch) = key_char(*k).filter(|c| c.is_ascii_digit()) { let f = if *on_h { &mut *h } else { &mut *w }; if std::mem::take(&mut self.m.fresh) { f.clear(); } if f.len() < 2 { f.push(ch); } },
                 } }
                 return;
             }
             Modal::File { .. } => { self.file_input(keys, p, lpress, dir); return; }
             Modal::Menu(id, sel) => {
-                let (id, n) = (*id, [4, 3, 5][*id as usize]);
+                let (id, n) = (*id, [4, 3, 5 + self.modern as usize][*id as usize]);
                 for k in keys { match k {
                     Key::Escape => { self.modal = Modal::None; return; }
                     Key::Up => *sel = (*sel + n - 1) % n, Key::Down => *sel = (*sel + 1) % n,
@@ -285,11 +307,12 @@ impl Editor {
         }
         if self.glob {
             if lpress && p.0 >= 40 && p.0 < 440 && p.1 >= 80 && p.1 < 280 {
-                self.scroll = ((p.1 - 80) / 2 - VR / 2, (p.0 - 40) / 2 - VC / 2); self.clamp();
+                self.scroll = ((p.1 - 80) / 2 - self.vr() / 2, (p.0 - 40) / 2 - VC / 2); self.clamp();
             }
             if lpress || rpress || !keys.is_empty() { self.glob = false; }
             return;
         }
+        if self.modern && self.modern_bar(keys, p, lpress, rpress) { return; }
         if self.flow.is_some() { self.flow_input(keys, p, lpress, rpress); return; }
         // keys
         let step = if shift { 8 } else { 1 };
@@ -297,12 +320,14 @@ impl Editor {
             match k {
                 Key::Up => self.scroll.0 -= step, Key::Down => self.scroll.0 += step, Key::Left => self.scroll.1 -= step, Key::Right => self.scroll.1 += step,
                 Key::Enter => self.glob = true,
+                Key::Escape if self.modern && !self.tool_is_away() => self.choose(modern::MTool::Paint),
                 Key::Escape if self.tool != Tool::Paint => self.tool = Tool::Paint,
-                Key::Escape => self.modal = Modal::Menu(0, 0),
+                Key::Escape | Key::F12 => { self.want_sys = true; return; }
                 Key::F10 => self.modal = Modal::Menu(0, 0),
                 Key::F | Key::C | Key::H if alt => self.modal = Modal::Menu(match k { Key::F => 0, Key::C => 1, _ => 2 }, 0),
                 _ if alt => {}
-                Key::B if ctrl => self.modal = Modal::Brush { w: self.brush.0.to_string(), h: self.brush.1.to_string(), on_h: false },
+                Key::Z | Key::Y if ctrl && self.modern => self.step_back(*k == Key::Y || shift),
+                Key::B if ctrl => { self.m.fresh = self.modern; self.modal = Modal::Brush { w: self.brush.0.to_string(), h: self.brush.1.to_string(), on_h: false } }
                 k => self.letter(*k, p, dir),
             }
             if !matches!(self.modal, Modal::None) { return; }
@@ -311,23 +336,26 @@ impl Editor {
         // scroll mode: the screen follows the pointer at its edge
         if self.scroll_mode && (0..640).contains(&p.0) {
             if p.0 <= 0 { self.scroll.1 -= 1; } else if p.0 >= VC * 24 - 1 && p.0 < VC * 24 + 4 { self.scroll.1 += 1; }
-            if p.1 >= 0 && p.1 <= 25 { self.scroll.0 -= 1; } else if p.1 >= 24 + VR * 24 - 2 { self.scroll.0 += 1; }
+            if p.1 >= 0 && p.1 <= 25 { self.scroll.0 -= 1; } else if p.1 >= 24 + self.vr() * 24 - 2 { self.scroll.0 += 1; }
             self.clamp();
         }
+        if self.modern && self.edge != (0, 0) { self.scroll.0 += self.edge.0; self.scroll.1 += self.edge.1; self.clamp(); }
         // the bar
         if lpress && p.1 >= 0 && p.1 < 23 && p.0 < 176 { self.modal = Modal::Menu(if p.0 < 48 { 0 } else if p.0 < 128 { 1 } else { 2 }, 0); return; }
-        if rpress { self.glob = true; return; }
+        if rpress && self.modern && !self.tool_is_away() { self.choose(modern::MTool::Paint); return; }
+        if rpress { self.eat |= left && self.modern; self.glob = true; return; }
         // the palette
         if lpress && p.0 >= PAL_ORIGIN.0 && p.1 >= PAL_ORIGIN.1 {
             let (c, r) = ((p.0 - PAL_ORIGIN.0) / 24, (p.1 - PAL_ORIGIN.1) / 24);
-            if c < PAL_COLS { if let Some(&t) = PAL.get((r * PAL_COLS + c) as usize) { self.cur = t; self.picked = true; } }
+            if c < PAL_COLS { if let Some(&t) = PAL.get((r * PAL_COLS + c) as usize) { self.cur = t; self.picked = true; if self.modern { self.choose(modern::MTool::Paint); } } }
             return;
         }
         // the minimap: a click moves the view there
         if lpress && p.0 >= 489 && p.0 < 631 && p.1 >= 4 && p.1 < 146 {
             let o = self.mini_origin();
-            self.scroll = (o.0 + (p.1 - 4) / 2 - VR / 2, o.1 + (p.0 - 489) / 2 - VC / 2); self.clamp(); return;
+            self.scroll = (o.0 + (p.1 - 4) / 2 - self.vr() / 2, o.1 + (p.0 - 489) / 2 - VC / 2); self.clamp(); self.eat |= self.modern; return;
         }
+        if self.modern { self.modern_map(p, lpress, left && !self.eat); return; }
         // the map
         if let Some((c, r)) = self.tile_at(p) {
             if lpress {
@@ -359,10 +387,7 @@ impl Editor {
                 Tool::Move(Some(a)) => { self.clip = Some((self.grid.copy_rect(a, (c, r)), Some((a, (c, r))))); Tool::Paint }
                 _ => Tool::Move(Some((c, r))),
             }; },
-            Key::P => if let (Some((c, r)), Some((clip, src))) = (at, self.clip.clone()) {
-                if let Some((a, b)) = src { let blank = Grid(vec![ctf_formats::mapedit::GRASS; MC * MR]); self.grid.paste(&blank.copy_rect(a, b), a.0.min(b.0), a.1.min(b.1)); if let Some(cl) = self.clip.as_mut() { cl.1 = None; } }
-                self.grid.paste(&clip, c, r); self.dirty = true;
-            },
+            Key::P => if let Some((c, r)) = at { self.paste_at(c, r); },
             Key::E => self.modal = Modal::Ask(Ask::Exchange),
             Key::F => self.modal = Modal::Ask(Ask::Flip),
             Key::G => self.grid_on = !self.grid_on,
@@ -377,20 +402,35 @@ impl Editor {
     }
 
 
+    /// P: the copied area with its top left at (c, r); after Move the place it came from is cleared.
+    fn paste_at(&mut self, c: usize, r: usize) {
+        let Some((clip, src)) = self.clip.clone() else { return };
+        if let Some((a, b)) = src { let blank = Grid(vec![ctf_formats::mapedit::GRASS; MC * MR]); self.grid.paste(&blank.copy_rect(a, b), a.0.min(b.0), a.1.min(b.1)); if let Some(cl) = self.clip.as_mut() { cl.1 = None; } }
+        self.grid.paste(&clip, c, r); self.dirty = true;
+    }
     /// W, I, O and Z: a fixed group of woods tiles around the pointer's square (c, r), laid one by one as MAPBUILD's routines 0xB712 (W), 0xA314 (I),
     /// 0xA3DB (O) and 0xB77E (Z) do; a tile outside columns 1..=198 and rows 1..=98 is skipped (routine 0xB613).
-    fn woods_group(&mut self, k: Key, c: i32, r: i32) {
+    fn woods_cells(k: Key) -> Vec<(i32, i32, u8)> {
         const W4: [(i32, i32, u8); 4] = [(0, 0, 49), (1, 0, 50), (0, 1, 69), (1, 1, 70)];
         const I4: [(i32, i32, u8); 4] = [(0, 0, 74), (1, 0, 75), (0, 1, 94), (1, 1, 95)];
         const O4: [(i32, i32, u8); 4] = [(0, 0, 32), (1, 0, 33), (0, 1, 52), (1, 1, 53)];
         const Z_RING: [(i32, i32, u8); 8] = [(0, -1, 29), (1, -1, 30), (-1, 0, 48), (-1, 1, 68), (2, 0, 51), (2, 1, 71), (0, 2, 89), (1, 2, 90)];
-        let cells: Vec<(i32, i32, u8)> = match k { Key::W => W4.to_vec(), Key::I => I4.to_vec(), Key::O => O4.to_vec(), _ => W4.iter().chain(Z_RING.iter()).copied().collect() };
-        for (dc, dr, t) in cells {
+        match k { Key::W => W4.to_vec(), Key::I => I4.to_vec(), Key::O => O4.to_vec(), _ => W4.iter().chain(Z_RING.iter()).copied().collect() }
+    }
+    fn woods_group(&mut self, k: Key, c: i32, r: i32) {
+        for (dc, dr, t) in Self::woods_cells(k) {
             let (cc, rr) = (c + dc, r + dr);
             if cc > 0 && cc < MC as i32 - 1 && rr > 0 && rr < MR as i32 - 1 { self.set_tile(cc as usize, rr as usize, t); }
         }
     }
     fn rand(&mut self) -> u32 { self.rng ^= self.rng << 13; self.rng ^= self.rng >> 17; self.rng ^= self.rng << 5; self.rng }
+    /// The tile for a step in direction `d` after one in `prev`; None for a turn the original refuses.
+    fn path_tile(&mut self, trail: bool, d: usize, prev: usize) -> Option<u8> {
+        let t = if trail { TRAIL[d][prev] } else { STREAM[d][prev] };
+        if t == 99 { return None; }
+        if !trail { let r = self.rand(); if t == 39 && r % 2 != 0 { return Some(99) } else if t == 58 && r % 2 != 0 { return Some(78) } }
+        Some(t)
+    }
     fn flow_input(&mut self, keys: &[Key], p: (i32, i32), lpress: bool, rpress: bool) {
         let Some(mut f) = self.flow.take() else { return };
         if rpress { self.glob = true; }
@@ -407,9 +447,7 @@ impl Editor {
                 (_, Some(d)) if f.from_pending => { f.prev = d; f.from_pending = false; f.info = true; }
                 (_, Some(d)) => {
                     f.info = false;
-                    let mut t = if f.trail { TRAIL[d][f.prev] } else { STREAM[d][f.prev] };
-                    if t == 99 { continue; }
-                    if !f.trail { let r = self.rand(); if t == 39 && r % 2 != 0 { t = 99 } else if t == 58 && r % 2 != 0 { t = 78 } }
+                    let Some(t) = self.path_tile(f.trail, d, f.prev) else { continue };
                     let (c, r) = f.cell;
                     if c == 0 || c >= MC - 1 || r == 0 || r >= MR - 1 { continue; }
                     self.set_tile(c, r, t);
@@ -422,7 +460,7 @@ impl Editor {
         }
         self.flow = Some(f);
     }
-    fn center_on(&mut self, cell: (usize, usize)) { self.scroll = (cell.1 as i32 - VR / 2, cell.0 as i32 - VC / 2); self.clamp(); }
+    fn center_on(&mut self, cell: (usize, usize)) { self.scroll = (cell.1 as i32 - self.vr() / 2, cell.0 as i32 - VC / 2); self.clamp(); }
 
     fn file_input(&mut self, keys: &[Key], p: (i32, i32), lpress: bool, dir: &str) {
         let mut accept = false;
@@ -484,14 +522,14 @@ pub fn draw(app: &App, cv: &mut Canvas) {
     let (black, white) = (rgb(0, 0, 0), rgb(255, 255, 255));
     cv.rect(0, 0, W as i32, H as i32, rgb(0, 125, 0));
     // the map
-    for vr in 0..VR { for vc in 0..VC {
+    for vr in 0..e.vr() { for vc in 0..VC {
         let (r, c) = ((e.scroll.0 + vr) as usize, (e.scroll.1 + vc) as usize);
         a.tile(cv, e.grid.get(c, r), vc * 24, 24 + vr * 24);
     } }
-    if e.nums { for vr in 0..VR { for vc in 0..VC {
+    if e.nums { for vr in 0..e.vr() { for vc in 0..VC {
         if let Some((t, c)) = woods_label(e.grid.get((e.scroll.1 + vc) as usize, (e.scroll.0 + vr) as usize)) { a.gtext(cv, vc * 24 + LABEL_AT.0, 24 + vr * 24 + LABEL_AT.1, t, c); }
     } } }
-    if e.grid_on { for vr in 0..VR { for vc in 0..VC { for t in 0..24 {
+    if e.grid_on { for vr in 0..e.vr() { for vc in 0..VC { for t in 0..24 {
         for (x, y) in [(vc * 24 + t, 24 + vr * 24), (vc * 24, 24 + vr * 24 + t)] { if x < 480 { cv.buf[y as usize * W + x as usize] = rgb(69, 81, 89); } }
     } } } }
     // the right-hand panel
@@ -504,7 +542,7 @@ pub fn draw(app: &App, cv: &mut Canvas) {
     } }
     // the view's frame on the minimap
     let (fx, fy) = (489 + (e.scroll.1 - o.1) * 2, 4 + (e.scroll.0 - o.0) * 2);
-    cv.frame(fx - 1, fy - 1, 42, 40, rgb(130, 0, 0));
+    cv.frame(fx - 1, fy - 1, 42, e.vr() * 2 + 2, rgb(130, 0, 0));
     a.gtext(cv, 510, 147, &format!("{}{}", e.t(txt::MAP_EQ).trim_end(), if e.name.is_empty() { String::new() } else { format!(" {}", e.name) }), white);
     cv.rect(495, 164, 146, 313, rgb(146, 198, 36));
     for (i, &t) in PAL.iter().enumerate() {
@@ -538,7 +576,7 @@ pub fn draw(app: &App, cv: &mut Canvas) {
     menu::tall_text(cv, 374, 4, &format!("Screen {},{}", e.scroll.0, e.scroll.1), rgb(170, 138, 0));
     if let Some(f) = &e.flow {
         let (vc, vr) = (f.cell.0 as i32 - e.scroll.1, f.cell.1 as i32 - e.scroll.0);
-        if (0..VC).contains(&vc) && (0..VR).contains(&vr) { cv.frame(vc * 24, 24 + vr * 24, 24, 24, white); }
+        if (0..VC).contains(&vc) && (0..e.vr()).contains(&vr) { cv.frame(vc * 24, 24 + vr * 24, 24, 24, white); }
         if f.from_pending || f.info {
             let (title, lines): (String, Vec<String>) = if f.from_pending { (e.t(if f.trail { txt::T_TITLE } else { txt::S_TITLE }), txt::FROM.iter().map(|&o| e.t(o)).collect()) }
                 else { (e.t(if f.trail { txt::T_TITLE } else { txt::S_TITLE }), txt::INFO.iter().map(|&o| e.t(o)).collect()) };
@@ -549,6 +587,7 @@ pub fn draw(app: &App, cv: &mut Canvas) {
             for (i, l) in lines.iter().enumerate() { a.gtext(cv, 160, 182 + 16 * i as i32, l, online::MAROON); }
         }
     }
+    if e.modern { modern::draw(app, cv, e); }
     if e.glob {
         for y in 0..MR { for x in 0..MC {
             let pat = a.mini_pattern(e.grid.get(x, y));
@@ -556,7 +595,7 @@ pub fn draw(app: &App, cv: &mut Canvas) {
         } }
         cv.frame(39, 79, 402, 202, black);
         let (fx, fy) = (40 + e.scroll.1 * 2, 80 + e.scroll.0 * 2);
-        cv.frame(fx, fy, VC * 2 + 1, VR * 2 + 2, rgb(255, 0, 0));
+        cv.frame(fx, fy, VC * 2 + 1, e.vr() * 2 + 2, rgb(255, 0, 0));
     }
     // menus and dialogs
     match &e.modal {
@@ -584,6 +623,7 @@ pub fn draw(app: &App, cv: &mut Canvas) {
         Modal::None => {}
     }
     if let Some(h) = &e.help { crate::help::draw_window(app, cv, h); }
+    sysmenu::draw(app, cv);
 }
 
 fn draw_file(app: &App, cv: &mut Canvas, e: &Editor, save: bool, typed: &str, files: &[String], scroll: usize) {

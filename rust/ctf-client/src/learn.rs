@@ -1,13 +1,13 @@
 //! Learnmode: the original's explanatory popups ("help popups appear while playing"). The texts are read from the player's own CAPFLAG2.EXE (`exetext`).
-//! The original's engine (0x10292): action counters (steps, stance changes, selections, menu uses, finished people) pass fixed thresholds and each message
+//! The original's engine (0x10292): action counters (steps, stance changes, selections, menu uses, closings of the GLOBAL MAP, finished people) pass fixed thresholds and each message
 //! then appears once per game; the very first time the Help window opens at "Quick Start".
 use super::*;
 
 /// Counters and "already shown" flags of one game (the original's words at DS:0x10AF..0x10CA).
 #[derive(Default, Clone)]
 pub struct Ln {
-    pub cnt: u32, pub steps: u32, pub dones: u32,
-    help: bool, move_how: u8, key: bool, sel: bool, team: bool, key2: bool, panels: bool, terrain: bool, shortcut: bool, shortcut2: bool, tactic: bool, vision: bool,
+    /** actions, steps made, times the GLOBAL MAP was closed */ pub cnt: u32, pub steps: u32, pub maps: u32,
+    help: bool, move_how: u8, key: bool, sel: bool, team: bool, key2: bool, panels: bool, terrain: bool, shortcut: bool, shortcut2: bool, tactic: bool, vision: bool, options: bool,
     q: bool, win: bool, decline: bool, stance: [bool; 4], who: bool, end_pending: bool, next_to: Option<usize>, capture: u8, flag: bool, sound: bool, next: u8, far: u8, prisoner: u8,
 }
 
@@ -47,13 +47,16 @@ impl App {
         self.pop_id(102, &[]);
     }
 
+    pub fn learn_panels(&mut self) { for id in [707, 705, 704] { self.learn_push(id, None); } self.ln.panels = true; }
+
     pub fn learn_reset(&mut self) { self.ln = Ln::default(); }
 
     // ---- action counters (the original's DS:0x10C8 and friends) ----
     pub fn learn_cost(&mut self) { if self.opts.learn { self.ln.cnt += 1; self.ln.steps += 1; } }
     pub fn learn_select(&mut self) { if self.opts.learn { self.ln.cnt += 1; } }
     pub fn learn_stance(&mut self, _stance: u8) { if self.opts.learn { self.ln.cnt += 1; } }
-    pub fn learn_done(&mut self) { if self.opts.learn { self.ln.cnt += 1; self.ln.dones += 1; } }
+    pub fn learn_done(&mut self) { if self.opts.learn { self.ln.cnt += 1; } }
+    pub fn learn_map_closed(&mut self) { if self.opts.learn { self.ln.cnt += 1; self.ln.maps += 1; } }
 
     /// "End Turn" chosen: the first time, in turn 1, with fewer than four of the team's people moved, "Who Can Be Moved" comes before "End Your Turn?" (0xCB9A).
     pub fn learn_end_turn(&mut self) {
@@ -102,32 +105,33 @@ impl App {
         if let Some(n) = self.ln.next_to { if self.learn_idle() { self.ln.next_to = None; self.select(n); if self.opts.after == 0 { self.gmap = true; } return; } }
         if self.ln.end_pending && self.learn_idle() { self.ln.end_pending = false; self.end_ask = true; return; }
         if !self.opts.learn || !self.learn_idle() { return; }
-        let (cnt, steps, dones, turn) = (self.ln.cnt, self.ln.steps, self.ln.dones, self.turn);
+        let (cnt, steps, maps, turn) = (self.ln.cnt, self.ln.steps, self.ln.maps, self.turn);
         let mut l = self.ln.clone();
         let mut ids: Vec<u16> = vec![];
         let mut help = None;
         // chain 1: the first pass opens Help, then reminders on how to move
         if !l.help { l.help = true; help = Some(0); }
         else if cnt > 2 && l.move_how == 0 { l.move_how = 1; ids.push(501); }
-        else if cnt > 8 && dones < 2 && l.move_how < 2 { l.move_how = 2; ids.push(501); }
-        else if cnt > 0x17 && dones < 6 && l.move_how < 3 { l.move_how = 3; ids.push(501); }
+        else if cnt > 8 && steps < 2 && l.move_how < 2 { l.move_how = 2; ids.push(501); }
+        else if cnt > 0x17 && steps < 6 && l.move_how < 3 { l.move_how = 3; ids.push(501); }
         // chain 2
         if cnt > 10 && !l.key { l.key = true; ids.push(607); }
         else if cnt > 0x14 && !l.sel { l.sel = true; ids.push(601); }
         else if cnt > 0x1e && !l.team { l.team = true; ids.extend([706, 418]); }
-        else if cnt > 0x28 && steps < 5 && !l.key2 { l.key2 = true; ids.push(607); }
+        else if cnt > 0x28 && maps < 5 && !l.key2 { l.key2 = true; ids.push(607); }
         else if cnt > 0x37 && !l.panels { l.panels = true; ids.extend([707, 705, 704]); }
         else if cnt > 0x64 && !l.terrain { l.terrain = true; if help.is_none() { help = Some(super::help::TERRAIN); } }
         else if cnt > 0x8c && !l.shortcut { l.shortcut = true; ids.push(603); }
         else if cnt > 0xb4 && !l.shortcut2 { l.shortcut2 = true; ids.push(510); }
         else if cnt > 0xdc && !l.tactic { l.tactic = true; ids.push(605); }
         else if cnt > 0x104 && !l.vision { l.vision = true; ids.push(124); }
-        else if turn == 2 && !l.q { l.q = true; ids.push(417); if steps < 10 { ids.push(607); } }
+        else if turn == 2 && !l.q { l.q = true; ids.push(417); if maps < 10 { ids.push(607); } }
         else if turn == 3 && !l.win {
             l.win = true;
             let out = self.mine().filter(|&i| { let c = self.g.persons[i].col; c > 0xd2 || c < 0x64 }).count();
             if out < 3 { ids.push(504); }
         }
+        else if turn == 5 && self.etext.v14 && !l.options { l.options = true; ids.push(511); } // (shareware v1.4 only, 0xB585)
         else if turn > 2 {
             let st = self.g.persons[self.sel].stance as usize;
             if st < 4 && !l.stance[st] { l.stance[st] = true; ids.push([319, 507, 506, 505][st]); }

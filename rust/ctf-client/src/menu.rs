@@ -46,13 +46,15 @@ pub const NOSEL: usize = usize::MAX;
 /// The menus side by side as in the original (Left / Right switch between them): 0 File, 1 Capture, 2 Help.
 fn geom(id: u8) -> (i32, i32) { match id { 0 => (0, 192), 1 => (48, 136), _ => (128, 160) } }
 /// The Help menu lists the help topics in order (label, underlined letter as the original draws it).
-pub const HELP_ITEMS: [(&str, char, &str); 13] = [
+pub const HELP_ITEMS: [(&str, char, &str); 14] = [
     ("Quick Start", 'Q', ""), ("Movement", 'M', ""), ("Mouse Commands", 'O', ""), ("Modem", 'E', ""), ("Keyboard Commands", 'B', ""), ("Map", 'A', ""),
     ("Misc", 'M', ""), ("Control Panel", 'C', ""), ("Hints", 'H', ""), ("Vision Mode", 'V', ""), ("Detail Info", 'D', ""), ("Commercial Options", 'C', ""), ("Terrain", 'T', ""),
+    // ours, about the optional modern controls (modernhelp.rs)
+    ("Modern Controls", 'N', ""),
 ];
 /// The letters that pick a Help row (tested on the original: M is Movement, C is Commercial Options, I is Misc, O Mouse, E Modem, B Keyboard, A Map, D Detail;
 /// U and K do nothing; Control Panel has no letter we could find).
-const HELP_KEYS: [char; 13] = ['Q', 'M', 'O', 'E', 'B', 'A', 'I', ' ', 'H', 'V', 'D', 'C', 'T'];
+const HELP_KEYS: [char; 14] = ['Q', 'M', 'O', 'E', 'B', 'A', 'I', ' ', 'H', 'V', 'D', 'C', 'T', 'N'];
 /// The shareware v1.4's Help menu: no Modem, and other underlined letters for Keyboard Commands and Misc. Gives (row, letter that picks it, Help topic).
 fn help_rows(v14: bool) -> Vec<((&'static str, char, &'static str), char, usize)> {
     (0..HELP_ITEMS.len()).filter(|&k| !v14 || k != 3).map(|k| {
@@ -172,6 +174,26 @@ impl App {
         }
     }
 
+    /// Leaving a game (File > Exit, New): an unfinished one against the computer first offers the look at the other side (0x18C83).
+    pub fn leave_game(&mut self, to: Leaving) {
+        if self.leaves_unfinished() {
+            self.picker = None; self.newgame = None; self.leaving = Some(to);
+            self.won_view = self.g.flags[1 - self.side()]; self.won_fill = None; self.held_scores = None;
+            self.mode = Mode::Won; self.eog = 1;
+        } else { self.leave_on(to); }
+    }
+    pub fn leaves_unfinished(&self) -> bool { self.title.is_none() && self.ai.is_some() && self.online.is_none() && self.demo.is_none() && self.mode == Mode::Play && self.g.winner.is_none() }
+    pub fn leave_on(&mut self, to: Leaving) {
+        match to {
+            Leaving::Exit => std::process::exit(0),
+            // the old game is over: a cancelled New Game ends at the title picture
+            Leaving::New => {
+                self.ai = None; self.mode = Mode::Play; self.viewer_log.clear(); self.ghosts = vec![None; 50];
+                self.title = load_title(&self.dir); self.tmenu = None; self.open_new_game(true);
+            }
+        }
+    }
+
     /// One File-menu entry, from the title screen or from a running game.
     pub fn file_act(&mut self, a: FileAct) {
         self.menu = None;
@@ -181,7 +203,7 @@ impl App {
             FileAct::Demo => if on_title { self.start_demo() } else { self.pop("Demo/Tutorial", &["Start the demo from the title screen."]) },
             FileAct::New => { let at_title = self.title.is_some(); self.tmenu = None; if !at_title { self.title = None; } self.open_new_game(at_title); }
             FileAct::Load => self.open_picker(),
-            FileAct::MapBuilder => { self.menu = None; match mapedit::Editor::open(&self.dir, load_pair_table(&self.dir)) { Ok(mut e) => { e.left_was = true; e.eat = true; self.mapedit = Some(e) } Err(why) => self.popup = Some(("Map Builder".to_string(), vec![why])) } }
+            FileAct::MapBuilder => { self.menu = None; match mapedit::Editor::open(&self.dir, load_pair_table(&self.dir)) { Ok(mut e) => { e.modern = self.opts.modern; e.left_was = true; e.eat = true; self.mapedit = Some(e) } Err(why) => self.popup = Some(("Map Builder".to_string(), vec![why])) } }
             FileAct::Online => { self.title = None; self.tmenu = None; self.open_online(); }
             FileAct::Save => if on_title { self.pop("Must first be playing a game", &[]) } else { self.open_save() },
             FileAct::Scores => self.show_scores(), // (over the title picture when no game runs)
@@ -253,3 +275,7 @@ impl App {
 }
 
 pub fn draw_end_ask(app: &App, cv: &mut Canvas) { online::message_box(app, cv, "End Your Turn?", &[], &[("OK", 1), ("NO", 2)]); }
+
+/// Where the player goes after leaving a running game.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Leaving { Exit, New }

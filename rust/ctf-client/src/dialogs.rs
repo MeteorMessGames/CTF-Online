@@ -63,8 +63,46 @@ pub fn draw_settings(app: &App, cv: &mut Canvas) {
 const GM: (i32, i32) = (40, 80); // top-left of the 400 x 200 map (its outermost cells are the blue water border: there is no separate frame)
 
 impl App {
+    /// The view frame follows the mouse, one square for each point it moves (0x11719); at the edge of the picture it goes on as long as the pointer stays there.
+    pub fn gmap_follow(&mut self) {
+        let m = self.mpos;
+        let Some(o) = self.gm_mouse.replace(m) else { self.gm_info = false; return };
+        let push = |v: i32, max: i32| if v <= 0 { -1 } else if v >= max - 1 { 1 } else { 0 };
+        let moved = |d: i32, p: i32| if d != 0 { d } else { p };
+        let (dy, dx) = (moved(m.1 - o.1, push(m.1, crate::H as i32)), moved(m.0 - o.0, push(m.0, crate::W as i32)));
+        self.gmap_frame(dy, dx);
+    }
+    fn gmap_frame(&mut self, dy: i32, dx: i32) {
+        let f = self.gm_frame.unwrap_or(self.scroll);
+        self.gm_frame = Some(((f.0 + dy).clamp(-1, ROWS - self.view.0), (f.1 + dx).clamp(0, COLS - self.view.1)));
+    }
+    /// Keys: the arrows and their diagonals move the frame (with Shift or Ctrl 8 squares), Space shows or hides points and letters, any other key closes.
+    pub fn gmap_keys(&mut self, keys: &[Key], big: bool) {
+        for k in keys { match k {
+            Key::Up | Key::NumPad8 => self.gmap_frame(if big { -8 } else { -1 }, 0), Key::Down | Key::NumPad2 => self.gmap_frame(if big { 8 } else { 1 }, 0),
+            Key::Left | Key::NumPad4 => self.gmap_frame(0, if big { -8 } else { -1 }), Key::Right | Key::NumPad6 => self.gmap_frame(0, if big { 8 } else { 1 }),
+            Key::Home | Key::NumPad7 => self.gmap_frame(-1, -1), Key::PageUp | Key::NumPad9 => self.gmap_frame(-1, 1),
+            Key::End | Key::NumPad1 => self.gmap_frame(1, -1), Key::PageDown | Key::NumPad3 => self.gmap_frame(1, 1),
+            Key::Space => self.gm_info = !self.gm_info,
+            Key::LeftShift | Key::RightShift | Key::LeftCtrl | Key::RightCtrl | Key::LeftAlt | Key::RightAlt => {}
+            _ => { self.gmap_close(); return; }
+        } }
+    }
+    /// Closing keeps the frame's view. With the selected person outside it, the free person nearest to its middle is selected, if one is in view (0x1251E).
+    pub fn gmap_close(&mut self) {
+        self.scroll = self.gm_frame.take().unwrap_or(self.scroll);
+        self.gmap = false; self.gm_mouse = None; self.gm_info = false;
+        self.learn_map_closed();
+        if self.mode != Mode::Play { return; }
+        let (r0, c0) = self.scroll;
+        let at = |i: usize| (self.g.persons[i].row, self.g.persons[i].col);
+        let seen = |i: usize| self.g.persons[i].status == Status::Free && (r0 + 1..r0 + self.view.0).contains(&at(i).0) && (c0..c0 + self.view.1).contains(&at(i).1);
+        if seen(self.sel) { return; }
+        let mid = (r0 + self.view.0 / 2 - 1, c0 + self.view.1 / 2 - 1);
+        if let Some(n) = self.mine().filter(|&i| seen(i)).min_by_key(|&i| (at(i).0 - mid.0).abs().max((at(i).1 - mid.1).abs())) { self.sel = n; self.picked = true; self.confirm = None; }
+    }
     pub fn gmap_click(&mut self, p: (i32, i32)) {
-        self.learn_select();
+        self.learn_map_closed();
         let (c, r) = ((p.0 - GM.0) / 2, (p.1 - GM.1) / 2);
         if (0..COLS).contains(&c) && (0..ROWS).contains(&r) { self.scroll = (self.mid_row(r), self.mid_col(c)); }
         self.gmap = false; self.gm_frame = None;
@@ -88,19 +126,17 @@ pub fn draw_gmap(app: &App, cv: &mut Canvas) {
     for i in app.mine() { let p = &app.g.persons[i]; if p.status == Status::Free {
         let (x, y) = cell(p.row, p.col);
         cv.rect(x, y, 3, 3, if i == app.sel { rgb(255, 255, 255) } else { own_c });
-        if app.opts.mp_global || app.gm_info {
+        if app.opts.mp_global != app.gm_info {
             let t = format!("{} {}", p.mp, app.letter(i));
             cv.rect(x + 30, y - 7, app.atlas.text_width(&t), 15, rgb(255, 255, 255));
             app.atlas.gtext(cv, x + 30, y - 7, &t, rgb(0, 0, 0));
         }
     } }
-    // the view: a frame drawn the way the original does it (palette index XOR 15 over the map), 42 x 40 px
+    // the view: a white frame, 42 x 40 px (the original inverts the map under it)
     let f = app.gm_frame.unwrap_or(app.scroll);
     let (bx, by) = (x0 + f.1 * 2 - 1, y0 + (f.0 + 1) * 2 - 1);
-    let pal = &app.atlas.pal;
-    let mut xor_px = |x: i32, y: i32| { if x >= 0 && y >= 0 && (x as usize) < crate::W && (y as usize) < crate::H {
-        let i = y as usize * crate::W + x as usize; if let Some(k) = pal.iter().position(|&c| c == cv.buf[i]) { cv.buf[i] = pal[k ^ 15]; } } };
+    let mut dot = |x: i32, y: i32| if x >= 0 && y >= 0 && (x as usize) < crate::W && (y as usize) < crate::H { cv.buf[y as usize * crate::W + x as usize] = 0xFF_FF_FF_FF; };
     let (fw, fh) = (app.view.1 * 2 + 2, app.view.0 * 2);
-    for x in bx..bx + fw { xor_px(x, by); xor_px(x, by + fh - 1); }
-    for y in by + 1..by + fh - 1 { xor_px(bx, y); xor_px(bx + fw - 1, y); }
+    for x in bx..bx + fw { dot(x, by); dot(x, by + fh - 1); }
+    for y in by + 1..by + fh - 1 { dot(bx, y); dot(bx + fw - 1, y); }
 }

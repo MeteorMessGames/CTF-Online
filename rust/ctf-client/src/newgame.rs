@@ -27,7 +27,7 @@ const PL_OK: (i32, i32, i32, i32) = (132, 305, 69, 42);
 const PL_HELP: (i32, i32, i32, i32) = (213, 314, 71, 23);
 const PL_CANCEL: (i32, i32, i32, i32) = (295, 304, 71, 44);
 fn pl_box(k: usize) -> (i32, i32, i32, i32) { (171, 160 + 40 * k as i32, 150, 32) }
-fn ps_button(k: usize) -> (i32, i32, i32, i32) { (171, 184 + 28 * k as i32, 71, 23) }
+pub fn ps_button(k: usize) -> (i32, i32, i32, i32) { (171, 184 + 28 * k as i32, 71, 23) }
 
 fn row_y(r: usize) -> i32 { ROW0 + r as i32 * RH_ }
 
@@ -167,13 +167,14 @@ impl App {
         let sc = if n.scen > 0 { n.scenarios.get(n.scen - 1).cloned() } else { None };
         for s in 0..2 { if ctl[s] > 0 { def[s] = ai::defenders_for(ctl[s] - 1, &mut drng, sc.as_ref().map_or(13, |sc| sc.counts[s]), n.options().rules); } }
         self.title = None; self.tmenu = None;
-        self.begin_board(terrain, &file, n.options(), seed, def, sc.as_ref(), [n.placement, n.placement && n.red == 0], [0, 1].map(|s| if ctl[s] > 0 { Some(ctl[s] - 1) } else { None }));
+        self.begin_board(terrain, &file, n.options(), seed, def, sc.as_ref(), [0, 1].map(|s| n.placement && ctl[s] == 0), [0, 1].map(|s| if ctl[s] > 0 { Some(ctl[s] - 1) } else { None }));
         self.scenario_idx = if sc.is_some() { (n.scen - 1) as u16 } else { 0 };
         self.online = None; self.flip_col = false;
         let place = n.placement;
         let ai_side = (0..2).find(|&s| ctl[s] > 0);
         // rules >= 3: the AI's defender count is the split the placement made on the board, not a second draw
         self.ai = ai_side.map(|s| ai::Ai::new(s, ctl[s] - 1, self.g.placed_defenders[s].filter(|_| self.g.opts.rules >= 3).unwrap_or(def[s])));
+        if let Some(s) = ai_side { self.shuffle_names(s, seed); }
         self.mode = Mode::Pass; self.msgs.clear();
         self.msg(format!("New game on {}", file.to_ascii_lowercase().trim_end_matches(".map")));
         if place { let sides: Vec<usize> = match ai_side { Some(s) => vec![1 - s], None => vec![1, 0] }; self.begin_placement(sides, placement::After::StartLocal); }
@@ -189,6 +190,7 @@ impl App {
         self.begin_board(terrain, file, Options::shareware(), seed, [sc.counts[0] / 2, 4], Some(&sc), [false; 2], [None; 2]);
         self.scenario_idx = 0; self.online = None; self.flip_col = false;
         self.ai = if human { None } else { Some(ai::Ai::new(0, ai::SHAREWARE_PERSONA, self.g.placed_defenders[0].unwrap_or(sc.counts[0] / 2))) };
+        if !human { self.shuffle_names(0, seed); }
         self.mode = Mode::Pass; self.msgs.clear();
         self.msg(format!("New game on {}", file.to_ascii_lowercase()));
         if human {
@@ -210,7 +212,7 @@ impl App {
             if self.mode != Mode::Won {
                 self.end_turn();
                 self.viewer_log = self.pending.clone();
-                if !self.viewer_log.is_empty() { self.ai_playback = true; }
+                self.ai_playback = true;
             }
         }
         if self.g.opts.prison { let s = self.side(); self.prison_notice(s); }
@@ -252,6 +254,7 @@ impl App {
         for k in keys {
             if self.popup.is_some() { if matches!(k, Key::Enter | Key::Escape | Key::O) { self.popup = None; } return; }
             self.ng_remember();
+            let unfinished = self.leaves_unfinished();
             let Some(n) = self.newgame.as_mut() else { return };
             // Enter Your Name (20 characters) and Enter Your Password (10): any printable character, Backspace or Left deletes, empty is refused
             if n.page == 4 || n.page == 5 {
@@ -268,7 +271,7 @@ impl App {
             }
             // Leave Current Game?  (O or Enter: OK, N or Esc: NO)
             if n.page == 3 {
-                match plain_code(*k) { 0x0d | b'O' => n.page = if crate::gamefiles::is_shareware(&self.dir) { 6 } else { 1 }, 0x1b | b'N' => { self.newgame = None; return; } _ => {} }
+                match plain_code(*k) { 0x0d | b'O' if unfinished => { self.leave_game(menu::Leaving::New); return; } 0x0d | b'O' => n.page = if crate::gamefiles::is_shareware(&self.dir) { 6 } else { 1 }, 0x1b | b'N' => { self.newgame = None; return; } _ => {} }
                 continue;
             }
             // the shareware's "Pick Shareware Game": H computer, U human, O OK, C Cancel; then "Difficulty Level": E, N, O (nothing cancels it)

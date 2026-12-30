@@ -52,14 +52,16 @@ impl Help {
         Help { lines, topic: t0, top, starts, last: 0, title: "Help" }
     }
     /// LineDown runs on until the last line is the first on the page (measured on the original: top 676 of 677 lines)
-    fn max_top(&self) -> usize { self.lines.len().saturating_sub(1) }
+    /// Our own section stops with its last line at the bottom.
+    fn max_top(&self) -> usize { self.lines.len().saturating_sub(if self.topic == modernhelp::TOPIC { LINES } else { 1 }) }
     /// PageDown of the original: a whole page on, as long as the next page still starts inside the text (the last page may be mostly empty).
-    pub(crate) fn page_down(&mut self) { if self.top + LINES < self.lines.len() { self.top += LINES; } }
+    pub(crate) fn page_down(&mut self) { if self.top + LINES < self.lines.len() { self.top = (self.top + LINES).min(self.max_top()); } }
     pub(crate) fn scroll(&mut self, d: i32) { self.top = (self.top as i32 + d).clamp(0, self.max_top() as i32) as usize; }
 }
 
 impl App {
     pub fn open_help(&mut self, topic: usize) {
+        if topic == modernhelp::TOPIC { self.help = Some(Help { topic, ..Help::new(vec![modernhelp::page()], 0) }); return; }
         if topic == TERRAIN { self.help = Some(Help { lines: vec![], topic, top: 0, starts: vec![], last: 0, title: "Help" }); return; }
         match load_topics(&self.dir) {
             Some(t) => { let t0 = if topic > 3 && crate::gamefiles::is_shareware(&self.dir) { topic - 1 } else { topic }; self.help = Some(Help::new(t, t0)) }
@@ -205,6 +207,20 @@ mod tests {
         let t = load_topics(&sw).unwrap();
         let heads: Vec<String> = t.iter().map(|l| l[0].trim_start_matches('<').trim().to_lowercase()).collect();
         for (i, h) in ["quick", "movement", "mouse", "keyboard", "maps", "misc", "control", "hints", "vision", "detail", "commercial", "rescue", "home", "wow"].iter().enumerate() { assert!(heads[i].starts_with(h), "{i}: {heads:?}"); }
+    }
+    /// Our own section: PageDown and the wheel both end with its last line at the bottom, and only the original's topics run into each other.
+    #[test]
+    fn modern_section_stops_at_its_end() {
+        let new = || Help { topic: modernhelp::TOPIC, ..Help::new(vec![modernhelp::page()], 0) };
+        let end = new().lines.len() - LINES;
+        let mut h = new(); for _ in 0..9 { h.page_down(); } assert_eq!(h.top, end);
+        let mut h = new(); h.wheel(-99); assert_eq!(h.top, end); h.wheel(99); assert_eq!(h.top, 0);
+    }
+    #[test]
+    fn modern_section_fits_the_window() {
+        let dir = std::env::var("CTF_GAME_DIR").unwrap_or_else(|_| "../../samples/game".into());
+        let Ok(at) = Atlas::load(&dir) else { return };
+        for l in modernhelp::page().into_iter().chain(modernhelp::builder_page()) { let w = at.text_width(l.trim_start_matches(['<', '~'])); assert!(66 + w <= BOX.0 + BOX.2 - 6, "{w}: {l}"); }
     }
     #[test]
     fn page_down_runs_to_a_partial_last_page_and_stops() {

@@ -234,6 +234,8 @@ impl App {
                 let file = if start.is_empty() { &data.turn_file } else { &start };
                 self.alerts_saw(std::slice::from_ref(&sum)); self.ui.foe = foe_of(&sum, &self.ui.name).clone(); self.social.now(); self.ui.to_title = false; match load_save_with(&self.dir.clone(), file, true, Some(data.terrain.clone()).filter(|t| !t.is_empty()), Some(Options::decode(&sum.options))) {
                 Ok(l) => { self.apply_loaded(l, true); self.rng = ctf_verify::turn_rng(data.seed); self.actions.clear(); self.start_snapshot = Some(start.clone()).filter(|s| !s.is_empty()); self.apply_darkness(); self.update_explored(); self.online = Some(Online::Game { id: sum.id }); self.mode = if self.viewer_log.is_empty() { Mode::Play } else { Mode::Playback }; self.msgs.clear(); let n = self.side() + 1; self.msg(format!("Online game {} vs {} - your turn (player {n})", sum.id, if sum.blue == self.ui.name { &sum.red } else { &sum.blue }));
+                    // (with the Placement option turns 1 and 2 begin before anybody has moved; without it the creator has played before the game is sent)
+                    if done.is_empty() && self.viewer_log.is_empty() && sum.turn_no > if sum.placement { 2 } else { 0 } { self.playback_empty(); }
                     self.keep_redo(&done);
                     if sum.placement && sum.turn_no <= 2 && start.is_empty() { let a = if sum.turn_no == 1 { placement::After::SendTurn } else { placement::After::Play }; let s = self.side(); self.begin_placement(vec![s], a); } }
                 Err(e) => self.ui.status = format!("Cannot open that turn: {}", e.replace('\n', " ")),
@@ -255,14 +257,7 @@ impl App {
     /// Replace the board with a loaded turn file / saved game.
     pub fn apply_loaded(&mut self, l: Loaded, turn_file: bool) {
         self.flip_col = false;
-        // a saved game against the computer (team record byte 32 = 1) goes on against it
-        self.ai = None; self.ai_playback = false;
-        if !turn_file {
-            if let Some(s) = (0..2).find(|&s| l.base.teams[s].raw[32] == 1) {
-                let (persona, def) = ((l.base.teams[s].raw[33] as usize).min(ai::PERSONAS.len() - 1), l.base.teams[s].raw[36] as usize);
-                self.ai = Some(ai::Ai::new(s, persona, def));
-            }
-        }
+        self.ai = None; self.ai_playback = false; // (init_from_base sets a saved game's computer)
         self.scenario_idx = u16::from_le_bytes([l.base.settings[30], l.base.settings[31]]);
         self.flag_queue = l.flag_notices.clone();
         self.g = l.game; self.explored = l.explored; self.flag_seen = l.flag_seen; self.jail_seen = [59, 61].map(|o| l.base.settings[o] == 1 && l.base.settings[o + 1] == 0); self.base = Some(l.base); self.views = l.views; self.map_name = l.map_name;
@@ -279,11 +274,13 @@ impl App {
         self.apply_darkness(); self.update_explored(); self.center_on(self.sel);
     }
 
+    pub fn shuffle_names(&mut self, side: usize, seed: u32) { shuffle_names_in(&mut self.name_of, side, seed); }
+
     /// Reset everything to a fresh board (opening turn, nothing explored).
     pub fn begin_board(&mut self, terrain: Vec<u8>, file: &str, opts: Options, seed: u32, defenders: [usize; 2], scenario: Option<&ctf_rules::scenario::Scenario>, hand: [bool; 2], personas: [Option<usize>; 2]) {
         self.last_seen = [vec![None; 50], vec![None; 50]]; self.learn_reset();
         self.g = new_game_hand(terrain, seed, opts, defenders, scenario, hand, personas);
-        self.ai = None; self.ai_playback = false;
+        self.ai = None; self.ai_playback = false; self.name_of = names_in(&[0; 48]);
         self.explored = [vec![false; 20000], vec![false; 20000]]; self.flag_seen = [false; 2]; self.jail_seen = [false; 2];
         self.base = None; self.views = [None, None]; self.map_name = file.to_ascii_lowercase();
         self.pre_turn = None; self.turn = 1;
@@ -688,7 +685,7 @@ fn screen_buttons(app: &App, s: Screen) -> Vec<((i32, i32, i32, i32), &'static s
         Screen::Combos => vec![(crate::newgame::CB_OK, "OK", 1, Key::Enter), (crate::newgame::CB_CANCEL, "Cancel", 2, Key::Escape)],
         Screen::Friends | Screen::Chat => crate::social::buttons(app, s),
         Screen::Browse => vec![((104, 376, 82, 42), "Join", 1, Key::Enter), ((210, 386, 90, 23), "Refresh", 0, Key::R), ((465, 375, 71, 44), "Back", 2, Key::Escape)],
-        Screen::Lobby => vec![((104, 362, 64, 23), "Play", 0, Key::Enter), ((176, 362, 88, 23), "Chat", 0, Key::F6), ((104, 393, 64, 23), "Invite", 0, Key::N), ((176, 393, 88, 23), "Open game", 0, Key::O), ((272, 393, 66, 23), "Browse", 0, Key::J), ((346, 393, 88, 23), "Friends", 0, Key::F), ((465, 375, 71, 44), "Close", 2, Key::Escape), ((272, 362, 66, 23), "Log out", 0, Key::L)],
+        Screen::Lobby => vec![((104, 362, 64, 23), "Play", 0, Key::Enter), ((176, 362, 88, 23), "Chat", 0, Key::F6), ((104, 393, 64, 23), "Invite", 0, Key::N), ((176, 393, 88, 23), "Open game", 0, Key::O), ((272, 393, 66, 23), "Browse", 0, Key::J), ((346, 393, 88, 23), "Friends", 0, Key::F), ((465, 375, 71, 44), "Close", 2, Key::Escape), ((272, 362, 66, 23), "Log out", 0, Key::L), ((346, 362, 88, 23), "Refresh", 0, Key::R)],
     }
 }
 
@@ -767,7 +764,7 @@ pub fn draw_online(app: &App, cv: &mut Canvas) {
                 let has = |g: &net::GameSummary| g.status != "open" && !g.invite;
                 if n > 0 && has(g) && !u.games[..k].iter().any(|x| has(x) && foe_of(x, &u.name) == foe) { let t = format!("{} new", n.min(99)); a.gtext(cv, 529 - a.text_width(&t), 130 + 16 * (k - first) as i32, &t, if k == u.sel { PINK } else { rgb(200, 0, 0) }); }
             }
-            a.gtext(cv, 104, 342, &if u.games.get(u.sel).map_or(false, |g| g.invite) { "Press Enter to play, or D to decline the invitation.".to_string() } else { format!("{} game(s)   R refresh", u.games.len()) }, MAROON);
+            a.gtext(cv, 104, 342, &if u.games.get(u.sel).map_or(false, |g| g.invite) { "Press Enter to play, or D to decline the invitation.".to_string() } else { format!("{} game(s)", u.games.len()) }, MAROON);
         }
     }
     let news = app.social.count(); let friends = if news > 0 { format!("Friends {}", news.min(99)) } else { "Friends".into() };
@@ -833,4 +830,22 @@ pub fn message_box(app: &App, cv: &mut Canvas, title: &str, lines: &[String], bu
         return;
     }
     draw_buttons(app, cv, &list);
+}
+
+/// The name table of a saved game; the plain order unless it holds every name of each side once.
+pub fn names_in(t: &[u8; 48]) -> [u8; 48] {
+    let plain: [u8; 48] = std::array::from_fn(|i| i as u8);
+    let whole = |s: usize| { let mut v = t[s * PER_SIDE..(s + 1) * PER_SIDE].to_vec(); v.sort(); v == plain[s * PER_SIDE..(s + 1) * PER_SIDE] };
+    if whole(0) && whole(1) { *t } else { plain }
+}
+
+/// A computer's team gets its 24 names in a new order (0x22550): for each person rand() % 24, or the next name still free.
+pub fn shuffle_names_in(t: &mut [u8; 48], side: usize, seed: u32) {
+    let mut r = Lcg(seed ^ 0x2255);
+    let mut used = [false; PER_SIDE];
+    for i in 0..PER_SIDE {
+        let mut n = (r.next() % PER_SIDE as i32) as usize;
+        while used[n] { n = (n + 1) % PER_SIDE; }
+        used[n] = true; t[side * PER_SIDE + i] = (side * PER_SIDE + n) as u8;
+    }
 }

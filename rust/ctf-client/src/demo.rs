@@ -135,7 +135,7 @@ impl App {
         let mut drng = Lcg(seed ^ 0xa11);
         let def = [ai::defenders_for(p0, &mut drng, 13, ctf_rules::game::RULES_VERSION), ai::defenders_for(p1, &mut drng, 13, ctf_rules::game::RULES_VERSION)];
         self.begin_board(terrain, &file, opts, seed, def, sc.as_ref(), [false; 2], [Some(p0), Some(p1)]);
-        self.online = None; self.flip_col = false; self.ai = None;
+        self.online = None; self.flip_col = false; self.ai = None; self.shuffle_names(0, seed);
         self.title = None; self.tmenu = None; self.popup = None;
         self.mode = Mode::Play; self.msgs.clear();
         let def = if self.g.opts.rules >= 3 { [0, 1].map(|s| self.g.placed_defenders[s].unwrap_or(def[s])) } else { def };

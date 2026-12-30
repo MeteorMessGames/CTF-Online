@@ -142,7 +142,7 @@ const OPTS: [(&str, i32); 3] = [("PC speaker", 6), ("Soundblaster compatible car
 const V14_EXTRA: i32 = 20;
 fn okb(app: &App) -> (i32, i32, i32, i32) { if app.etext.v14 { (OKB.0 + 6, OKB.1, OKB.2, OKB.3) } else { OKB } }
 /// click area of option `i`: its box and text
-fn row(i: usize) -> (i32, i32, i32, i32) { (170, 180 + 20 * i as i32, 224, 16) }
+pub fn row(i: usize) -> (i32, i32, i32, i32) { (170, 180 + 20 * i as i32, 224, 16) }
 const OKB: (i32, i32, i32, i32) = (237, 266, 69, 42);
 
 pub fn draw_sound_dialog(app: &App, cv: &mut Canvas) {

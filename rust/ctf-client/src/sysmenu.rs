@@ -8,7 +8,7 @@ pub struct Info { pub size: &'static str, pub res: String, pub filter: &'static 
 pub enum Req { Size(i32), Res(i32), Filter(i32), Fullscreen }
 
 // the rows in the order the arrow keys take them; Resume and Quit are the two buttons at the bottom
-const SIZE: usize = 0; const RES: usize = 1; const FILTER: usize = 2; const FULL: usize = 3; const VOLUME: usize = 4; const SOUND: usize = 5; const CONTROLS: usize = 6; const SCROLL: usize = 7; const ALERTS: usize = 8; const RESUME: usize = 9; const QUIT: usize = 10;
+const SIZE: usize = 0; const RES: usize = 1; const FILTER: usize = 2; const FULL: usize = 3; const VOLUME: usize = 4; const SOUND: usize = 5; pub const CONTROLS: usize = 6; const SCROLL: usize = 7; const ALERTS: usize = 8; const RESUME: usize = 9; const QUIT: usize = 10;
 const ROWS_: usize = RESUME;
 const LABELS: [&str; ROWS_] = ["Picture Size", "Resolution", "Filter", "Fullscreen", "Volume", "Sound", "Controls", "Scroll Speed", "Turn Alerts"];
 const X: i32 = 150; const Y: i32 = 6; const W_: i32 = 340; const H_: i32 = 467;
@@ -17,6 +17,7 @@ const VX: i32 = PX + 120; const VW: i32 = PW - 134; // where a row's value stand
 const TRACK: (i32, i32) = (VX + 6, 104); // the sliders: x, width
 const BTN_RESUME: (i32, i32, i32, i32) = (X + 60, Y + H_ - 58, 90, 44);
 const BTN_QUIT: (i32, i32, i32, i32) = (X + W_ - 150, Y + H_ - 58, 90, 44);
+pub fn row_rect(i: usize) -> (i32, i32, i32, i32) { (PX + 6, row_y(i), PW - 12, RH) }
 fn row_y(i: usize) -> i32 { PY + 8 + RH * i as i32 }
 fn arrow_box(i: usize, left: bool) -> (i32, i32, i32, i32) { (if left { VX } else { VX + VW - 18 }, row_y(i) + 10, 18, 18) }
 
@@ -50,6 +51,7 @@ pub fn draw(app: &App, cv: &mut Canvas) {
     }
     online::button(app, cv, BTN_RESUME, "Resume", 1, sel == RESUME);
     online::button(app, cv, BTN_QUIT, "Quit", 2, sel == QUIT);
+    tips::draw(app, cv);
 }
 
 impl App {
@@ -67,6 +69,7 @@ impl App {
             SOUND => { let m = (self.opts.sound as i32 + dir).rem_euclid(3) as u8; self.set_sound_mode(m); }
             RESUME => { self.sys = None; self.sfx(sound::Sfx::Click); }
             // a running game asks first, as File > Exit does
+            _ if self.mapedit.is_some() => { self.sys = None; self.sfx(sound::Sfx::Click); if let Some(e) = self.mapedit.as_mut() { e.leave(); } }
             _ => { self.sys = None; if self.title.is_some() || self.mode == Mode::Online { self.quit = true; } else { self.file_act(menu::FileAct::Exit); } }
         }
     }

@@ -178,3 +178,67 @@ pub fn fog(app: &mut App) {
     eprintln!("FOGTEST ok: {squares} squares compared, {dark} of them unexplored and black, hidden people moved {moved} times, {plays} playbacks, {routes} routes");
 }
 fn square(cv: &Canvas, x: i32, y: i32) -> Vec<u32> { (0..TILE).flat_map(|k| { let o = (y * TILE + k) as usize * cv.w + (x * TILE) as usize; cv.buf[o..o + TILE as usize].to_vec() }).collect() }
+
+/// `CTF_WAYTEST=1 ctf-client <dir> BADLAND1.MAP 7`: no way may be cheaper than the one shown (checked with a plain search that goes over the whole map until nothing gets
+/// cheaper), and a walk must take the squares shown and cost the points shown, for every stance.
+pub fn ways(app: &mut App) {
+    let clear = |app: &mut App| { app.popup = None; app.confirm = None; app.menu = None; app.gmap = false; app.step_anim = None; app.anim = None; app.cap_show = None; app.end_ask = false; app.move_dlg = false; app.callout_box = None; app.learn_queue.clear(); app.after_more.clear(); app.title = None; app.ai_playback = false; app.pb_ask = 0; app.pb_resume = false; app.mode = Mode::Play; };
+    app.opts.modern = true; app.opts.after = 2; app.opts.learn = false; app.view = (22, 33);
+    let mut r = Lcg(app.g.persons.iter().map(|p| p.row as u32).sum::<u32>() | 1); let (mut compared, mut none, mut black, mut walks, mut whole, mut short, mut seen, mut over, mut steps, mut other) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    let t0 = std::time::Instant::now(); let mut spent = std::time::Duration::ZERO; let mut longest = std::time::Duration::ZERO;
+    'game: for turn in 0..24 {
+        clear(app);
+        let side = app.side();
+        for i in side * PER_SIDE..(side + 1) * PER_SIDE { for _ in 0..3 {
+            if app.g.persons[i].status != Status::Free || app.mode == Mode::Won { continue; }
+            app.sel = i; app.picked = true; app.set_stance((r.next() % 4) as u8); clear(app);
+            let p = app.g.persons[i].clone(); let east = if side == 0 { 8 } else { -8 };
+            let goal = ((p.row + (r.next() % 25) as i32 - 12).clamp(1, ROWS - 2), (p.col + (r.next() % 33) as i32 - 16 + east).clamp(1, COLS - 2));
+            if goal == (p.row, p.col) || app.mine().any(|k| app.g.persons[k].status == Status::Free && (app.g.persons[k].row, app.g.persons[k].col) == goal) { continue; }
+            let t = std::time::Instant::now(); let (way, end) = app.route(i, goal); let t = t.elapsed(); spent += t; longest = longest.max(t); compared += 1;
+            // the plain search
+            let k = |r: i32, c: i32| (c * ROWS + r) as usize; let vis = app.visible_enemies(); let ground = app.ground(side).clone();
+            let mut kind = vec![0u8; (ROWS * COLS) as usize];
+            for (j, o) in app.g.persons.iter().enumerate() { if j == i || o.row < 0 || o.col < 0 || o.row >= ROWS || o.col >= COLS { continue; }
+                let mate = j / PER_SIDE == side;
+                if o.status == Status::Free && mate { kind[k(o.row, o.col)] = kind[k(o.row, o.col)].max(1); } if o.status == Status::Free && !mate && vis.contains(&j) || o.status == Status::Jailed && ground[k(o.row, o.col)] { kind[k(o.row, o.col)] = 2; } }
+            for f in 0..2 { let q = app.g.flags[f]; if f == side || app.enemy_flag_known(side) { kind[k(q.0, q.1)] = 2; } }
+            if app.bumped.0 == (app.turn as i64, app.g.side) { for q in &app.bumped.1 { kind[k(q.0, q.1)] = 2; } }
+            if kind[k(goal.0, goal.1)] == 2 { kind[k(goal.0, goal.1)] = 0; }
+            if app.g.stacked(i) { kind[k(p.row, p.col)] = 1; }
+            let mut best = vec![i32::MAX / 2; kind.len()]; best[k(p.row, p.col)] = 0;
+            loop { let mut better = false;
+                for c in 0..COLS { for r in 0..ROWS { let a = k(r, c); let class = move_class(app.g.tile(r, c)); if !ground[a] || kind[a] == 2 || class == 0 || class > 3 || (r, c) == (p.row, p.col) { continue; }
+                    let cost = step_cost_rs(app.g.opts.shareware, if p.stance == 0 { 3 } else { p.stance }, class) as i32;
+                    for (dr, dc) in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)] { let (r0, c0) = (r + dr, c + dc); if r0 < 0 || c0 < 0 || r0 >= ROWS || c0 >= COLS { continue; }
+                        let b = k(r0, c0); if kind[a] == 1 && kind[b] == 1 { continue; }
+                        let v = best[b] + cost + (p.stance == 0 && (r0, c0) == (p.row, p.col)) as i32; if v < best[a] { best[a] = v; better = true; } } } }
+                if !better { break; } }
+            let fail = |s: String| { eprintln!("WAYTEST FAILED turn {turn}, person {i} at {:?}, stance {}, {} points, to {goal:?}: {s}", (p.row, p.col), p.stance, p.mp); std::process::exit(1) };
+            let g = k(goal.0, goal.1);
+            match end {
+                0 => if way.last().map(|w| *w) != Some((goal, best[g])) { fail(format!("shown {:?}, plain search {}", way.last(), best[g])); },
+                1 => { none += 1; if way.len() != 0 || ground[g] && best[g] < i32::MAX / 2 { fail(format!("no way shown, plain search {}", best[g])); } continue; }
+                _ => { black += 1; let (q, c) = *way.last().unwrap(); if ground[g] || !ground[k(q.0, q.1)] || c != best[k(q.0, q.1)] { fail(format!("black ground: {q:?} {c}")); } }
+            }
+            // the walk
+            let foe = vis.iter().any(|&e| (app.g.persons[e].row, app.g.persons[e].col) == goal); if foe { continue; }
+            app.scroll = ((p.row - 11).clamp(-1, ROWS - 22), (p.col - 16).clamp(0, COLS - 33)); app.auto = true; app.auto_seen = vis; app.hold = Some(goal); app.way = None; walks += 1;
+            let had = p.mp; let mut n = 0;
+            while app.hold.is_some() { if let Some(a) = app.step_anim.take() { if let Some(l) = a.sc_frames.last() { app.scroll = *l; } } let acts = app.actions.len(); app.hold_step(); if app.mode == Mode::Won { break 'game; }
+                let q = &app.g.persons[i]; if app.actions.len() == acts { break; } if q.status != Status::Free { break; }
+                steps += 1; if way.get(n).map(|w| (w.0, w.1)) != Some(((q.row, q.col), had - q.mp)) { fail(format!("step {n}: stands at {:?} after {} points, shown {:?}", (q.row, q.col), had - q.mp, way.get(n))); } n += 1; }
+            let q = &app.g.persons[i];
+            if q.status != Status::Free { other += 1; } else if n == way.len() { whole += 1; } else if way[n].1 > had { short += 1; } else if app.visible_enemies().len() > 0 && app.hold.is_none() && app.bumped.1.is_empty() { seen += 1; } else { over += 1; }
+            let known = app.mine().any(|j| j != i && app.g.persons[j].status == Status::Free && (app.g.persons[j].row, app.g.persons[j].col) == (q.row, q.col)); // (somebody out of sight may stand there; the way must not tell)
+            if known && q.status == Status::Free && way.get(n.wrapping_sub(1)).map_or(true, |w| w.0 != goal) && n > 0 && way.get(n).map_or(true, |w| w.1 <= had) {
+                let next = way[n]; let at = (q.row, q.col); let there: Vec<_> = app.g.persons.iter().enumerate().filter(|(_, o)| (o.row, o.col) == next.0 && matches!(o.status, Status::Free | Status::Jailed)).map(|(j, _)| (j, app.visible_enemies().contains(&j))).collect();
+                let ev = app.g.clone().step(i, crate::ai::walk_keys(next.0 .1 - at.1, next.0 .0 - at.0)[0]);
+                fail(format!("stopped on somebody else's square {at:?} after {n} steps with {} points; next {next:?} holds {there:?} (person, seen), a step there gives {ev:?}; bumped {:?}", q.mp, app.bumped)); }
+            app.hold = None; app.auto = false; clear(app);
+        } }
+        clear(app); app.end_turn(); if app.mode == Mode::Won { break; }
+        if t0.elapsed().as_secs() > 40 { break; }
+    }
+    eprintln!("WAYTEST ok: {compared} ways ({none} none, {black} to black ground), {walks} walks with {steps} steps: {whole} all the way, {short} out of points, {seen} stopped by a sighting, {over} stopped otherwise, {other} captured the flag or freed people; {:.2} ms a way, longest {:.1}", spent.as_secs_f64() * 1000.0 / compared.max(1) as f64, longest.as_secs_f64() * 1000.0);
+}

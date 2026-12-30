@@ -31,6 +31,9 @@ const V14: &[(u16, u16, u16)] = &[
     (15436, 16561, 3035), (16712, 18410, 2891), (18761, 19438, 3053), (21134, 21290, 3228),
 ];
 
+/// A message only the shareware v1.4 has (its own data-segment offset): the Learnmode tip of turn 5 about the options and how to turn Learnmode off.
+const ONLY_V14: (u16, usize, u8) = (511, 13677, 5);
+
 /// Our own words for the texts v1.4 does not have, needed when a game by the full rules is played from a shareware folder.
 fn stand_in(id: u16) -> Option<&'static [&'static str]> {
     Some(match id {
@@ -68,6 +71,11 @@ impl Texts {
     pub fn at(&self, off: usize) -> String { self.place(off).and_then(|o| self.str_at(o)).map(|s| s.0).unwrap_or_default() }
     /// The lines of message `id` (title first); None when the program file is missing or too small.
     pub fn msg(&self, id: u16) -> Option<Vec<String>> {
+        if self.v14 && id == ONLY_V14.0 {
+            let (mut off, mut v) = (crate::gamefiles::SW_DS + ONLY_V14.1, vec![]);
+            for _ in 0..ONLY_V14.2 { let (s, next) = self.str_at(off)?; v.push(s); off = next; }
+            return Some(v);
+        }
         let &(_, off, n) = TABLE.iter().find(|t| t.0 == id)?;
         let Some(mut off) = self.place(off as usize) else { return stand_in(id).map(|l| l.iter().map(|s| s.to_string()).collect()); };
         let mut v = vec![];
@@ -104,6 +112,7 @@ mod tests {
         // the shareware v1.4 has the same texts elsewhere
         let Ok(sw) = std::env::var("CTF_SW_DIR") else { return };
         let s = Texts::load(&sw); assert!(s.v14);
+        assert!(t.msg(511).is_none()); let tip = s.msg(511).unwrap(); assert_eq!(tip.len(), 5); assert!(tip.concat().to_ascii_lowercase().contains("learn mode"), "{tip:?}");
         for &(id, off, _) in TABLE {
             if s.place(off as usize).is_some() { assert_eq!(s.msg(id), t.msg(id), "message {id}"); }
             else if let Some(l) = s.msg(id) { let f = t.msg(id).unwrap(); let marks = |v: &[String]| v.concat().matches('%').count(); assert_eq!((l.len(), marks(&l)), (f.len(), marks(&f)), "stand-in {id}"); }

@@ -255,41 +255,105 @@ impl App {
         Some((si, keys, cost[si]))
     }
 
-    /// The squares a walk to `goal` takes, as the walker would go, with the points spent on arrival at each; only from what the player can see:
-    /// opponents out of sight are left out, and it ends where black ground would decide the way. How it ends: 0 arrives, 1 blocked, 2 black ground.
-    pub(crate) fn route(&mut self, who: usize, goal: (i32, i32)) -> (Vec<((i32, i32), i32)>, u8) {
-        let (side, vis) = (self.side(), self.visible_enemies());
-        let saved = (self.g.persons.clone(), self.g.terrain.clone());
-        for k in 0..self.g.terrain.len() { if !self.ground(side)[k] { self.g.terrain[k] = 46; } }
-        for i in 0..self.g.persons.len() { if self.g.side_of(i) as usize != side && !vis.contains(&i) && self.g.persons[i].status == Status::Free { self.g.persons[i].row = -99; } }
-        let (mut pos, mut stance, mut mp, mut spent) = { let p = &self.g.persons[who]; ((p.row, p.col), p.stance, p.mp, 0) };
-        self.g.persons[who].row = -99;
-        let (mut out, mut end) = (vec![], 0);
-        let foes: Vec<(i32, i32)> = vis.iter().map(|&e| (self.g.persons[e].row, self.g.persons[e].col)).collect();
-        while pos != goal && out.len() < 200 {
-            let near = (goal.0 - pos.0).abs().max((goal.1 - pos.1).abs()) == 1;
-            if near && foes.contains(&goal) { out.push((goal, spent)); break; }
-            let black = |a: &App, r: i32, c: i32| (1..ROWS - 1).contains(&r) && (1..COLS - 1).contains(&c) && !a.ground(side)[idx(r, c)];
-            let keys = walk_keys(goal.1 - pos.1, goal.0 - pos.0);
-            let n = if near { 1 } else { 3 };
-            if keys[..n].iter().any(|k| { let (r, c) = (pos.0 + k.delta().0, pos.1 + k.delta().1); black(self, r, c) && (near || self.ai_known(side, r, c)) }) { end = 2; break; }
-            let Some((si, keys, _)) = self.ai_pick(who, pos, stance, mp, goal).or_else(|| { mp = 9999; self.ai_pick(who, pos, stance, mp, goal) }) else { end = 1; break };
-            let (dr, dc) = keys[si].delta();
-            let to = (pos.0 + dr, pos.1 + dc);
-            let class = move_class(self.g.tile(to.0, to.1));
-            if class == 0 || class > 3 { end = 1; break; }
-            let up = (stance == 0) as i32; if stance == 0 { stance = 3; }
-            let cost = up + ctf_rules::step_cost_rs(self.g.opts.shareware, stance, class) as i32;
-            if out.iter().any(|(q, _)| *q == to) { end = 1; break; }
-            mp = if mp < cost { 9999 } else { mp - cost }; spent += cost; pos = to; out.push((to, spent));
+    /// The cheapest way to `goal` with the points spent on arrival at each square; only from what the player knows: uncovered ground, people in view, squares where a walk
+    /// bumped into somebody this turn. Opponents, flags and jails are gone round unless one is the goal; own people are crossed where that is cheaper (never two in a row,
+    /// so that he can always step off again). How it ends: 0 arrives, 1 no way, 2 the goal is black ground: the way goes to the nearest square that can be reached.
+    pub(crate) fn route(&self, who: usize, goal: (i32, i32)) -> (Vec<((i32, i32), i32)>, u8) {
+        const FREE: u8 = 0; const MATE: u8 = 1; const SHUT: u8 = 2;
+        let (side, sw, p) = (self.side(), self.g.opts.shareware, &self.g.persons[who]);
+        let (ground, start) = (self.ground(side), (p.row, p.col));
+        let inside = |q: (i32, i32)| (0..ROWS).contains(&q.0) && (0..COLS).contains(&q.1);
+        if !inside(start) { return (vec![], 1); }
+        let (stance, up) = if p.stance == 0 { (3, 1) } else { (p.stance, 0) };
+        let n = (ROWS * COLS) as usize; let mut kind = vec![FREE; n]; let vis = self.visible_enemies();
+        for (i, o) in self.g.persons.iter().enumerate() {
+            if i == who || !inside((o.row, o.col)) { continue; }
+            let (k, mate) = (idx(o.row, o.col), self.g.side_of(i) as usize == side);
+            match o.status { Status::Free if mate => kind[k] = kind[k].max(MATE), Status::Free if vis.contains(&i) => kind[k] = SHUT, Status::Jailed if ground[k] => kind[k] = SHUT, _ => {} }
         }
-        (self.g.persons, self.g.terrain) = saved;
+        let mut shut = |q: (i32, i32)| if inside(q) { kind[idx(q.0, q.1)] = SHUT; };
+        shut(self.g.flags[side]); if self.enemy_flag_known(side) { shut(self.g.flags[1 - side]); }
+        for &q in self.bumped_now() { shut(q); }
+        if inside(goal) { let k = idx(goal.0, goal.1); if kind[k] == SHUT { kind[k] = FREE; } }
+        if self.g.stacked(who) { kind[idx(start.0, start.1)] = MATE; }
+        // (points, own people crossed, steps, squares off the straight line): the last keeps ways of equal cost straight
+        const FAR: i32 = i32::MAX;
+        let mut best = vec![(FAR, 0, 0, 0); n]; let mut from = vec![usize::MAX; n];
+        let mut heap = std::collections::BinaryHeap::new();
+        best[idx(start.0, start.1)] = (0, 0, 0, 0); heap.push(std::cmp::Reverse(((0, 0, 0, 0), start)));
+        while let Some(std::cmp::Reverse((c, q))) = heap.pop() {
+            let at = idx(q.0, q.1);
+            if c > best[at] { continue; }
+            if q == goal { break; }
+            for dr in -1..=1 { for dc in -1..=1 {
+                let to = (q.0 + dr, q.1 + dc);
+                if to == q || !inside(to) { continue; }
+                let k = idx(to.0, to.1);
+                if !ground[k] || kind[k] == SHUT || kind[k] == MATE && kind[at] == MATE { continue; }
+                let class = move_class(self.g.tile(to.0, to.1));
+                if class == 0 || class > 3 { continue; }
+                let off = ((to.1 - start.1) * (goal.0 - start.0) - (to.0 - start.0) * (goal.1 - start.1)).abs();
+                let nc = (c.0 + ctf_rules::step_cost_rs(sw, stance, class) as i32 + if q == start { up } else { 0 }, c.1 + (kind[k] == MATE) as i32, c.2 + 1, c.3 + off);
+                if nc < best[k] { best[k] = nc; from[k] = at; heap.push(std::cmp::Reverse((nc, to))); }
+            } }
+        }
+        let (mut last, mut end) = (goal, 0);
+        if !inside(goal) || !ground[idx(goal.0, goal.1)] {
+            end = 2; let far = |q: &(i32, i32)| (q.0 - goal.0).pow(2) + (q.1 - goal.1).pow(2);
+            last = (0..ROWS).flat_map(|r| (0..COLS).map(move |c| (r, c))).filter(|q| { let k = idx(q.0, q.1); best[k].0 < FAR && kind[k] == FREE }).min_by_key(|q| (far(q), best[idx(q.0, q.1)])).unwrap_or(start);
+        }
+        let (mut k, first) = (idx(last.0, last.1), idx(start.0, start.1));
+        if best[k].0 == FAR || k == first { return (vec![], 1); }
+        let mut out = vec![];
+        while k != first { out.push(((k as i32 % ROWS, k as i32 / ROWS), best[k].0)); k = from[k]; }
+        out.reverse();
         (out, end)
+    }
+
+    /// Squares where a walk of this turn bumped into somebody out of sight.
+    fn bumped_now(&self) -> &[(i32, i32)] { if self.bumped.0 == (self.turn as i64, self.g.side) { &self.bumped.1 } else { &[] } }
+
+    /// One step along the way shown (`route`); it is worked out anew only for a new goal, so that the walk costs what was shown. As `ai_step`: None = no step was made.
+    pub(crate) fn way_step(&mut self, who: usize, goal: (i32, i32)) -> Option<bool> {
+        let pos = (self.g.persons[who].row, self.g.persons[who].col);
+        let on = |w: &(usize, (i32, i32), (i32, i32), Vec<(i32, i32)>)| w.0 == who && w.1 == goal && w.2 == pos;
+        if !self.way.as_ref().map_or(false, on) || !self.auto && self.way.as_ref().map_or(false, |w| w.3.is_empty()) {
+            let w = self.route(who, goal).0.into_iter().map(|q| q.0).rev().collect(); // the next square last
+            self.way = Some((who, goal, pos, w));
+        }
+        let to = self.way.as_mut().unwrap().3.pop()?;
+        let d = walk_keys(to.1 - pos.1, to.0 - pos.0)[0];
+        self.g.allow_stack = false;
+        match self.g.clone().step(who, d) {
+            Event::NoPoints { .. } => return None,
+            Event::Illegal(s) if s == MUST_RUN => { self.illegal_box(s); return None; } // (the flag)
+            // somebody out of sight stands there (or an own person, and too few points to step off him again): the next way goes round a square bumped into
+            Event::Blocked { .. } | Event::Illegal(_) => {
+                let t = (self.turn as i64, self.g.side); if self.bumped.0 != t { self.bumped = (t, vec![]); }
+                if !self.mine().any(|i| self.g.persons[i].status == Status::Free && (self.g.persons[i].row, self.g.persons[i].col) == to) { self.bumped.1.push(to); }
+                self.way = None; return None;
+            }
+            _ => {}
+        }
+        let ev = self.step_core(who, d);
+        self.way.as_mut().unwrap().2 = to;
+        match ev {
+            Event::Moved { .. } => Some(false),
+            Event::FlagCaptured { result: FlagResult::Win, .. } => { self.ai_won(); Some(true) }
+            Event::Rescued { .. } | Event::FlagCaptured { .. } => { self.walk_ev = Some((d, ev)); None }
+            _ => None,
+        }
     }
 
     /// One step of the original's compass walker (0x21d12 / 0x22183 / 0x22340): evaluate three candidate directions towards `goal`, take the cheapest.
     /// `None` = no move happened (blocked or not enough points); `Some(true)` = the move won the game.
     pub(crate) fn ai_step(&mut self, who: usize, goal: (i32, i32)) -> Option<bool> {
+        let done = self.ai_step_in(who, goal);
+        self.ai_step_ok = done.is_some();
+        done
+    }
+
+    fn ai_step_in(&mut self, who: usize, goal: (i32, i32)) -> Option<bool> {
         // a person that stands up when it is told to move first changes back to its marching stance (one point), as the original's step does
         if self.g.persons[who].stance == 0 && self.ai_pref != 0 {
             if self.g.opts.rules >= 3 {
@@ -394,6 +458,7 @@ impl App {
         let (_own_flag, enemy_flag) = (self.g.flags[side], self.g.flags[1 - side]);
         let enemy_known = self.enemy_flag_known(side);
         ai.announced = enemy_known;
+        self.ai_step_ok = true;
         self.ai_prison_head(&mut ai, &mut rng);
         let mine: Vec<usize> = self.mine().filter(|&i| self.g.persons[i].status == Status::Free).collect();
         let defenders: Vec<usize> = mine.iter().copied().filter(|&i| ai.defender[i]).collect();
@@ -558,6 +623,7 @@ impl App {
         else {
             self.ai_stance(i, pref);
             if self.g.persons[i].mp < 2 { return false; }
+            self.ai_step_ok = true;
             self.g.persons[i].mp -= 1; // keeps one point back for the final stand
             st = St::Loop;
             if let Some(sc) = ai.sector[i] { if self.ai_weights()[sc] <= 0 { st = St::ArriveC4; } }
@@ -581,6 +647,8 @@ impl App {
                 St::Loop => {
                     let goal = goal_of(ai);
                     if self.g.persons[i].mp <= 0 || pos(self) == goal { break; }
+                    // 0x20121: somebody who starts the turn on his old goal still has the result of the last person's last step; when that one failed he stays where he is
+                    if self.g.opts.rules >= 3 && !self.ai_step_ok { break; }
                     if ai.exploring[i] {
                         if self.ai_known(side, goal.0, goal.1) { st = St::ArriveC4; continue; }
                         if self.ai_sees(i, goal) {
@@ -697,6 +765,7 @@ impl App {
     fn ai_defend(&mut self, i: usize, min_pct: u32) -> (bool, bool) {
         if self.g.persons[i].status != Status::Free { return (false, false); }
         let side = self.side();
+        self.ai_step_ok = true;
         let cands = self.ai_scan(i);
         if std::env::var_os("CTF_AIDEFDEBUG").is_some() { // private test aid: what this defender knows and which way it could take
             let p = &self.g.persons[i]; eprintln!("p{i} at ({},{}) mp {} st {}: cands {cands:?}", p.row, p.col, p.mp, p.stance);
@@ -737,6 +806,7 @@ impl App {
                 if self.g.opts.rules >= 3 {
                     // 0x1f7e2..0x1f8a6: nobody else to go after -> search on the way the lost one was heading; then the whole pass starts again
                     if !left { return (true, self.ai_mem.fresh); }
+                    self.ai_step_ok = true;
                     if self.ai_scan(i).is_empty() {
                         self.ai_search_on(i, self.ai_mem.head.get(e).copied().unwrap_or(0));
                         if !self.ai_mem.fresh && self.mode != Mode::Won && self.g.persons[i].mp > 0 { self.ai_stance(i, 3); }
@@ -812,6 +882,22 @@ impl App {
         (r, c)
     }
 
+    /// 0x234CE: the first free square around `goal`; without one, around the square one column nearer to the middle line, twenty times at most.
+    fn ai_beside(&self, goal: (i32, i32)) -> (i32, i32) {
+        let side = self.side();
+        let (r, mut c) = goal;
+        for _ in 0..20 {
+            for (dc, dr) in [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)] {
+                let q = (r + dr, c + dc);
+                if !(0..ROWS).contains(&q.0) || !(0..COLS).contains(&q.1) { continue; }
+                let t = self.g.tile(q.0, q.1);
+                if t >= 0x14 && (t != 0x29 || !self.ai_known(side, q.0, q.1)) && self.g.person_at(q.0, q.1).is_none() { return q; }
+            }
+            c += if side == 1 { -1 } else { 1 };
+        }
+        (r, c)
+    }
+
     /// The second defender loop (0x1f8cc): a defender that is away from its goal walks there, in a stance drawn with the goal.
     fn ai_wander(&mut self, ai: &mut Ai, rng: &mut Lcg, i: usize) -> bool {
         let p = &self.g.persons[i];
@@ -824,8 +910,15 @@ impl App {
             ai.dmode[i] = mode;
             goal = self.ai_wander_goal(i, rng);
             ai.dgoal[i] = Some(goal);
-        } else { mode = ai.dmode[i]; }
+        } else {
+            mode = ai.dmode[i];
+            // 0x23592: a team mate with the same goal keeps it, this one takes a free square beside it
+            if self.mine().any(|k| k != i && (ai.dgoal[k] == Some(goal) || ai.goal[k] == Some(goal))) {
+                goal = self.ai_beside(goal);
+                ai.dgoal[i] = Some(goal); }
+        }
         self.ai_stance(i, mode);
+        self.ai_step_ok = true;
         if self.g.persons[i].mp <= 1 { return false; }
         let hold: i32 = 1; // kept back for standing up at the end; lost when somebody new comes into view on the way (0x1fadf goes straight to the restart)
         self.g.persons[i].mp -= hold;

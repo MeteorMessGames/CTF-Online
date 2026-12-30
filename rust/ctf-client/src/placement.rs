@@ -23,6 +23,9 @@ pub struct Placing {
     pub carry: Option<Carry>,
 }
 
+/// The OK button of the placement box.
+pub const OK: (i32, i32, i32, i32) = (524, 94, 69, 42);
+
 impl App {
     /// Start placement for `sides` in order (the current side is `sides[0]`).
     pub fn begin_placement(&mut self, mut sides: Vec<usize>, after: After) {
@@ -36,10 +39,11 @@ impl App {
         self.g.side = s as u8;
         self.sel = s * PER_SIDE;
         self.center_on(self.sel);
+        // the points shown while arranging are full, as in the original
+        if s == 1 && self.placing.as_ref().map(|p| p.after) == Some(After::StartLocal) { self.placing_points(s, true); }
         self.confirm = None;
         let note = ("Placement Mode".to_string(), vec![
-            "Move your flag and people by clicking".to_string(), "the left mouse button on them.".to_string(),
-            format!("Player {}: press Enter or O when done.", s + 1)]);
+            "Move your flag and people by clicking".to_string(), "the left mouse button on them.".to_string()]);
         if self.placing.as_ref().map(|p| p.after) == Some(After::StartLocal) { self.mode = Mode::Pass; self.after_pass = Some(note); }
         else { self.mode = Mode::Play; self.popup = Some(note); }
     }
@@ -84,10 +88,20 @@ impl App {
         }
     }
 
+    /// A stance button while arranging (0x8C4E): free, the points stay full.
+    pub fn placing_stance(&mut self, st: u8) { let who = self.sel; self.g.persons[who].stance = st; }
+
     /// Left click on the right-hand panel.
     pub fn placing_panel(&mut self, x: i32, y: i32) {
         if self.carried().is_some() { self.place_error(&["First put person down on playing field"]); return; }
+        if online::in_rect(OK, (x, y)) { self.sfx(sound::Sfx::Click); self.placing_finish(); return; }
         self.click_panel(x, y);
+    }
+
+    /// A local game: everybody's points while side `s` arranges; back to nothing for the side that does not move first.
+    fn placing_points(&mut self, s: usize, full: bool) {
+        for i in s * PER_SIDE..(s + 1) * PER_SIDE { let p = &mut self.g.persons[i]; if p.status == Status::Free {
+            p.mp = if full { (ctf_rules::base_speed_rs(self.g.opts.shareware, p.attrs.movement) * self.g.opts.move_pct[s] / 100).max(1) } else { 0 }; } }
     }
 
     /// Enter / O: this side is done.
@@ -108,6 +122,7 @@ impl App {
             }
         } else {
             self.placing = None;
+            self.placing_points(1, false);
             self.g.side = 0;
             self.sel = 0;
             self.update_explored();

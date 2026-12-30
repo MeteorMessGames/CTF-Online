@@ -2,11 +2,12 @@
 use super::*;
 
 impl App {
-    /// `dy`: wheel notches, positive = up; `dx`: positive = right.
-    pub fn mouse_wheel(&mut self, dy: i32, dx: i32) {
-        if dy == 0 && dx == 0 { return; }
+    /// `dy`: wheel notches, positive = up.
+    pub fn mouse_wheel(&mut self, dy: i32) {
+        if dy == 0 { return; }
         self.social.active = std::time::Instant::now();
         if self.update.is_some() { self.update_wheel(dy); return; }
+        if let Some(e) = self.mapedit.as_mut() { e.wheel(dy); return; }
         if let Some(filedlg::Dlg::File(d)) = self.picker.as_mut() { d.wheel(dy); return; }
         if self.picker.is_some() { return; }
         if let Some(h) = self.help.as_mut() { h.wheel(dy); return; }
@@ -20,10 +21,6 @@ impl App {
             }
             return;
         }
-        // the map: four squares a notch
-        if self.mode == Mode::Play && self.title.is_none() && self.popup.is_none() && self.menu.is_none() && self.step_anim.is_none() && !self.gmap && self.callout_box.is_none() {
-            self.scroll.0 = (self.scroll.0 - 4 * dy).clamp(-1, ROWS - self.view.0);
-            self.scroll.1 = (self.scroll.1 + 4 * dx).clamp(0, COLS - self.view.1);
-        }
+        // (the map does not follow the wheel, on purpose)
     }
 }

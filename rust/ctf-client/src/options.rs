@@ -71,7 +71,7 @@ const ROWS_TXT: [(&[&str], Option<(usize, i32, i32, i32)>); 10] = [
     (&["Full screen"], Some((0, 0, 6, 14))),
 ];
 /// (checkbox x, y) of each row
-fn box_at(i: usize) -> (i32, i32) { if i < 6 { (60, 110 + 20 * i as i32) } else if i == 9 { (30, 395) } else { (90, 295 + 20 * (i as i32 - 6)) } }
+pub fn box_at(i: usize) -> (i32, i32) { if i < 6 { (60, 110 + 20 * i as i32) } else if i == 9 { (30, 395) } else { (90, 295 + 20 * (i as i32 - 6)) } }
 const BTN_OK: (i32, i32, i32, i32) = (142, 382, 69, 42);
 const BTN_SAVE: (i32, i32, i32, i32) = (261, 391, 71, 23);
 
@@ -142,10 +142,13 @@ impl App {
 
     /// After a step: when the walker is out of movement points, "Select next person" moves on to the next person who can still move.
     pub fn after_move(&mut self) {
-        if self.g.persons[self.sel].mp > 0 { return; }
+        if self.g.persons[self.sel].mp <= 0 { self.go_next(); }
+    }
+    /// The person is done: what the option "What to do after a person is done moving" says.
+    pub fn go_next(&mut self) {
         if self.opts.after == 2 { self.picked = false; return; }
-        let ids: Vec<usize> = self.mine().filter(|&i| self.g.persons[i].status == Status::Free && self.g.persons[i].mp > 0).collect();
-        if let Some(&n) = ids.iter().find(|&&i| i > self.sel).or(ids.first()) { if !self.learn_auto_next(n) { self.select(n); if self.opts.after == 0 { self.gmap = true; } } }
+        if self.movers_left() == 0 { return; } // ("End Your Turn?" follows)
+        if let Some(n) = self.next_person() { if !self.learn_auto_next(n) { self.select(n); if self.opts.after == 0 { self.gmap = true; } } }
     }
 }
 
