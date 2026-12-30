@@ -370,6 +370,7 @@ impl App {
     /// The Chat button in the side panel, beside End Turn or in its place.
     pub fn chat_btn(&self) -> Option<R4> {
         if self.mode != Mode::Play || self.placing.is_some() || self.board_foe().is_none() { return None; }
+        if self.small_team() { return Some((541, 335, 86, 25)); }
         Some(if self.opts.modern { (580, 435, 54, 25) } else { (486, 435, 148, 25) })
     }
     pub fn chat_label(&self) -> String { match self.board_foe().map_or(0, |f| self.social.unread(f)) { 0 => "Chat".into(), n if n > 9 => "Chat 9+".into(), n => format!("Chat {n}") } }

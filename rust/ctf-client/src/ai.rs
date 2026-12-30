@@ -577,6 +577,19 @@ impl App {
         }
     }
 
+    /// After a rescue: everybody of the side still heading for the jail gets a new goal, in order; the rescuer and the freed have none.
+    fn ai_after_rescue(&mut self, ai: &mut Ai, rescuer: usize, rng: &mut Lcg) {
+        let side = self.side();
+        let enemy_flag = self.g.flags[1 - side];
+        ai.rescue[rescuer] = false; ai.sector[rescuer] = None;
+        for j in side * PER_SIDE..(side + 1) * PER_SIDE {
+            if !ai.rescue[j] { continue; }
+            ai.rescue[j] = false; ai.exploring[j] = false; ai.sector[j] = None;
+            if self.g.persons[j].status != Status::Free { continue; }
+            if self.enemy_flag_known(side) { ai.goal[j] = Some(enemy_flag); } else { self.ai_assign(ai, j, rng); }
+        }
+    }
+
     /// 0x201a0 / f_23658: a person that ends its walk standing on another person (a stack, DS:0x100d) steps off to the first free, passable
     /// neighbour of its square (order N, W, NE, SW, E, S, SE; then of the squares further along its column, away from the middle row) and is
     /// left with no points. Only from rules version 3.
@@ -659,7 +672,9 @@ impl App {
                             if self.ai_known(side, goal.0, goal.1) { st = St::ArriveC4; continue; }
                         }
                     }
-                    match self.ai_step(i, goal) { Some(true) => return true, Some(false) => {}, None => break }
+                    let stepped = self.ai_step(i, goal);
+                    if self.g.opts.rules >= 3 && self.g.persons[i].status != Status::Free { self.ai_after_rescue(ai, i, rng); }
+                    match stepped { Some(true) => return true, Some(false) => {}, None => break }
                     if known(self) && ai.goal[i] != Some(enemy_flag) && !ai.rescue[i] {
                         // the flag came into view: every attacker's goal becomes the flag (0x233c1 / 0x2337a)
                         for &j in attackers { ai.sector[j] = None; ai.goal[j] = Some(enemy_flag); ai.exploring[j] = false; ai.rescue[j] = false; }

@@ -1824,12 +1824,29 @@ impl App {
     /// Mouse clicks on the side panel: stance buttons, roster, minimap.
     /// Modern controls: the End Turn button under the team list.
     /// The End Turn button of the modern controls; in an online match it leaves room for Chat.
+    /// The six buttons under the team list of shareware v1.4: End Turn, Map, Next, Help, Prev, Vision.
+    /// Not with more than the shareware's 8 a side (its files can play an online game under the full rules, 13 a side): that list needs the whole panel.
+    pub fn small_team(&self) -> bool { self.etext.v14 && self.roster_count() <= 8 }
+    fn six(&self) -> bool { self.small_team() && self.mode == Mode::Play && self.placing.is_none() && self.demo.is_none() && self.title.is_none() }
+    fn six_at(p: (i32, i32)) -> Option<usize> { (0..6).find(|&k| online::in_rect(SIX(k), p)) }
+    fn six_act(&mut self, k: usize) {
+        self.sfx(sound::Sfx::Click);
+        match k {
+            0 => self.learn_end_turn(),
+            1 => self.gmap = true,
+            2 | 4 => self.step_person(k == 4),
+            3 => self.open_help_menu(),
+            _ => self.open_vision(),
+        }
+    }
     fn end_btn(&self) -> Option<(i32, i32, i32, i32)> {
+        if self.six() { return None; }
         if !self.opts.modern || self.mode != Mode::Play || self.placing.is_some() || self.demo.is_some() || self.title.is_some() { return None; }
         Some((486, 435, if self.chat_btn().is_some() { 88 } else { 148 }, 25))
     }
     fn click_panel(&mut self, x: i32, y: i32) {
         if x < 480 { return; }
+        if self.six() { if let Some(k) = Self::six_at((x, y)) { if self.step_anim.is_none() && self.anim.is_none() { self.six_act(k); } return; } }
         if self.end_btn().map_or(false, |b| online::in_rect(b, (x, y))) { self.sfx(sound::Sfx::Click); self.learn_end_turn(); return; }
         if self.chat_btn().map_or(false, |b| online::in_rect(b, (x, y))) { if self.step_anim.is_none() && self.anim.is_none() { self.sfx(sound::Sfx::Click); self.board_chat(); } return; }
         if (226..257).contains(&y) {
@@ -1873,7 +1890,7 @@ impl App {
     fn taps(&self) -> bool {
         if self.boot_box || self.demo.is_some() { return false; }
         if let Some(e) = &self.mapedit { return self.popup.is_some() || self.folder_ask.is_some() || e.boxed() || e.on_button(self.mpos); }
-        self.menu.is_some() || self.sys.is_some() || self.mode == Mode::Online || self.boxed() && !self.gmap || self.banner_at().is_some() || self.end_btn().map_or(false, |b| online::in_rect(b, self.mpos))
+        self.menu.is_some() || self.sys.is_some() || self.mode == Mode::Online || self.boxed() && !self.gmap || self.banner_at().is_some() || self.end_btn().map_or(false, |b| online::in_rect(b, self.mpos)) || self.six() && Self::six_at(self.mpos).is_some()
     }
     /// Whether a box or dialog in the middle of the picture has the mouse.
     fn boxed(&self) -> bool { self.dialog_up() || self.mode == Mode::Pass || (self.mode == Mode::Won && self.eog == 1) }
@@ -2381,7 +2398,7 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
     let p = match &app.panel_hold { Some((i, hp)) if *i == app.sel => hp, _ => &app.g.persons[app.sel] };
     app.atlas.gtext(cv, 494, 152, &app.name(app.sel), team_c);
     app.atlas.sprite(cv, app.cell(app.sel), 488, 167);
-    let full = base_mp(p.attrs.movement) * app.g.opts.move_pct[app.g.side_of(app.sel) as usize] / 100;
+    let full = ctf_rules::base_speed_rs(app.g.opts.shareware, p.attrs.movement) * app.g.opts.move_pct[app.g.side_of(app.sel) as usize] / 100;
     menu::tall_text(cv, 491, 191, &format!("{:>2}", p.mp), if p.mp < full { gold } else { black });
     let bars = [(p.attrs.agility, rgb(255, 0, 0), "A"), (p.attrs.movement, rgb(255, 255, 0), "M"), (p.attrs.stealth, rgb(130, 0, 0), "S"), (p.attrs.vision, rgb(255, 223, 190), "V")];
     for ty in [167, 176, 185] { cv.rect(519, ty, 4, 1, black); }
@@ -2416,8 +2433,8 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
         app.atlas.sprite(cv, app.fam(side) + [2usize, 1, 0, 3][k], x + 3 + d, 226 + 3 + d);
     }
     // roster: a sunken box too; each person is a letter with four attribute bars, a sprite and the movement points
-    cv.rect(485, 258, 150, 1, slate); cv.rect(485, 259, 149, 1, slate); cv.rect(634, 259, 1, 1, white); cv.rect(485, 258, 2, 172, slate); cv.rect(487, 260, 146, 169, pink);
-    cv.rect(486, 429, 149, 1, white); cv.rect(485, 430, 150, 1, white); cv.rect(633, 260, 2, 170, white);
+    cv.rect(485, 258, 150, 1, slate); cv.rect(485, 259, 149, 1, slate); cv.rect(634, 259, 1, 1, white); let rb = if app.six() { 375 } else { 430 }; cv.rect(485, 258, 2, rb - 258, slate); cv.rect(487, 260, 146, rb - 261, pink);
+    cv.rect(486, rb - 1, 149, 1, white); cv.rect(485, rb, 150, 1, white); cv.rect(633, 260, 2, rb - 260, white);
     let present = app.roster_count();
     let pitch = app.roster_pitch();
     for (k, i) in app.mine().filter(|&i| app.g.persons[i].status != Status::Absent).enumerate() {
@@ -2434,9 +2451,13 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
         else { app.atlas.sprite(cv, app.fam(side) + 4, x, y + 15); }
         if i == app.sel { cv.frame(x, y + 15, 24, 24, white); }
         // large teams use short cards without the movement points (they are on the person card above)
-        if present <= 18 { let mpv = if q.status == Status::Free { q.mp } else { 0 }; let fullq = base_mp(q.attrs.movement) * app.g.opts.move_pct[app.g.side_of(i) as usize] / 100; menu::tall_text(cv, x + 3, y + 39, &format!("{:>2}", mpv), if app.g.opts.rules < 2 { if mpv < fullq { gold } else { black } } else if mpv == fullq { black } else if mpv == 0 { rgb(255, 223, 190) } else { gold }); /* file 0x1AE11 */ }
+        if present <= 18 { let mpv = if q.status == Status::Free { q.mp } else { 0 }; let fullq = ctf_rules::base_speed_rs(app.g.opts.shareware, q.attrs.movement) * app.g.opts.move_pct[app.g.side_of(i) as usize] / 100; menu::tall_text(cv, x + 3, y + 39, &format!("{:>2}", mpv), if app.g.opts.rules < 2 { if mpv < fullq { gold } else { black } } else if mpv == fullq { black } else if mpv == 0 { rgb(255, 223, 190) } else { gold }); }
     }
     if let Some(b) = app.chat_btn() { online::button_ex(app, cv, b, &app.chat_label(), 0, false, None); }
+    if app.six() {
+        for (k, l) in ["End Turn", "Map", "Next", "Help", "Prev", "Vision"].iter().enumerate() { online::button_ex(app, cv, SIX(k), l, 0, false, Some(((72 - app.atlas.text_width(l)) / 2 - 1, 4))); }
+        if app.opts.modern { let n = app.movers_left(); let s = match n { 0 => "nobody can move".to_string(), 1 => "1 can still move".into(), n => format!("{n} can still move") }; app.atlas.gtext(cv, 485 + (150 - app.atlas.text_width(&s)) / 2, 464, &s, black); }
+    }
     if let Some(b) = app.end_btn() {
         let n = app.movers_left();
         online::button_ex(app, cv, b, "End Turn", 0, n == 0, None);
@@ -2444,6 +2465,8 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
         app.atlas.gtext(cv, 485 + (150 - app.atlas.text_width(&s)) / 2, 463, &s, black);
     }
 }
+
+#[allow(non_snake_case)] fn SIX(k: usize) -> (i32, i32, i32, i32) { (487 + (k as i32 % 2) * 78, 381 + (k as i32 / 2) * 30, 71, 23) }
 
 /// The "movement position" box beside the selected person.
 fn draw_move_box(app: &App, cv: &mut Canvas) {
@@ -3491,12 +3514,12 @@ fn main() {
                 Key::Enter | Key::M => { app.gmap = true; }
                 Key::G => { app.opts.grid = !app.opts.grid; let _ = app.opts.save(); }
                 Key::O => app.open_options(),
-                Key::S => app.open_save(),
+                Key::S => if app.etext.v14 { app.open_sound() } else { app.open_save() },
                 Key::L => app.letter_ask = true,
                 Key::C => { let p = &app.g.persons[app.sel]; app.scroll = (app.mid_row(p.row), app.mid_col(p.col)); }
                 Key::I => app.name_under_pointer(),
                 Key::V => app.open_vision(),
-                Key::H | Key::F1 => app.open_help(0),
+                Key::H | Key::F1 => app.open_help_menu(),
                 Key::Key9 => if app.cheat && app.online.is_none() { app.g.persons[app.sel].mp = 99; },
                 // as in the original: arrows (and Home/PgUp/End/PgDn, or the keypad) move the person, Ctrl+arrows scroll the view 8 squares
                 Key::Up | Key::NumPad8 if ctrl || shift => app.scroll.0 = (app.scroll.0 - 8).max(-1), Key::Down | Key::NumPad2 if ctrl || shift => app.scroll.0 = (app.scroll.0 + 8).min(ROWS - app.view.0),
