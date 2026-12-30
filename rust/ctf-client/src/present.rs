@@ -21,7 +21,7 @@ impl Screen {
         if !same { self.how = Some((dw, dh, at, crt.clone())); self.seen.clear(); self.seen.extend_from_slice(buf); }
         if let Some(gl) = self.gl.as_mut() {
             // now and then a still picture is put up again, in case something covered the window
-            if same && self.drawn.elapsed() < Duration::from_millis(250) { win.update(); return; }
+            if same && !crate::sysmenu::steady() && self.drawn.elapsed() < Duration::from_millis(250) { win.update(); return; }
             if gl.draw(crt, dw, dh, at, buf, w, h) { gl.swap(); self.drawn = Instant::now(); win.update(); return; }
             self.gl = None;
         }

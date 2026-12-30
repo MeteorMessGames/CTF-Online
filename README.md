@@ -76,7 +76,7 @@ Also: display filters with a CRT look, fullscreen, and signed updates from insid
 
 1. **[Download](https://github.com/MeteorMessGames/CTF-Online/releases)** the game for Windows or Linux and unpack it.
 2. **Copy your whole original game** into the folder named `game` beside the program.
-3. **Start** `ctf-client`. Press `F2` for online games or `Esc` for the Game Menu.
+3. **Start** `ctf-client`. Pick a name and a password and press **Register** to play online, or press **Single player**. `Esc` opens the Game Menu.
 
 <details>
 <summary><b>Which files do I need?</b></summary>

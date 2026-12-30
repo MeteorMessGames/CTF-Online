@@ -128,6 +128,14 @@ impl Client {
     fn token_of(v: Value) -> Result<String, String> { v["token"].as_str().map(|s| s.to_string()).ok_or_else(|| "no token in reply".to_string()) }
     pub fn register(&self, name: &str, password: &str) -> Result<String, String> { Self::token_of(self.call("POST", "/register", Some(json!({"name": name, "password": password})))?) }
     pub fn login(&self, name: &str, password: &str) -> Result<String, String> { Self::token_of(self.call("POST", "/login", Some(json!({"name": name, "password": password})))?) }
+    /// A new account, or the login of the one that has this name.
+    pub fn enter(&self, name: &str, password: &str) -> Result<String, String> {
+        match self.register(name, password) {
+            // (registering too often from one address must not keep an old account out)
+            Err(e) if e.contains("name taken") || e.contains("too many registrations") => self.login(name, password).map_err(|l| if l.contains("cannot reach") || l.contains("too many") { l } else if e.contains("name taken") { "that name is taken, or the password is wrong".into() } else { e }),
+            r => r,
+        }
+    }
     pub fn list_games(&self) -> Result<Vec<GameSummary>, String> {
         serde_json::from_value(self.call("GET", "/games", None)?).map_err(|e| format!("bad reply: {e}"))
     }

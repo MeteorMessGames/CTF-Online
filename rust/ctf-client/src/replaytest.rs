@@ -297,3 +297,173 @@ pub fn ways(app: &mut App) {
     }
     eprintln!("WAYTEST ok: {compared} ways ({none} none, {black} to black ground), {walks} walks with {steps} steps: {whole} all the way, {short} out of points, {seen} stopped by a sighting, {over} stopped otherwise, {other} captured the flag or freed people; {:.2} ms a way, longest {:.1}", spent.as_secs_f64() * 1000.0 / compared.max(1) as f64, longest.as_secs_f64() * 1000.0);
 }
+
+/// `CTF_DEMOTEST=<games> ctf-client <dir> <any map> <seed>`: whole demo games on different maps, prison on in every second one, as fast as they go. On every board
+/// that is shown: everybody of the moving team stands where the turn has him, one person drawn once; everything the team cannot know about (people out of
+/// sight, a flag not found, black ground) goes elsewhere without changing a pixel; and a turn shown to its end leaves the board the computer made.
+pub fn demos(app: &mut App) {
+    let games: u32 = std::env::var("CTF_DEMOTEST").ok().and_then(|v| v.parse().ok()).unwrap_or(1).max(1);
+    let seed: u32 = std::env::args().nth(3).and_then(|s| s.parse().ok()).unwrap_or(1);
+    let maps = newgame::list_maps(&app.dir); let scens = newgame::load_scenarios(&app.dir);
+    let (mut boards, mut turns, mut caps, mut freed, mut chases, mut wins, mut moved, mut marks) = (0, 0, 0, 0, 0, 0, 0, 0);
+    for g in 0..games {
+        let sd = seed * 1000 + g; let file = maps[sd as usize * 7 % maps.len()].clone();
+        let Ok(terrain) = load_terrain(&app.dir, &file) else { continue };
+        app.start_demo(); app.demo_board(terrain, &file, Options { prison: g % 2 == 1, ..Options::default() }, sd, [sd as usize % 8, (sd / 8 + g) as usize % 8], scens.get(sd as usize % (scens.len() + 1)).cloned());
+        let mut r = Lcg(sd ^ 0x77); let mut n = 0;
+        let fail = |app: &App, what: &str| -> ! { eprintln!("DEMOTEST FAILED {file} seed {sd} turn {} side {}: {what}", app.turn, app.side()); std::process::exit(1) };
+        for _ in 0..160 {
+            app.mute = true; app.demo_turn(); turns += 1;
+            loop {
+                let side = app.side();
+                let Some(k) = app.demo_step_now() else { break };
+                match &k { demo::Kind::Capture { .. } => caps += 1, demo::Kind::Freed(..) => freed += 1, demo::Kind::Say(_, t) if t.contains("intruder") => chases += 1, _ => {} }
+                if app.side() != side || app.mode != Mode::Play { fail(app, "not the moving team's board"); }
+                boards += 1; n += 1;
+                if app.ghosts.iter().flatten().count() > matches!(k, demo::Kind::Freed(..)) as usize { fail(app, "a second picture of somebody"); }
+                if let demo::Kind::Step { who, from, delta } = k { let p = &app.g.persons[who]; if (p.row, p.col) != (from.0 + delta.0, from.1 + delta.1) { fail(app, "a step to somewhere else"); } if app.g.side_of(who) as usize != side { fail(app, "somebody of the other team moves"); } }
+                for i in 0..app.g.persons.len() { let p = &app.g.persons[i]; if p.status != Status::Free || (app.g.side_of(i) as usize) == side { continue; } if app.visible_enemies().contains(&i) && !app.explored[side][(p.col * ROWS + p.row) as usize] && !app.g.on_side(side as u8, p.col) { fail(app, "an opponent on black ground"); } }
+                marks += app.last_seen[side].iter().flatten().count();
+                if n % 23 != 0 && !matches!(k, demo::Kind::Capture { .. }) { continue; }
+                app.step_anim = None; app.anim = None; app.cap_show = None;
+                let shot = |app: &mut App, (w, h): (usize, usize)| { app.pic = (w as i32, h as i32); app.view = if w == W { (VIEW, VIEW) } else { (h as i32 / TILE, (w as i32 - 160) / TILE) }; let at = app.scroll; app.scroll = (at.0.clamp(-1, ROWS - app.view.0), at.1.clamp(0, COLS - app.view.1)); let mut cv = Canvas { buf: vec![0; w * h], w, h }; draw(app, &mut cv, Filter::Off, false); app.scroll = at; cv.buf };
+                for size in [(W, H), (960, 540)] {
+                    let a = shot(app, size); let keep = (app.g.persons.clone(), app.g.flags, app.g.terrain.clone()); let seen = app.drawn_enemies();
+                    let far: Vec<(i32, i32)> = (1..ROWS - 1).flat_map(|y| (1..COLS - 1).map(move |x| (y, x))).filter(|k| !app.explored[side][(k.1 * ROWS + k.0) as usize]).collect();
+                    if far.is_empty() { continue; }
+                    for i in 0..app.g.persons.len() { if app.g.side_of(i) as usize != side && app.g.persons[i].status == Status::Free && !seen.contains(&i) { let k = far[r.next() as usize % far.len()]; app.g.persons[i].row = k.0; app.g.persons[i].col = k.1; moved += 1; } }
+                    if !app.enemy_flag_known(side) { app.g.flags[1 - side] = far[r.next() as usize % far.len()]; }
+                    if app.drawn_enemies() == seen { let b = shot(app, size); if a != b { fail(app, "the picture shows something hidden"); } }
+                    (app.g.persons, app.g.flags, app.g.terrain) = keep;
+                }
+                app.view = (VIEW, VIEW); app.pic = (W as i32, H as i32);
+            }
+            if app.demo_finish_now() { wins += 1; break; }
+        }
+        app.stop_demo();
+    }
+    eprintln!("DEMOTEST ok: {games} games, {wins} won, {turns} turns, {boards} boards, {caps} captures, {freed} freed, {chases} chases, {marks} question marks, hidden people moved {moved} times");
+}
+
+/// `CTF_DEMOPICS=<folder> ctf-client <dir> <map> <seed>`: the captions, maps and captures of a demo as PPM pictures, 640 x 480 and wide.
+pub fn demo_pics(app: &mut App) {
+    let out = std::env::var("CTF_DEMOPICS").unwrap_or_default(); let file = std::env::args().nth(2).unwrap_or_default(); let seed: u32 = std::env::args().nth(3).and_then(|s| s.parse().ok()).unwrap_or(1);
+    let last: i32 = std::env::var("CTF_DEMOPICS_TURNS").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
+    let Ok(terrain) = load_terrain(&app.dir, &file) else { return };
+    app.title = None; app.tmenu = None; app.popup = None; app.mute = true;
+    app.start_demo(); app.demo_board(terrain, &file, Options::default(), seed, [6, 6], newgame::load_scenarios(&app.dir).first().cloned());
+    for _ in 0..200_000 {
+        app.demo_skip();
+        if app.turn as i32 > last { return; }
+        let Some(name) = app.demo_scene_name() else { continue };
+        for (w, h) in [(W, H), (960, 540)] {
+            let keep = app.scroll; app.pic = (w as i32, h as i32); app.view = if w == W { (VIEW, VIEW) } else { (h as i32 / TILE, (w as i32 - 160) / TILE) };
+            if w != W { app.scroll = (keep.0.clamp(-1, ROWS - app.view.0), (keep.1 - 6).clamp(0, COLS - app.view.1)); }
+            // a capture has its caption after the burst: show that
+            let burst = (app.anim.take(), app.cap_show.take());
+            let mut cv = Canvas { buf: vec![0; w * h], w, h }; draw(app, &mut cv, Filter::Off, false);
+            (app.anim, app.cap_show) = burst; app.scroll = keep; app.view = (VIEW, VIEW); app.pic = (W as i32, H as i32);
+            let mut b = format!("P6 {w} {h} 255\n").into_bytes(); for p in &cv.buf { b.extend([(p >> 16) as u8, (p >> 8) as u8, *p as u8]); }
+            let _ = std::fs::write(format!("{out}/{name}{}.ppm", if w == W { "" } else { "-wide" }), b);
+        }
+        if name == "won" { return; }
+    }
+}
+
+/// `CTF_PLAYTEST=<games> ctf-client <dir> <map> <seed>`: whole games between two computer teams; after every turn the other team watches its playback, and
+/// everybody drawn is compared with where they really were at that moment.
+pub fn plays(app: &mut App) {
+    let games: u32 = std::env::var("CTF_PLAYTEST").ok().and_then(|v| v.parse().ok()).unwrap_or(1).max(1);
+    let seed: u32 = std::env::args().nth(3).and_then(|s| s.parse().ok()).unwrap_or(1);
+    let maps = newgame::list_maps(&app.dir); let scens = newgame::load_scenarios(&app.dir);
+    let mut bad: std::collections::BTreeMap<&str, (usize, String)> = Default::default(); let (mut steps, mut plays, mut caps, mut unseen, mut loads, mut dark) = (0, 0, 0, 0, 0, 0);
+    let app_cell = |p: &Person, i: usize| -> usize { (if i < PER_SIDE { 10 } else { 0 }) + p.stance as usize % 4 };
+    for g in 0..games {
+        let sd = seed * 1000 + g; let file = maps[sd as usize * 7 % maps.len()].clone();
+        let Ok(terrain) = load_terrain(&app.dir, &file) else { continue };
+        app.start_demo(); app.title = None; app.tmenu = None; app.demo_board(terrain, &file, Options { prison: g % 2 == 1, ..Options::default() }, sd, [sd as usize % 8, (sd / 8 + g) as usize % 8], scens.get(sd as usize % (scens.len() + 1)).cloned());
+        for _ in 0..160 {
+            app.mute = true; let before = app.g.persons.clone();
+            app.log_truth = Some(vec![]); app.demo_turn(); let truth = app.log_truth.take().unwrap(); while app.demo_step_now().is_some() { app.step_anim = None; app.anim = None; app.cap_show = None; }
+            if app.demo_finish_now() { break; }
+            let side = app.side(); let demo = app.demo.take(); let marks = app.last_seen[side].clone();
+            app.viewer_log = app.pending.clone(); app.mark_last_seen(side); app.popup = None;
+            assert_eq!(truth.len(), app.viewer_log.len());
+            app.mode = Mode::Playback; app.playback_rewind(); plays += 1;
+            let l = load_save_with(&app.dir.clone(), &app.build_save(false), true, Some(app.g.terrain.clone()), Some(app.g.opts.clone())).unwrap_or_else(|e| panic!("load: {e}"));
+            for next in [0, app.viewer_log.len() / 2] { for i in 0..app.g.persons.len() {
+                let q = playback_place(&l.game, l.pre_turn.as_deref(), &app.viewer_log, next, side, i); app.play_next = next;
+                loads += 1; if q != app.pb_place(i).map(|q| q.map(|q| (q.0, q.1))) || l.game.persons[i].stance != app.g.persons[i].stance { eprintln!("PLAYTEST FAILED {file} seed {sd} turn {}: person {i} from the turn file {q:?} stance {}, here {:?} stance {} {:?}", app.turn, l.game.persons[i].stance, app.pb_place(i), app.g.persons[i].stance, app.g.persons[i].status); std::process::exit(1); }
+            } }
+            app.play_next = 0;
+            for k in 0..=app.viewer_log.len() {
+                if k > 0 { while app.play_next < k { app.playback_next(); app.popup = None; app.pb_resume = false; } app.pb_boxes.clear(); app.anim_pop = None; steps += 1; }
+                if let Some(out) = std::env::var_os("CTF_PLAYPICS").and_then(|v| v.into_string().ok()) { play_pics(app, &out, k, &format!("{sd}-t{}{}", app.turn, ["r", "b"][side])); }
+                let real = if k == 0 { &before } else { &truth[k - 1] };
+                let mut note = |what: &'static str, i: usize, at: (i32, i32)| { let e = bad.entry(what).or_insert((0, format!("{file} seed {sd} turn {} side {side} entry {k}/{}: person {i} at {at:?}, really {:?} {:?}, log {:?}", app.turn, app.viewer_log.len(), (real[i].row, real[i].col), real[i].status, k.checked_sub(1).map(|x| app.viewer_log[x])))); e.0 += 1; };
+                let black = |q: (i32, i32)| !app.explored[side][(q.1 * ROWS + q.0) as usize];
+                let vis = app.drawn_enemies();
+                for (slot, q) in app.ghosts.iter().enumerate().filter_map(|(s, g)| g.map(|g| (s, g))) {
+                    if black((q.0, q.1)) { dark += 1; continue; } // (not drawn)
+                    let at = (q.0, q.1);
+                    if vis.contains(&slot) { note("drawn twice", slot, at); }
+                    if black(at) { note(if matches!(q.2, 9 | 19) { "mark on black ground" } else { "person on black ground" }, slot, at); }
+                    if !matches!(q.2, 9 | 19) && q.2 < 20 && at != (real[slot].row, real[slot].col) && !(k > 0 && app.viewer_log[k - 1][2] == 0x44) { note("sighting out of date", slot, at); }
+                }
+                if let Some((r0, c0, ..)) = app.pb_cap { let rec = app.viewer_log[k - 1]; let a = rec[3] as usize; caps += 1;
+                    if app.ghosts[a].is_some() || vis.contains(&a) { note("captor twice", a, (r0, c0)); }
+                    if (r0, c0) != (real[a].row, real[a].col) { note("captor not where he was", a, (r0, c0)); }
+                    if (0..ROWS).contains(&r0) && black((r0, c0)) { note("captor on black ground", a, (r0, c0)); } }
+                for &e in &vis { let p = &app.g.persons[e]; if (p.row, p.col) != (real[e].row, real[e].col) || real[e].status != Status::Free { note("opponent already at the end", e, (p.row, p.col)); } }
+                // everybody else as the board draws him
+                let now = |i: usize| -> Option<(i32, i32)> { let p = &app.g.persons[i]; app.pb_place(i).map_or((p.status == Status::Free || p.status == Status::Jailed).then_some((p.row, p.col)), |q| q.map(|q| (q.0, q.1))) };
+                for i in 0..app.g.persons.len() {
+                    let own = app.g.side_of(i) as usize == side; let held = real[i].status == Status::Jailed;
+                    if !own && !held && app.g.persons[i].status != Status::Jailed && app.pb_place(i).is_none() { continue; }
+                    // a record is written with its capture or rescue already done: those people are checked one entry earlier
+                    let there = held || real[i].status == Status::Free;
+                    if there && app.ghosts[i].is_some() { continue; }
+                    // the freed people of one rescue leave together, their entries come one by one
+                    if k > 0 && app.viewer_log[k - 1][2] == 0x44 && app.viewer_log[k..].iter().take_while(|r| r[2] == 0x44).any(|r| r[3] as usize == i) { continue; }
+                    match (now(i), there) {
+                        (Some(q), true) if q != (real[i].row, real[i].col) => note("person elsewhere", i, q),
+                        (Some(q), false) => note("person who is not there", i, q),
+                        (None, true) if own && app.viewer_log.iter().any(|r| r[2] as usize == i) => note("person missing", i, (0, 0)),
+                        (None, true) if own => unseen += 1,
+                        (None, true) => note("prisoner missing", i, (0, 0)),
+                        _ => {}
+                    }
+                    if own && real[i].status == Status::Free && now(i).is_some() { let c = app.pb_place(i).flatten(); if let Some((.., cell)) = c { if cell % 5 != app_cell(&before[i], i) % 5 { note("captive drawn differently", i, (cell as i32, app_cell(&before[i], i) as i32)); } } }
+                }
+            }
+            app.mode = Mode::Play; app.playback_rewind(); app.viewer_log.clear(); app.anim = None; app.step_anim = None; app.popup = None;
+            app.last_seen[side] = marks; app.demo = demo;
+        }
+        app.stop_demo();
+    }
+    for (w, (n, e)) in &bad { eprintln!("  {w}: {n} times, first {e}"); }
+    eprintln!("PLAYTEST {}: {games} games, {plays} playbacks, {steps} sightings, {caps} captures, {loads} places from turn files, {dark} sightings on black ground left out, {unseen} boards without somebody whose capture nobody saw", if bad.is_empty() { "ok" } else { "FAILED" });
+    if !bad.is_empty() { std::process::exit(1); }
+}
+
+/// `CTF_PLAYPICS=<folder>` with CTF_PLAYTEST: pictures of the playback just before a capture, of somebody on the way home and around a rescue.
+fn play_pics(app: &mut App, out: &str, k: usize, name: &str) {
+    let at = |r: &[u8; 10]| (r[6] as i32 + 256 * r[7] as i32, r[4] as i32 + 256 * r[5] as i32); let side = app.side();
+    let what = match app.viewer_log.get(k) {
+        Some(r) if matches!(r[0], 4 | 14) && r[2] < 50 && (app.g.side_of(r[2] as usize) as usize) == side => Some(("capture", at(r))),
+        Some(r) if r[2] == 0x44 && (k == 0 || app.viewer_log[k - 1][2] != 0x44) => Some(("prison", at(r))),
+        n if k > 0 && app.viewer_log[k - 1][2] == 0x44 && n.map_or(true, |r| r[2] != 0x44) => Some(("freed", at(&app.viewer_log[k - 1]))),
+        _ if k == 0 => app.mine().find(|&i| app.g.persons[i].status == Status::Free && app.pre_turn.as_ref().map_or(false, |p| p[i].status != Status::Free)).map(|i| ("home", (app.g.persons[i].row, app.g.persons[i].col))),
+        _ => None,
+    };
+    let Some((what, (r, c))) = what else { return };
+    for (w, h) in [(W, H), (960, 540)] {
+        let keep = (app.scroll, app.anim.take(), app.step_anim.take(), app.view, app.pic);
+        app.pic = (w as i32, h as i32); app.view = if w == W { (VIEW, VIEW) } else { (h as i32 / TILE, (w as i32 - 160) / TILE) };
+        app.scroll = ((r - app.view.0 / 2).clamp(-1, ROWS - app.view.0), (c - app.view.1 / 2).clamp(0, COLS - app.view.1));
+        let mut cv = Canvas { buf: vec![0; w * h], w, h }; draw(app, &mut cv, Filter::Off, false);
+        (app.scroll, app.anim, app.step_anim, app.view, app.pic) = keep;
+        let mut b = format!("P6 {w} {h} 255\n").into_bytes(); for p in &cv.buf { b.extend([(p >> 16) as u8, (p >> 8) as u8, *p as u8]); }
+        let _ = std::fs::write(format!("{out}/{what}-{name}-{k:03}{}.ppm", if w == W { "" } else { "-wide" }), b);
+    }
+}

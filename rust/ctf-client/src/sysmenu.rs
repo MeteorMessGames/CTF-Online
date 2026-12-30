@@ -168,8 +168,15 @@ impl Space {
     /// Where the window's picture stands: in the middle of the room; native takes all of it.
     fn window(&self, res: Option<(u32, u32)>) -> Area { let (x, y, w, h) = self.room; let (a, b) = res.map_or((w, h), |r| (r.0 as i32, r.1 as i32)); (x + (w - a) / 2, y + (h - b) / 2, a, b) }
 }
+/// Height of the screen under a fullscreen window on Windows, 0 in a window. The fullscreen window is one row taller than the screen: a window of
+/// exactly its size takes the monitor over, and a monitor with a changing refresh rate (G-Sync) then shimmers with a picture that seldom changes.
+static FULL_H: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The picture goes out every frame, changed or not (the other half of the same cure).
+pub fn steady() -> bool { FULL_H.load(std::sync::atomic::Ordering::Relaxed) > 0 }
+fn on_screen(dh: usize, full_h: usize) -> usize { if full_h > 0 && dh == full_h + 1 { full_h } else { dh } }
 /// The part of a `dw` x `dh` window that the picture gets: all of it, or in fullscreen the chosen resolution in the middle.
 pub fn part(dw: usize, dh: usize, full: bool, res: Option<(u32, u32)>) -> (usize, usize, usize, usize) {
+    let dh = if full { on_screen(dh, FULL_H.load(std::sync::atomic::Ordering::Relaxed)) } else { dh };
     match res { Some((w, h)) if full && w as usize <= dw && h as usize <= dh => ((dw - w as usize) / 2, (dh - h as usize) / 2, w as usize, h as usize), _ => (0, 0, dw, dh) }
 }
 
@@ -216,10 +223,12 @@ fn inside(s: Area, a: Area) -> Option<Area> {
 
 /// The game window: the chosen resolution and resizable, or borderless over the whole screen.
 pub fn make_window(full: bool, space: &Space, res: Option<(u32, u32)>) -> Window {
+    let row = (full && cfg!(windows)) as usize;
+    FULL_H.store(row * space.screen.3 as usize, std::sync::atomic::Ordering::Relaxed);
     let mut w = if full {
         let (x, y, sw, sh) = space.screen;
         // on Windows `borderless` alone keeps the title bar, which pushed the picture down and off the screen; `none` is a bare window
-        let mut w = Window::new("Capture the Flag", sw as usize, sh as usize, WindowOptions { borderless: true, none: cfg!(windows), resize: false, ..Default::default() }).expect("window");
+        let mut w = Window::new("Capture the Flag", sw as usize, sh as usize + row, WindowOptions { borderless: true, none: cfg!(windows), resize: false, ..Default::default() }).expect("window");
         w.set_position(x as isize, y as isize);
         w
     } else {
@@ -307,6 +316,7 @@ mod tests {
         assert_eq!((s.window(None), s.window(Some((1280, 960)))), ((2, 38, 1916, 1000), (320, 58, 1280, 960)));
         assert_eq!(part(1920, 1080, true, Some((1280, 960))), (320, 60, 1280, 960));
         assert_eq!(part(1920, 1080, true, None), (0, 0, 1920, 1080));
+        assert_eq!((on_screen(1441, 1440), on_screen(1440, 1440), on_screen(1441, 0)), (1440, 1440, 1441));
         assert_eq!(part(1280, 960, false, Some((800, 600))), (0, 0, 1280, 960)); // a window the player pulled larger is filled
         assert_eq!(part(1280, 960, true, Some((1920, 1080))), (0, 0, 1280, 960));
     }

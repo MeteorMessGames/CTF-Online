@@ -216,11 +216,11 @@ impl App {
         self.start("Loading games", move || c.list_games(), Reply::Games);
     }
 
-    fn do_auth(&mut self, register: bool) {
+    /// The one button of the login box: a new name gets an account, a known one is logged in.
+    fn do_auth(&mut self) {
         if self.ui.client.base.is_empty() { self.ui.status = "Cannot reach the game server".into(); return; }
         let (c, n, p) = (self.ui.client.clone(), self.ui.name.clone(), self.ui.password.clone());
-                if register { self.start("Registering", move || c.register(&n, &p), Reply::Token); }
-        else { self.start("Logging in", move || c.login(&n, &p), Reply::Token); }
+        self.start("Connecting", move || c.enter(&n, &p), Reply::Token);
     }
 
     /// Per-frame: collect the worker's answer.
@@ -562,9 +562,10 @@ impl App {
                 Screen::Login => {
                                         match k {
                         Key::Tab => self.ui.field = (self.ui.field + 1) % 2,
-                        Key::Enter | Key::F4 if self.ui.name.is_empty() || self.ui.password.is_empty() => self.ui.status = "Must type something".into(), // as the original's empty name / password box
-                        Key::Enter => self.do_auth(false),
-                        Key::F4 => self.do_auth(true),
+                        Key::Enter if self.ui.name.is_empty() => { self.ui.field = 0; self.ui.status = "Choose a name".into(); }
+                        Key::Enter if self.ui.password.is_empty() => { self.ui.field = 1; self.ui.status = "Choose a password".into(); }
+                        Key::Enter if self.ui.password.len() < 8 => { self.ui.field = 1; self.ui.status = "Choose a password of 8 or more characters".into(); }
+                        Key::Enter => self.do_auth(),
                         Key::Backspace | Key::Left => { match self.ui.field { 0 => { self.ui.name.pop(); } _ => { self.ui.password.pop(); } } }
                         k => if let Some(ch) = typed(k, shift) { match self.ui.field { 0 => if self.ui.name.len() < 20 { self.ui.name.push(ch) }, _ => if self.ui.password.len() < 128 { self.ui.password.push(ch) } } }
                     }
@@ -738,6 +739,7 @@ pub fn button_at(app: &App, cv: &mut Canvas, r: (i32, i32, i32, i32), label: &st
         let (cdx, cdy) = if icon == 2 && w > 100 { (0, (h - 34) / 2 - 5) } else if icon == 2 { ((w - 61) / 2 - 5, (h - 34) / 2 - 5) } else { (0, 0) };
         match icon { 1 => app.atlas.blit_rect(cv, 11, 283, 31, 32, sx, y + 5 + oy, PINK), _ => app.atlas.blit_rect(cv, 6, 329, 30, 32, sx + cdx, y + 5 + oy + cdy, PINK) }
         if icon == 1 && label != "OK" && lab.is_none() { cv.rect(x + 34, y + 5 + oy, 5, 32, PINK); }
+        else if icon == 1 && label != "OK" { cv.rect(x + 34 + oy, y + 15 + oy, 5, 22, PINK); } // (the sheet's own "OK" begins there)
         let (lx, ly) = lab.unwrap_or_else(|| if icon == 2 && w == 71 { (if label == "NO" { 39 } else { 31 }, 14 + (h - 44) / 2) } else if w == 69 { (if label == "OK" { 35 } else { 39 }, 14 + (h - 42) / 2) } else { let l0 = if icon == 2 { 31 } else { 35 }; (l0 + ((w - l0 - 5) - tw).max(0) / 2, 14 + (h - 42) / 2) });
         app.atlas.gtext(cv, x + lx + pressed as i32, y + ly + oy, label, MAROON);
     } else {
@@ -862,7 +864,7 @@ pub fn row_button(app: &App, cv: &mut Canvas, r: (i32, i32, i32, i32), label: &s
 
 fn screen_buttons(app: &App, s: Screen) -> Vec<((i32, i32, i32, i32), &'static str, u8, Key)> {
     match s {
-        Screen::Login => vec![((176, 321, 69, 42), "OK", 1, Key::Enter), ((260, 331, 82, 23), "Register", 0, Key::F4), ((357, 320, 126, 44), "Cancel", 2, Key::Escape)],
+        Screen::Login => vec![((156, 321, 112, 42), "Register", 1, Key::Enter), ((357, 320, 126, 44), "Cancel", 2, Key::Escape)],
         Screen::NewGame => vec![((142, 348, 82, 42), "Start", 1, Key::Enter), ((380, 347, 71, 44), "Cancel", 2, Key::Escape)],
         Screen::Combos => vec![(crate::newgame::CB_OK, "OK", 1, Key::Enter), (crate::newgame::CB_CANCEL, "Cancel", 2, Key::Escape)],
         Screen::Friends | Screen::Chat => crate::social::buttons(app, s),
@@ -877,13 +879,13 @@ pub fn draw_online(app: &App, cv: &mut Canvas) {
     let a = &app.atlas;
     match u.screen {
         Screen::Login => {
-            dialog_ex(app, cv, 124, 101, 391, 278, "Online Play: Log In", (0, 1));
+            dialog_ex(app, cv, 124, 101, 391, 278, "Online Play", (0, 1));
             cv.rect(157, 149, 325, 150, PINK); bevel(cv, 157, 149, 325, 150, false);
             field(app, cv, 174, 165, "Name:", &u.name, u.field == 0);
             field(app, cv, 174, 201, "Password:", &"*".repeat(u.password.len()), u.field == 1);
             a.gtext(cv, 174, 239, "New here? Pick a name and a password", MAROON);
             a.gtext(cv, 174, 255, "of 8+ characters, then press Register.", MAROON);
-            if u.to_title { a.gtext(cv, 174, 275, "Esc plays without an account.", MAROON); }
+            a.gtext(cv, 174, 275, "Have an account? Log in the same way.", MAROON);
         }
         Screen::NewGame => {
             dialog_ex(app, cv, 100, 70, 440, 340, "New Online Game", (0, 1));

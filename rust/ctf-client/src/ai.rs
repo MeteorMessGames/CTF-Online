@@ -382,6 +382,7 @@ impl App {
         if !self.g.set_stance(i, st) { return; }
         self.log_stance(i);
         self.update_explored();
+        self.demo_note(demo::Kind::Stance(i));
     }
 
     /// Can `i` see `target` from where it stands (the ray test 0x28639)?
@@ -598,6 +599,7 @@ impl App {
                 if !(1..=3).contains(&cl) { continue; }
                 self.g.persons[i].row = r2; self.g.persons[i].col = c2; self.g.persons[i].mp = 0;
                 self.update_explored();
+                self.demo_note(demo::Kind::Quiet(i));
                 return;
             }
             base += step;
@@ -621,6 +623,7 @@ impl App {
         let mut st;
         if pos(self) == goal_of(ai) { st = St::ArriveC4; }
         else {
+            self.demo_say(i, 2);
             self.ai_stance(i, pref);
             if self.g.persons[i].mp < 2 { return false; }
             self.ai_step_ok = true;
@@ -674,11 +677,14 @@ impl App {
 
     // ---- the computer player's memory of the opponent's people (original f_28179 / f_27a32 / f_27d2a / f_1b307) ----
 
-    fn ai_mem_side(&self) -> Option<usize> { self.ai.as_ref().map(|a| a.side).or(self.ai_mem.side) }
+    fn ai_mem_side(&self) -> Option<usize> { if self.demo.is_some() { return self.ai_mem.side; } self.ai.as_ref().map(|a| a.side).or(self.ai_mem.side) }
+    /// The demo's two computers: do something with the other one's memory.
+    fn with_other_mem(&mut self, f: impl Fn(&mut App)) { std::mem::swap(&mut self.ai_mem, &mut self.ai_mem2); f(self); std::mem::swap(&mut self.ai_mem, &mut self.ai_mem2); }
 
     /// After anything moved or changed stance: which of the opponent's people does one of the computer's people see now?
     /// A sighting records the square (P.4/P.6) and wipes the question mark; losing sight leaves a question mark on the last sighting.
-    pub(crate) fn ai_sight_update(&mut self) {
+    pub(crate) fn ai_sight_update(&mut self) { self.ai_sight_update_in(); if self.demo.is_some() { self.with_other_mem(|a| a.ai_sight_update_in()); } }
+    fn ai_sight_update_in(&mut self) {
         let Some(aside) = self.ai_mem_side() else { return };
         let n = self.g.persons.len();
         if self.ai_mem.vis.len() != n { self.ai_mem.vis = vec![false; n]; self.ai_mem.seen = vec![None; n]; self.ai_mem.q = vec![None; n]; }
@@ -696,6 +702,13 @@ impl App {
     /// Start of a side's turn (f_1b307): the computer's turn turns every sighting that is out of view into a question mark;
     /// the human's turn start wipes what the computer knew about his people.
     pub(crate) fn ai_turn_start_memory(&mut self) {
+        if self.demo.is_some() {
+            if self.ai_mem.side != Some(self.side()) { std::mem::swap(&mut self.ai_mem, &mut self.ai_mem2); } // the memory of the team that moves is the one in use
+            self.with_other_mem(|a| a.ai_turn_start_memory_in());
+        }
+        self.ai_turn_start_memory_in();
+    }
+    fn ai_turn_start_memory_in(&mut self) {
         let Some(aside) = self.ai_mem_side() else { return };
         let n = self.g.persons.len();
         if self.ai_mem.vis.len() != n { return; }
@@ -775,6 +788,7 @@ impl App {
         // every way out of this block looks at the "somebody new in view" flag and starts the pass again when it is set (0x1f8a9)
         let new_rules = self.g.opts.rules >= 3;
         if cands.is_empty() { return (false, new_rules && self.ai_mem.fresh); }
+        if self.g.persons[i].mp > 0 { self.demo_say(i, 0); }
         if self.g.persons[i].mp > 0 && self.g.persons[i].stance != 3 { self.ai_stance(i, 3); }
         let mut best: Option<(usize, u32)> = None;
         for &(e, _, c) in &cands { if c > 0 && c < 200 && best.map_or(true, |b| c < b.1) { best = Some((e, c)); } }
@@ -917,6 +931,7 @@ impl App {
                 goal = self.ai_beside(goal);
                 ai.dgoal[i] = Some(goal); }
         }
+        self.demo_say(i, 1);
         self.ai_stance(i, mode);
         self.ai_step_ok = true;
         if self.g.persons[i].mp <= 1 { return false; }
