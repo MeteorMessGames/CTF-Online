@@ -47,7 +47,7 @@ Press `Esc` for the Game Menu.
 
 - **Picture Size: Wide** for the wide picture
 - **Resolution** for the size of the window or picture, up to ultrawide
-- **Controls: Modern** for click-to-move and the End Turn button
+- **Controls: Modern** for click-to-move, the End Turn button and drawing tools with undo in the Map Builder
 - **Scroll Speed** for the screen edges
 - **Turn Alerts** for off, banner, or banner and desktop
 
