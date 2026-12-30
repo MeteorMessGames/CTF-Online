@@ -70,7 +70,8 @@ impl App {
             RESUME => { self.sys = None; self.sfx(sound::Sfx::Click); }
             // a running game asks first, as File > Exit does
             _ if self.mapedit.is_some() => { self.sys = None; self.sfx(sound::Sfx::Click); if let Some(e) = self.mapedit.as_mut() { e.leave(); } }
-            _ => { self.sys = None; if self.title.is_some() || self.mode == Mode::Online { self.quit = true; } else { self.file_act(menu::FileAct::Exit); } }
+            _ => { self.sys = None; if self.title.is_some() { self.file_act(menu::FileAct::Exit); }
+                else if self.mode == Mode::Online { self.sfx(sound::Sfx::Click); self.ui.to_title = false; self.online = None; self.ui.unsent = None; self.ui.back = Mode::Pass; self.to_title(); } else { self.file_act(menu::FileAct::Exit); } }
         }
     }
     fn apply_volume(&mut self) {

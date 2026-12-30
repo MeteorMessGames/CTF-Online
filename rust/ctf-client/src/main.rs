@@ -1,10 +1,13 @@
 //! Hot-seat prototype client for the Capture the Flag remake. Reads the player's own game files at run time
 //! (CAPFLAG2.EXE for the map codec table, a .MAP file for terrain); all rules come from `ctf-rules`.
+// no CMD window behind the game; `console.txt` beside the program brings one up (see `console`)
+#![cfg_attr(windows, windows_subsystem = "windows")]
 use ctf_crt::{DisplaySettings, Filter};
 use ctf_formats::{bin, lzexe, mapcodec, pcx};
 use ctf_rules::game::*;
 use ctf_rules::*;
 use font8x8::legacy::BASIC_LEGACY;
+mod gamelog;
 mod net;
 mod gamefiles;
 mod sound;
@@ -55,6 +58,18 @@ const PER_SIDE: usize = 24;
 const CALLOUT_WAIT_MS: u64 = 1_500;
 const CALLOUT_MOVING_MS: u64 = 1_500;
 fn held(w: &Window, locked: bool, b: MouseButton) -> bool { !locked && (w.get_mouse_down(b) || b == MouseButton::Left && LATCH.with(|l| l.get()).is_some()) }
+// Keys that were down when the window lost the focus: their release went to another window, and the window library then takes them for held for ever.
+thread_local!(static LOST: std::cell::RefCell<(bool, Vec<Key>)> = const { std::cell::RefCell::new((false, Vec::new())) });
+/// Every frame: which keys do not count until they are let go.
+fn lost_keys(active: bool, down: &[Key], keys: &mut Vec<Key>) {
+    LOST.with(|l| { let (was, lost) = &mut *l.borrow_mut();
+        lost.retain(|k| down.contains(k));
+        if *was && !active { *lost = down.to_vec(); }
+        *was = active;
+        keys.retain(|k| !lost.contains(k));
+    })
+}
+fn key_down(w: &Window, k: Key) -> bool { w.is_key_down(k) && !LOST.with(|l| l.borrow().1.contains(&k)) }
 /// How long a press in a menu or box shows on what it hits before it acts.
 const TAP_MS: u64 = 90;
 // a press that has just been shown still counts, at its own place, though the button may be up by now
@@ -2504,7 +2519,9 @@ fn load_terrain_from(dir: &str, from: &str, map: &str) -> Result<Vec<u8>, String
         let fld = ctf_formats::bin::extract(&bin, "CAPTURE.FLD").map_err(|e| format!("CAPTURE.FLD: {e:?}"))?;
         return mapcodec::decode_layer(fld, 1, &table).map(|(l, _)| l).map_err(|e| format!("BAD: decode {map}: {e:?}"));
     }
-    let data = std::fs::read(std::path::Path::new(from).join(map)).map_err(|e| format!("{map}: {e}"))?;
+    // (a folder unpacked on Linux can have its names in small letters)
+    let name = if std::path::Path::new(from).join(map).exists() { map.to_string() } else { newgame::maps_in(from).into_iter().find(|m| m.eq_ignore_ascii_case(map)).unwrap_or_else(|| map.to_string()) };
+    let data = std::fs::read(std::path::Path::new(from).join(name)).map_err(|e| format!("{map}: {e}"))?;
     // the original's messages 101 (first byte is not its map version) and 113 (the 10000 squares do not decode cleanly) are told apart by the prefix
     mapcodec::decode_map(&data, &table).map_err(|e| if matches!(e, mapcodec::Error::BadMagic(_)) { format!("OLD: decode {map}: {e:?}") } else { format!("BAD: decode {map}: {e:?}") })
 }
@@ -2619,7 +2636,16 @@ fn fatal(msg: &str) -> ! {
     std::process::exit(1)
 }
 
+/// `console.txt` beside the program brings up a CMD window with the program's messages.
+#[cfg(windows)]
+fn console() {
+    if std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("console.txt").exists())) != Some(true) { return; }
+    unsafe { extern "system" { fn AllocConsole() -> i32; } AllocConsole(); }
+}
+
 fn main() {
+    #[cfg(windows)]
+    console();
     sysmenu::real_pixels(); sysmenu::prefer_x11();
     if addrseal::cli() { return; }
     let args: Vec<String> = std::env::args().collect();
@@ -2627,7 +2653,7 @@ fn main() {
     let default_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("game").display().to_string())).unwrap_or_else(|| "game".into());
     let dir = args.get(1).unwrap_or(&default_dir);
     let start_online = args.get(2).map(|a| a.eq_ignore_ascii_case("online")).unwrap_or(false);
-    let map = args.get(2).filter(|a| !a.eq_ignore_ascii_case("online")).cloned().unwrap_or_else(|| if gamefiles::is_shareware(dir) { gamefiles::BUILTIN_MAP.into() } else { "BADLAND1.MAP".into() });
+    let map = args.get(2).filter(|a| !a.eq_ignore_ascii_case("online")).cloned().unwrap_or_else(|| { let l = newgame::list_maps(dir); l.iter().find(|m| m.eq_ignore_ascii_case("BADLAND1.MAP")).or(l.first()).cloned().unwrap_or_else(|| "BADLAND1.MAP".into()) });
     let seed: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(12345);
     let atlas = match Atlas::load(dir) { Ok(a) => a, Err(e) => fatal(&format!("{e}\n\nThis program needs your own copy of the original game. Copy its files (CAPFLAG2.EXE, CAPFLAG.BIN and the .MAP files) into the folder: {}", std::fs::canonicalize(dir).map(|p| p.display().to_string()).unwrap_or(dir.to_string()))) };
     let lower = map.to_ascii_lowercase();
@@ -2861,6 +2887,7 @@ fn main() {
         return;
     }
     if std::env::var_os("CTF_UPDATETEST").is_some() { update::selftest(&app.ui.client.base); return; }
+    if std::env::var_os("CTF_MAPTEST").is_some() { replaytest::maps(&mut app); return; }
     if std::env::var_os("CTF_WAYTEST").is_some() { replaytest::ways(&mut app); return; }
     if std::env::var_os("CTF_FOGTEST").is_some() { replaytest::fog(&mut app); return; }
     if std::env::var_os("CTF_REPLAYTEST").is_some() { replaytest::run(&mut app, dir); return; }
@@ -3074,6 +3101,7 @@ fn main() {
     if std::env::var_os("CTF_SYS").is_some() { app.open_sys(); }
     app.show_callouts = true;
     let mut mouse_was_down = false;
+    gamelog::start();
     app.update_check_start();
     let mut right_was_down = false;
     let mut foot_t0: Option<std::time::Instant> = None; let mut foot_k: i32 = 0; // sub-step (of the slide's 24) up to which the footfalls have been played
@@ -3083,6 +3111,7 @@ fn main() {
     let mut tap_was = false;
     while window.is_open() {
         let mut keys = window.get_keys_pressed(KeyRepeat::Yes);
+        { let (active, down) = (window.is_active(), window.get_keys()); lost_keys(active, &down, &mut keys); }
         LATCH.with(|l| l.set(None));
         // a press in a menu or box first shows on what it hits (row lit, button down), then acts
         let press = held(&window, locked, MouseButton::Left);
@@ -3095,7 +3124,7 @@ fn main() {
                 let t0 = std::time::Instant::now();
                 screen.show(&mut window, &crt, &cv, |w, h| sysmenu::part(w, h, app.opts.fullscreen, settings.res));
                 std::thread::sleep(std::time::Duration::from_millis(TAP_MS).saturating_sub(t0.elapsed()));
-                keys.extend(window.get_keys_pressed(KeyRepeat::No));
+                keys.extend(window.get_keys_pressed(KeyRepeat::No)); { let (active, down) = (window.is_active(), window.get_keys()); lost_keys(active, &down, &mut keys); }
                 LATCH.with(|l| l.set(Some(at)));
             }
         }
@@ -3109,9 +3138,9 @@ fn main() {
         else if !window.get_mouse_down(MouseButton::Left) && !window.get_mouse_down(MouseButton::Right) { locked = false; }
         if let Some((_, wy)) = window.get_scroll_wheel().filter(|_| !locked) { app.mouse_wheel(wy.round() as i32 + if wy != 0.0 && (wy.round() as i32) == 0 { wy.signum() as i32 } else { 0 }); }
         if app.boot_box { if keys.iter().any(|k| matches!(k, Key::Enter | Key::NumPadEnter | Key::Escape | Key::Space)) { app.boot_box = false; } keys.clear(); swallow = true; }
-        app.alt = window.is_key_down(Key::LeftAlt) || window.is_key_down(Key::RightAlt);
+        app.alt = key_down(&window, Key::LeftAlt) || key_down(&window, Key::RightAlt);
         keys.retain(|k| *k != Key::F11);
-        if full_key.pressed(window.is_key_down(Key::F11), std::time::Instant::now()) { app.opts.fullscreen = !app.opts.fullscreen; let _ = app.opts.save(); }
+        if full_key.pressed(key_down(&window, Key::F11), std::time::Instant::now()) { app.opts.fullscreen = !app.opts.fullscreen; let _ = app.opts.save(); }
         if app.opts.fullscreen != was_full { was_full = app.opts.fullscreen; screen.close(); space = sysmenu::Space::now(); window = sysmenu::make_window(was_full, &space, settings.res_in(space.max(false))); screen = present::Screen::new(&window); full_key.reopened(std::time::Instant::now()); }
         if let Some(a) = app.step_anim.as_ref() {
             if a.done() { if let Some(l) = a.sc_frames.last() { app.scroll = *l; } }
@@ -3135,8 +3164,8 @@ fn main() {
             let pt = pointer(&window, &settings, &mut app);
             if let Some(p) = pt { app.mpos = p; }
             let (l, r) = (held(&window, locked, MouseButton::Left), held(&window, locked, MouseButton::Right));
-            let sh = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
-            let ct = window.is_key_down(Key::LeftCtrl) || window.is_key_down(Key::RightCtrl);
+            let sh = key_down(&window, Key::LeftShift) || key_down(&window, Key::RightShift);
+            let ct = key_down(&window, Key::LeftCtrl) || key_down(&window, Key::RightCtrl);
             let dir = app.maps_dir().to_string();
             SHIFT.store(sh, std::sync::atomic::Ordering::Relaxed);
             if app.popup.is_some() || app.folder_ask.is_some() {
@@ -3185,7 +3214,7 @@ fn main() {
             mouse_was_down = down; keys.clear();
         }
         if app.picker.is_some() {
-            SHIFT.store(window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift), std::sync::atomic::Ordering::Relaxed);
+            SHIFT.store(key_down(&window, Key::LeftShift) || key_down(&window, Key::RightShift), std::sync::atomic::Ordering::Relaxed);
             let ks = std::mem::take(&mut keys); app.picker_keys(&ks);
         }
         // F12 opens the Esc menu on the online screens as well (there Esc means back)
@@ -3262,7 +3291,7 @@ fn main() {
             mouse_was_down = held(&window, locked, MouseButton::Left); keys.clear();
         }
         if app.play_free() && app.stack_locked() {
-            let big = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift) || window.is_key_down(Key::LeftCtrl) || window.is_key_down(Key::RightCtrl);
+            let big = key_down(&window, Key::LeftShift) || key_down(&window, Key::RightShift) || key_down(&window, Key::LeftCtrl) || key_down(&window, Key::RightCtrl);
             let ks = std::mem::take(&mut keys); app.locked_keys(&ks, big);
         }
         // a walk that goes on by itself ends with any key or click, and when a box opens; Esc and the click do nothing else
@@ -3279,15 +3308,15 @@ fn main() {
         if (keys.contains(&Key::Escape) || keys.contains(&Key::F10)) && !app.letter_ask && !app.move_dlg && app.popup.is_none() && app.confirm.is_none() && app.menu.is_none() && !app.end_ask && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && app.help.is_none() && app.newgame.is_none() && !app.gmap && app.placing.is_none() && app.scores_ui.is_none() && app.mode != Mode::Playback && app.mode != Mode::Online && app.mode == Mode::Play && app.title.is_none() && app.sys.is_none() { if keys.contains(&Key::F10) { app.open_file_menu(); } else { app.open_sys(); } keys.clear(); }
         app.online_poll();
         app.update_poll();
-        let shift = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
+        let shift = key_down(&window, Key::LeftShift) || key_down(&window, Key::RightShift);
         SHIFT.store(shift, std::sync::atomic::Ordering::Relaxed);
-        let ctrl = window.is_key_down(Key::LeftCtrl) || window.is_key_down(Key::RightCtrl);
+        let ctrl = key_down(&window, Key::LeftCtrl) || key_down(&window, Key::RightCtrl);
         if keys.contains(&Key::F6) && app.play_free() && app.step_anim.is_none() && app.anim.is_none() && app.board_foe().is_some() { app.board_chat(); keys.clear(); }
         if keys.contains(&Key::F2) && matches!(app.mode, Mode::Play | Mode::Pass) { app.open_online(); keys.retain(|k| *k != Key::F2); }
         if app.mode == Mode::Play && app.popup.is_none() && app.confirm.is_none() && !app.end_ask && app.menu.is_none() && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && app.help.is_none() && app.newgame.is_none() && !app.gmap && app.placing.is_none()
-            && (window.is_key_down(Key::LeftAlt) || window.is_key_down(Key::RightAlt)) && keys.contains(&Key::C) { app.open_menu(); keys.clear(); }
+            && (key_down(&window, Key::LeftAlt) || key_down(&window, Key::RightAlt)) && keys.contains(&Key::C) { app.open_menu(); keys.clear(); }
         if app.mode == Mode::Play && app.title.is_none() && app.popup.is_none() && app.confirm.is_none() && !app.end_ask && app.menu.is_none() && app.picker.is_none() && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && app.help.is_none() && app.newgame.is_none() && !app.gmap
-            && (window.is_key_down(Key::LeftAlt) || window.is_key_down(Key::RightAlt)) && keys.contains(&Key::F) { app.open_file_menu(); keys.clear(); }
+            && (key_down(&window, Key::LeftAlt) || key_down(&window, Key::RightAlt)) && keys.contains(&Key::F) { app.open_file_menu(); keys.clear(); }
         if app.mode == Mode::Play && app.title.is_none() && app.popup.is_none() && app.confirm.is_none() && !app.end_ask && app.menu.is_none() && app.picker.is_none() && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && app.help.is_none() && app.newgame.is_none() && !app.gmap && app.placing.is_none()
             && app.alt && keys.contains(&Key::H) { app.open_help_menu(); keys.clear(); }
         { let p = app.mpos; let d = held(&window, locked, MouseButton::Left); app.bar_tick(p, d); }
@@ -3309,7 +3338,7 @@ fn main() {
                 Key::Left => f.1 -= if big { 8 } else { 1 }, Key::Right => f.1 += if big { 8 } else { 1 },
                 Key::Space => app.gm_info = !app.gm_info,
                 Key::Enter => { app.scroll = (f.0.clamp(-1, ROWS - app.view.0), f.1.clamp(0, COLS - app.view.1)); app.gmap = false; app.gm_frame = None; app.learn_map_closed(); break; }
-                Key::LeftShift | Key::RightShift | Key::LeftCtrl | Key::RightCtrl => {}
+                Key::LeftShift | Key::RightShift | Key::LeftCtrl | Key::RightCtrl | Key::LeftAlt | Key::RightAlt | Key::LeftSuper | Key::RightSuper | Key::CapsLock | Key::NumLock | Key::ScrollLock | Key::Unknown => {}
                 _ => { app.gmap = false; app.gm_frame = None; app.learn_map_closed(); break; }
             } }
             if app.gmap { app.gm_frame = Some((f.0.clamp(-1, ROWS - app.view.0), f.1.clamp(0, COLS - app.view.1))); }
@@ -3348,7 +3377,7 @@ fn main() {
         if app.mode == Mode::Pass && app.title.is_none() && app.help.is_none() && app.picker.is_none() { if keys.iter().any(|k| matches!(k, Key::Enter | Key::O | Key::Escape)) || held(&window, locked, MouseButton::Left) && !mouse_was_down && online::in_rect(online::box_geometry(0, 1).4[0], app.mpos) {
             if held(&window, locked, MouseButton::Left) { swallow = true; } // the click that leaves this screen must not also walk someone
             if app.ai_playback { app.ai_playback = false; app.playback_rewind(); app.mode = Mode::Playback; if !app.viewer_log.is_empty() { app.playback_next(); } if app.viewer_log.is_empty() { app.playback_empty(); } } else { app.mode = Mode::Play; app.learn_turn_start(); if let Some(p) = app.after_pass.take() { app.popup = Some(p); } } } }
-        else if app.mode == Mode::Online { app.online_keys(&keys, shift); }
+        else if app.mode == Mode::Online { app.online_typed(&keys, shift); }
         else if app.mode == Mode::Playback {
             for k in &keys {
                 if app.pb_ask != 0 {
@@ -4060,5 +4089,19 @@ mod wide_tests {
         assert!(scroll_plan((5, 26), (15, 43), (0, 1), (22, 33)).is_empty());
         let p = scroll_plan((5, 26), (15, 56), (0, 1), (22, 33)); assert_eq!((p.len(), *p.last().unwrap()), (11, (5, 37)));
         let p = scroll_plan((5, COLS - 34), (15, COLS - 3), (0, 1), (22, 33)); assert_eq!(p.last(), Some(&(5, COLS - 33)));
+    }
+}
+
+#[cfg(test)]
+mod lost_key_tests {
+    use super::*;
+    #[test]
+    fn a_key_let_go_in_another_window_is_not_held() {
+        let press = |active: bool, down: &[Key]| { let mut k = down.to_vec(); lost_keys(active, down, &mut k); k };
+        assert_eq!(press(true, &[Key::LeftAlt]), [Key::LeftAlt]);
+        assert!(press(false, &[Key::LeftAlt]).is_empty(), "the window goes away with Alt down");
+        assert_eq!(press(true, &[Key::LeftAlt, Key::C]), [Key::C], "back: Alt still looks held, other keys count");
+        assert!(press(true, &[]).is_empty());
+        assert_eq!(press(true, &[Key::LeftAlt]), [Key::LeftAlt], "let go once, it counts again");
     }
 }

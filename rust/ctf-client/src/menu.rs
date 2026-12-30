@@ -183,9 +183,17 @@ impl App {
         } else { self.leave_on(to); }
     }
     pub fn leaves_unfinished(&self) -> bool { self.title.is_none() && self.ai.is_some() && self.online.is_none() && self.demo.is_none() && self.mode == Mode::Play && self.g.winner.is_none() }
+    pub fn to_title(&mut self) { self.mode = Mode::Pass; self.title = load_title(&self.dir); self.tmenu = Some(titlemenu::TitleMenu::new()); self.open_file_menu_quiet(); }
     pub fn leave_on(&mut self, to: Leaving) {
         match to {
-            Leaving::Exit => std::process::exit(0),
+            // back to the title picture; Exit there ends the program (moves of an online turn are kept, see keep.rs)
+            Leaving::Exit => {
+                self.keep_tick();
+                self.keep = None; self.online = None; self.ui.foe.clear(); self.base = None; self.ai = None; self.ai_playback = false; self.actions.clear(); self.start_snapshot = None;
+                self.anim = None; self.cap_show = None; self.step_anim = None; self.pending_slide = None; self.pending_step = None; self.panel_hold = None; self.hold = None; self.auto = false;
+                self.picker = None; self.popup = None; self.confirm = None; self.move_dlg = false; self.placing = None; self.gmap = false; self.viewer_log.clear(); self.ghosts = vec![None; 50]; self.msgs.clear();
+                self.to_title();
+            }
             // the old game is over: a cancelled New Game ends at the title picture
             Leaving::New => {
                 self.ai = None; self.mode = Mode::Play; self.viewer_log.clear(); self.ghosts = vec![None; 50];

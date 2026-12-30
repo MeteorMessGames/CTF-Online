@@ -65,9 +65,13 @@ pub struct Client {
 /// Tells the TLS library to use ring. Every agent needs it before it connects.
 pub fn tls() { static ONCE: std::sync::Once = std::sync::Once::new(); ONCE.call_once(|| { let _ = rustls::crypto::ring::default_provider().install_default(); }); }
 
+/// What the game calls itself in requests: version and system, for the server's log.
+pub fn agent_name() -> String { format!("CTF-Online/{} ({})", option_env!("CTF_BUILD").unwrap_or("dev"), std::env::consts::OS) }
+
 fn agent() -> ureq::Agent {
     tls();
     ureq::Agent::config_builder()
+        .user_agent(agent_name())
         .timeout_global(Some(Duration::from_secs(20)))
         .http_status_as_error(false)
         .build()
@@ -77,7 +81,24 @@ fn agent() -> ureq::Agent {
 impl Client {
     pub fn new(base: &str) -> Client { Client { base: base.trim().trim_end_matches('/').to_string(), token: None } }
 
+    /// One request, with a line in the game's log. The regular `/social` one is logged only when it starts or stops working.
     fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static DOWN: AtomicBool = AtomicBool::new(false);
+        let from = std::time::Instant::now();
+        let r = self.send(method, path, body);
+        let shown = if path.starts_with("/chat/") { "/chat/..." } else { path };
+        let ms = from.elapsed().as_millis();
+        let quiet = path == "/social" && DOWN.swap(r.is_err(), Ordering::Relaxed) == r.is_err();
+        if !quiet {
+            crate::gamelog::say(&match &r {
+                Ok(_) => format!("{method} {shown}: ok in {ms} ms"),
+                Err(e) => format!("{method} {shown}: FAILED after {ms} ms: {}", crate::gamelog::hide(&self.base, e)),
+            });
+        }
+        r
+    }
+    fn send(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
         if self.base.is_empty() { return Err("no server address set".into()); }
         let url = format!("{}/api{}", self.base, path);
         let a = agent();

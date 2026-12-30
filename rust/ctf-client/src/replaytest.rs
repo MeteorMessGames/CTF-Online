@@ -179,9 +179,64 @@ pub fn fog(app: &mut App) {
 }
 fn square(cv: &Canvas, x: i32, y: i32) -> Vec<u32> { (0..TILE).flat_map(|k| { let o = (y * TILE + k) as usize * cv.w + (x * TILE) as usize; cv.buf[o..o + TILE as usize].to_vec() }).collect() }
 
+/// `CTF_MAPTEST=1 ctf-client <dir>`: every map of the folder starts an online game with every scenario (and with the Placement layout) that the server's
+/// checks take: the file reads back, the teams are whole, the layout is legal, the map is one the server stores.
+pub fn maps(app: &mut App) {
+    let scens = newgame::load_scenarios(&app.dir); let (mut games, mut bad) = (0, 0);
+    let list = newgame::list_maps(&app.dir);
+    for (m, file) in list.iter().enumerate() {
+        let terrain = match load_terrain(&app.dir, file) { Ok(t) => t, Err(e) => { eprintln!("MAPTEST {file}: {e}"); bad += 1; continue } };
+        if terrain.len() != ctf_verify::TERRAIN_LEN || terrain.iter().any(|b| !(20..=99).contains(b)) { eprintln!("MAPTEST {file}: the server refuses this map"); bad += 1; }
+        for k in 0..=scens.len() { for hand in [false, true] {
+            let sc = k.checked_sub(1).map(|i| &scens[i]); let opts = Options { prison: k % 2 == 1, ..Options::default() };
+            app.begin_board(terrain.clone(), file, opts.clone(), (m * 1000 + k * 2 + hand as usize + 1) as u32, [7, 7], sc, [false, hand], [None; 2]);
+            app.scenario_idx = k.saturating_sub(1) as u16;
+            let want = sc.map_or([13, 13], |s| s.counts);
+            let why = match ctf_formats::save::parse_core_strict(&app.build_save(false)) {
+                Err(e) => Some(format!("{e:?}")),
+                Ok(c) if c.counts() != want => Some(format!("teams {:?} instead of {want:?}", c.counts())),
+                Ok(c) if !c.info.map_name.eq_ignore_ascii_case(file) => Some(format!("map name {:?}", c.info.map_name)),
+                Ok(c) => ctf_verify::check_layout(&c, &terrain, &opts, 0, None).err(),
+            };
+            games += 1;
+            if let Some(w) = why { bad += 1; if bad < 30 { eprintln!("MAPTEST {file} scenario {k} placement {hand}: {w}"); } }
+        } }
+    }
+    app.scenario_idx = 0;
+    eprintln!("MAPTEST {}: {} maps, {games} games, {bad} bad", if bad == 0 { "ok" } else { "FAILED" }, list.len());
+    if bad > 0 { std::process::exit(1); }
+}
+
+/// Every character of a player's name must land in the name boxes of the online screens; none may act as a shortcut (part of CTF_WAYTEST).
+fn names(app: &mut App) {
+    use online::Screen;
+    let (mode, screen) = (app.mode, app.ui.screen);
+    app.mode = Mode::Online; app.ui.open = false; app.ui.field = 0; app.ui.status.clear(); app.ui.notice = None;
+    let keys = [Key::A, Key::B, Key::C, Key::D, Key::E, Key::F, Key::G, Key::H, Key::I, Key::J, Key::K, Key::L, Key::M, Key::N, Key::O, Key::P, Key::Q, Key::R, Key::S, Key::T, Key::U, Key::V, Key::W, Key::X, Key::Y, Key::Z,
+        Key::Key0, Key::Key1, Key::Key2, Key::Key3, Key::Key4, Key::Key5, Key::Key6, Key::Key7, Key::Key8, Key::Key9, Key::Minus];
+    for s in [Screen::NewGame, Screen::Login] { for k in keys { for shift in [false, true] {
+        let Some(c) = online::typed(k, shift).filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')) else { continue };
+        app.ui.screen = s; app.ui.opp.clear(); app.ui.name.clear();
+        app.online_typed(&[k], shift);
+        let got = if s == Screen::NewGame { &app.ui.opp } else { &app.ui.name };
+        if app.ui.screen != s || *got != c.to_string() { eprintln!("WAYTEST FAILED: '{c}' cannot be typed into the {} box", if s == Screen::NewGame { "invite" } else { "login" }); std::process::exit(1); }
+    } } }
+    // and with no box to type in, no letter, digit or function key does anything
+    let fkeys = [Key::F1, Key::F2, Key::F3, Key::F4, Key::F5, Key::F6, Key::F7, Key::F8, Key::F9, Key::Tab, Key::Delete, Key::Space, Key::Backspace];
+    app.ui.open = true; app.ui.name = "x".into();
+    for s in [Screen::Lobby, Screen::Browse, Screen::NewGame, Screen::Combos, Screen::Friends] { for &k in keys.iter().chain(&fkeys) {
+        let look = |app: &App| format!("{:?} {} {} {} {} {} {} {}", app.ui.opts.encode(), app.ui.map, app.ui.open, app.ui.placement, app.ui.status, app.ui.busy.is_some(), app.ui.prev.is_some() || app.ui.scen_ask.is_some() || app.ui.notice.is_some(), app.social.adding.is_some() || app.social.removing.is_some() || app.social.hidden);
+        app.ui.screen = s; let before = look(app); app.online_typed(&[k], false);
+        if app.ui.screen != s || look(app) != before { eprintln!("WAYTEST FAILED: {k:?} acts as a shortcut on an online screen"); std::process::exit(1); }
+    } }
+    app.ui.opp.clear(); app.ui.name.clear(); app.mode = mode; app.ui.screen = screen;
+    eprintln!("names ok");
+}
+
 /// `CTF_WAYTEST=1 ctf-client <dir> BADLAND1.MAP 7`: no way may be cheaper than the one shown (checked with a plain search that goes over the whole map until nothing gets
 /// cheaper), and a walk must take the squares shown and cost the points shown, for every stance.
 pub fn ways(app: &mut App) {
+    names(app);
     let clear = |app: &mut App| { app.popup = None; app.confirm = None; app.menu = None; app.gmap = false; app.step_anim = None; app.anim = None; app.cap_show = None; app.end_ask = false; app.move_dlg = false; app.callout_box = None; app.learn_queue.clear(); app.after_more.clear(); app.title = None; app.ai_playback = false; app.pb_ask = 0; app.pb_resume = false; app.mode = Mode::Play; };
     app.opts.modern = true; app.opts.after = 2; app.opts.learn = false; app.view = (22, 33);
     let mut r = Lcg(app.g.persons.iter().map(|p| p.row as u32).sum::<u32>() | 1); let (mut compared, mut none, mut black, mut walks, mut whole, mut short, mut seen, mut over, mut steps, mut other) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0);

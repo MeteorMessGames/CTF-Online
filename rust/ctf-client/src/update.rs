@@ -130,7 +130,7 @@ const PUBKEY: [u8; 32] = [0xe8, 0x74, 0x4a, 0x58, 0xdf, 0xfe, 0x78, 0x9b, 0xd4, 
 
 fn skip_path() -> String { format!("{}/.config/ctf-remake-update-skip.txt", home_dir()) }
 fn skipped() -> u32 { std::fs::read_to_string(skip_path()).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0) }
-fn agent() -> ureq::Agent { crate::net::tls(); ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(120))).http_status_as_error(false).build().into() }
+fn agent() -> ureq::Agent { crate::net::tls(); ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(120))).user_agent(crate::net::agent_name()).http_status_as_error(false).build().into() }
 fn sign_message(platform: &str, build: u32, sha: &str) -> String { format!("ctf-update|{platform}|{build}|{sha}") }
 fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
 fn unhex(s: &str) -> Option<Vec<u8>> { if s.len() % 2 != 0 { return None; } (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()).collect() }
@@ -145,6 +145,15 @@ impl UpdNet { pub fn new() -> UpdNet { let (tx, rx) = mpsc::channel(); UpdNet { 
 
 /// Ask the server for the newest build. `Ok(None)`: this one is current (or the server has nothing for this platform).
 fn fetch_offer(base: &str) -> Result<Option<UpdateUi>, String> {
+    let r = ask_offer(base);
+    crate::gamelog::say(&match &r {
+        Ok(None) => "update check: this version is current".into(),
+        Ok(Some(u)) => format!("update check: {} (build {}) is offered", u.version, u.build),
+        Err(e) => format!("update check FAILED: {}", crate::gamelog::hide(base, e)),
+    });
+    r
+}
+fn ask_offer(base: &str) -> Result<Option<UpdateUi>, String> {
     let mut r = agent().get(&format!("{base}/api/update")).call().map_err(|e| e.to_string())?;
     if r.status().as_u16() == 404 { return Ok(None); }
     let text = r.body_mut().read_to_string().map_err(|e| e.to_string())?;
@@ -224,7 +233,8 @@ impl App {
         let u2 = u.clone(); let base = self.ui.client.base.clone();
         self.upd.progress.store(0, Ordering::Relaxed); self.upd.cancel.store(false, Ordering::Relaxed);
         let (tx, pr, ca) = (self.upd.tx.clone(), self.upd.progress.clone(), self.upd.cancel.clone());
-        std::thread::spawn(move || { let _ = tx.send(match download(&base, &u2, &pr, &ca) { Ok(()) => Msg::Installed, Err(e) if e == "cancelled" => Msg::Cancelled, Err(e) => Msg::Failed(e) }); });
+        std::thread::spawn(move || { let r = download(&base, &u2, &pr, &ca); crate::gamelog::say(&match &r { Ok(()) => format!("update to build {} installed", u2.build), Err(e) => format!("update to build {} not installed: {}", u2.build, crate::gamelog::hide(&base, e)) });
+            let _ = tx.send(match r { Ok(()) => Msg::Installed, Err(e) if e == "cancelled" => Msg::Cancelled, Err(e) => Msg::Failed(e) }); });
     }
     fn update_restart(&mut self) {
         // on Linux current_exe() follows the running program to the name it was put aside under (<name>.old): start the new one, not that

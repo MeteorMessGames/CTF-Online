@@ -338,7 +338,7 @@ pub fn draw_chat(app: &App, cv: &mut Canvas) {
 }
 
 /// Characters of a message: those of the name boxes and the rest of the font's.
-fn typed(k: Key, shift: bool) -> Option<char> {
+pub fn typed(k: Key, shift: bool) -> Option<char> {
     Some(match (k, shift) {
         (Key::Apostrophe, false) => '\'', (Key::Apostrophe, true) => '"', (Key::Comma, true) => '<', (Key::Period, true) => '>', (Key::LeftBracket, false) => '[', (Key::LeftBracket, true) => '{',
         (Key::RightBracket, false) => ']', (Key::RightBracket, true) => '}', (Key::Backslash, false) => '\\', (Key::Backslash, true) => '|', (Key::Backquote, false) => '`', (Key::Backquote, true) => '~',
@@ -371,12 +371,12 @@ impl App {
     /// From the online list to the opponent of the selected game.
     pub fn lobby_chat(&mut self) {
         let Some(g) = self.ui.games.get(self.ui.sel) else { return }; let foe = online::foe_of(g, &self.ui.name).clone();
-        if g.status != "open" && self.social.can_chat(&foe) { return self.open_chat(&foe, Back::Lobby); }
-        self.ui.status = if g.status == "open" { "Nobody has joined this game yet".into() } else if g.invite { "You can chat after your first turn".into() }
+        if g.id >= 0 && g.status != "open" && self.social.can_chat(&foe) { return self.open_chat(&foe, Back::Lobby); }
+        self.ui.status = if g.status == "open" || g.id < 0 { "Nobody has joined this game yet".into() } else if g.invite { "You can chat after your first turn".into() }
             else if g.status == "active" && g.turn_no <= 1 && !g.your_turn { format!("You can chat after {foe}'s first turn") } else { format!("The chat with {foe} is closed") };
     }
     /// New Online Game with the friend's name in it; Cancel comes back here.
-    fn invite(&mut self, name: String) { self.ui.new_from = self.ui.screen; self.ui.screen = Screen::NewGame; self.ui.open = false; self.ui.opp = name; }
+    fn invite(&mut self, name: String) { self.open_new(self.ui.screen, false); if self.ui.screen == Screen::NewGame { self.ui.opp = name; } }
     pub fn friend_act(&mut self, what: &'static str, act: &'static str, name: String) {
         let c = self.ui.client.clone();
         // the answer comes within a moment: the box with `what` stays long enough to be read
@@ -456,7 +456,7 @@ impl App {
             Key::A => if !self.social.missing { self.social.adding = Some(String::new()) },
             Key::Enter | Key::NumPadEnter | Key::I => if let Some(n) = sel { if !is_friend { self.ui.status = format!("{n} has not accepted yet"); } else if k == Key::I { self.invite(n) } else { self.open_chat(&n, Back::Friends) } },
             Key::R | Key::Delete => if let Some(n) = sel { self.social.removing = Some(n) },
-            // the request at the top, for the keyboard
+            // the request at the top (its buttons)
             Key::Y | Key::D => if let Some(n) = self.social.incoming.first().cloned() { if !busy { self.answer(n, k == Key::Y) } },
             _ => {}
         }

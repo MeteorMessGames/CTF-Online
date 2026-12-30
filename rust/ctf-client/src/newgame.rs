@@ -110,8 +110,7 @@ impl App {
             Some(d) => (d, cur),
             None => match own.iter().find(|m| stem(m) == cur).or(own.first()) { Some(m) => (self.dir.clone(), stem(m)), None => (self.play_maps_dir().to_string(), stem(&maps[0])) },
         };
-        let scenarios = std::fs::read_dir(&self.dir).ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.file_name().map_or(false, |f| f.to_string_lossy().eq_ignore_ascii_case("capflag2.sce"))))
-            .and_then(|p| std::fs::read(p).ok()).and_then(|b| ctf_rules::scenario::parse(&b)).unwrap_or_default();
+        let scenarios = load_scenarios(&self.dir);
         let o = &self.g.opts;
         let (red, persona, placement, scen, blue) = self.ng_prefs.unwrap_or((7, 7, false, 1, 0));
         let scen = if scenarios.is_empty() { 0 } else { scen };
@@ -406,8 +405,8 @@ impl App {
             return;
         }
         if self.newgame.as_ref().map_or(false, |n| n.page == 3) {
-            if online::in_rect((180, 174, 69, 42), p) { self.newgame_keys(&[Key::Enter]); }
-            else if online::in_rect((289, 173, 71, 44), p) { self.newgame = None; }
+            if online::in_rect(self.leave_btns()[0], p) { self.newgame_keys(&[Key::Enter]); }
+            else if online::in_rect(self.leave_btns()[1], p) { self.newgame = None; }
             return;
         }
         if self.newgame.as_ref().map_or(false, |n| n.page == 1) {
@@ -507,7 +506,7 @@ pub fn draw_new_game(app: &App, cv: &mut Canvas) {
     if n.page == 1 { draw_combos(app, cv, n); if n.sub == 7 { draw_sub7(app, cv, n); } return; }
     if n.page == 4 || n.page == 5 { draw_name(app, cv, n); return; }
     if n.page == 6 || n.page == 7 { draw_shareware(app, cv, n); return; }
-    if n.page == 3 { online::message_box(app, cv, "Leave Current Game?", &[], &[("OK", 1), ("NO", 2)]); }
+    if n.page == 3 { online::message_box(app, cv, "Leave Current Game?", &app.leave_lines(), &[("OK", 1), ("NO", 2)]); }
 }
 
 // "Ten Commercial (non shareware) Games": the game combinations, measured on the original
@@ -858,12 +857,34 @@ const SC_GLYPH: [[u8; 16]; 24] = [
     [0x00, 0x00, 0xC6, 0xC6, 0xC6, 0xC6, 0xD6, 0xD6, 0xD6, 0xFE, 0xEE, 0x6C, 0x00, 0x00, 0x00, 0x00],
     [0x00, 0x00, 0xC6, 0xC6, 0x6C, 0x7C, 0x38, 0x38, 0x7C, 0x6C, 0xC6, 0xC6, 0x00, 0x00, 0x00, 0x00],
 ];
-fn draw_scenario_dialog(app: &App, cv: &mut Canvas, n: &NewGame) {
+/// The scenarios of the game folder's CAPFLAG2.SCE (none without the file).
+pub fn load_scenarios(dir: &str) -> Vec<ctf_rules::scenario::Scenario> {
+    std::fs::read_dir(dir).ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.file_name().map_or(false, |f| f.to_string_lossy().eq_ignore_ascii_case("capflag2.sce"))))
+        .and_then(|p| std::fs::read(p).ok()).and_then(|b| ctf_rules::scenario::parse(&b)).unwrap_or_default()
+}
+/// The scenario after a step of `d`, around at the ends (numbers from 1).
+pub fn scen_step(now: usize, d: i32, total: usize) -> usize { ((now.max(1) as i32 - 1 + d).rem_euclid(total.max(1) as i32) + 1) as usize }
+pub fn scen_key(k: Key) -> i32 { match k { Key::N | Key::Down => 1, Key::P | Key::Up => -1, Key::T | Key::PageDown => 10, Key::V | Key::PageUp => -10, _ => 0 } }
+pub fn scen_click(p: (i32, i32)) -> i32 { [(SC_NEXT, 1), (SC_PREV, -1), (SC_NEXT10, 10), (SC_PREV10, -10)].iter().find(|b| online::in_rect(b.0, p)).map_or(0, |b| b.1) }
+/// The online game's picker has a None button beside OK (13 people a side with rolled skills).
+pub const SC_ON_OK: (i32, i32, i32, i32) = (162, 370, 71, 44);
+pub const SC_ON_NONE: (i32, i32, i32, i32) = (243, 370, 71, 44);
+fn draw_scenario_dialog(app: &App, cv: &mut Canvas, n: &NewGame) { draw_scenario(app, cv, &n.scenarios, n.scen, None) }
+pub fn draw_scenario(app: &App, cv: &mut Canvas, scenarios: &[ctf_rules::scenario::Scenario], scen: usize, online: Option<&str>) {
+    let none = online.is_some();
     let (red, blue, maroon, black) = (0xFF_FF_00_00u32, 0xFF_00_00_FFu32, online::MAROON, 0xFF_00_00_00u32);
     online::dialog_ex(app, cv, 10, 37, 461, 409, "Select Scenario To Use", (0, 1));
     cv.rect(30, 85, 421, 341, online::PINK); online::bevel(cv, 30, 85, 421, 341, false);
-    let Some(sc) = n.scenarios.get(n.scen.max(1) - 1) else { return };
-    app.atlas.gtext(cv, 200, 100, &format!("Scenario #{}", n.scen.max(1)), maroon);
+    let Some(sc) = scenarios.get(scen.max(1) - 1) else { return };
+    match online {
+        None => app.atlas.gtext(cv, 200, 100, &format!("Scenario #{}", scen.max(1)), maroon),
+        // online: the number can be typed
+        Some(typed) => {
+            app.atlas.gtext(cv, 175, 100, "Scenario #", maroon);
+            cv.rect(256, 94, 48, 24, online::PINK); online::bevel(cv, 256, 94, 48, 24, false);
+            app.atlas.gtext(cv, 264, 100, typed, black); online::caret(cv, 265 + app.atlas.text_width(typed), 100);
+        }
+    }
     let pts = |v: u8| [33u32, 66, 100][(v as usize).min(2)];
     // left side red (side 0), right side blue (side 1)
     let mut sums = [[0u32; 4]; 2];
@@ -895,9 +916,11 @@ fn draw_scenario_dialog(app: &App, cv: &mut Canvas, n: &NewGame) {
     for (r, l, lx, ux, uw) in [(SC_NEXT, "Next", 21, 222, 0), (SC_PREV, "Prev", 21, 222, 8), (SC_NEXT10, "Next 10", 12, 236, 0), (SC_PREV10, "Prev 10", 12, 234, 8)] {
         online::button_ex(app, cv, r, l, 0, false, Some((lx, 4))); cv.rect(ux, r.1 + 17, uw, 1, maroon);
     }
-    online::button_ex(app, cv, SC_OK, "", 0, false, None);
-    app.atlas.blit_rect(cv, 11, 283, 31, 32, SC_OK.0 + 6, SC_OK.1 + 6, online::PINK);
-    app.atlas.gtext(cv, SC_OK.0 + 36, SC_OK.1 + 15, "OK", maroon);
+    let ok = if none { SC_ON_OK } else { SC_OK };
+    online::button_ex(app, cv, ok, "", 0, false, None);
+    app.atlas.blit_rect(cv, 11, 283, 31, 32, ok.0 + 6, ok.1 + 6, online::PINK);
+    app.atlas.gtext(cv, ok.0 + 36, ok.1 + 15, "OK", maroon);
+    if none { online::button(app, cv, SC_ON_NONE, "None", 0, false); }
 }
 
 const NM_OK: (i32, i32, i32, i32) = (152, 262, 69, 42);

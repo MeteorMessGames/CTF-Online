@@ -157,7 +157,7 @@ fn default_settings(map_name: &str, capture_pct: [u16; 2], move_pct: [u16; 2]) -
     s[7..9].copy_from_slice(&capture_pct[0].to_le_bytes());
     s[9..11].copy_from_slice(&capture_pct[1].to_le_bytes());
     s[11..15].copy_from_slice(&[6, 0, 6, 0]);
-    let n = map_name.len().min(19);
+    let n = map_name.len().min(15); // (+30 is the scenario)
     s[15..15 + n].copy_from_slice(&map_name.as_bytes()[..n]);
     s[34..46].copy_from_slice(&[1, 0, 1, 0, 100, 0, 100, 0, 1, 0, 1, 0]);
     s[38..40].copy_from_slice(&move_pct[0].to_le_bytes());
@@ -377,7 +377,7 @@ fn parse_core_impl(data: &[u8], strict: bool) -> Result<Core, Error> {
     let rest = &data[r.p.min(data.len())..];
     if strict && rest.len() != 75 { return Err(Error::Truncated); }
     let settings = settings_block(rest)?;
-    let name = &settings[15..];
+    let name = &settings[15..30];
     let n = name.iter().position(|&c| c == 0).unwrap_or(name.len());
     let info = Info { version, side, team_names: [t0.name(), t1.name()], map_name: String::from_utf8_lossy(&name[..n]).into_owned() };
     Ok(Core { info, globals, f0bf, persons, mid, settings })

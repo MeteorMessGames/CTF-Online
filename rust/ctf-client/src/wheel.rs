@@ -13,6 +13,7 @@ impl App {
         if let Some(h) = self.help.as_mut() { h.wheel(dy); return; }
         if let Some(n) = self.newgame.as_mut() { if self.popup.is_none() { n.wheel(dy); } return; }
         if self.mode == Mode::Online {
+            if self.ui.screen == online::Screen::NewGame && self.ui.prev.is_none() && self.ui.scen_ask.is_none() { self.cycle_map(dy < 0); }
             if self.ui.screen == online::Screen::Chat { self.chat_scroll(dy * 3); }
             if matches!(self.ui.screen, online::Screen::Lobby | online::Screen::Browse | online::Screen::Friends) {
                 let k = if dy > 0 { Key::Up } else { Key::Down };

@@ -225,8 +225,7 @@ impl App {
                     // the online list on the screen follows
                     if self.mode == Mode::Online && self.ui.screen == online::Screen::Lobby && self.ui.busy.is_none() {
                         let at = self.ui.games.get(self.ui.sel).map(|g| g.id);
-                        self.ui.sel = at.and_then(|id| games.iter().position(|g| g.id == id)).unwrap_or(0);
-                        self.ui.games = games; self.alerts.news.saw(&w);
+                        self.ui.games = games; self.draft_row(); self.ui.sel = at.and_then(|id| self.ui.games.iter().position(|g| g.id == id)).unwrap_or(0); self.alerts.news.saw(&w);
                         if std::mem::take(&mut self.alerts.ring) { self.sfx(sound::Sfx::Intro); }
                     }
                     self.alerts_save();

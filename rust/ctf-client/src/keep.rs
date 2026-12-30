@@ -42,7 +42,46 @@ fn merge(server: (Vec<u8>, Vec<u8>), file: Option<(Vec<u8>, Vec<u8>)>) -> (Vec<u
     }
 }
 
+/// A new online game until the server has it: all that its opening turn goes on from, written at every move like the turns above.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Draft {
+    /// the invited player (empty: an open game)
+    pub opp: String,
+    pub placement: bool, pub sw: bool, pub scen: usize, pub map: String, pub seed: u32, pub options: String,
+    pub terrain: Vec<u8>, pub start: Vec<u8>, pub actions: Vec<u8>,
+    /// the finished turn (empty while it is played)
+    pub bytes: Vec<u8>,
+}
+impl Draft {
+    fn path(user: &str) -> String { format!("{}/.config/ctf-remake-new-{}.txt", home_dir(), user.to_lowercase().bytes().map(|b| format!("{b:02x}")).collect::<String>()) }
+    fn text(&self) -> String {
+        let b = |v: &[u8]| STANDARD.encode(v);
+        format!("opp={}\nplacement={}\nsw={}\nscen={}\nmap={}\nseed={}\noptions={}\nterrain={}\nstart={}\nactions={}\nbytes={}\nend=1\n", self.opp, self.placement as u8, self.sw as u8, self.scen, self.map, self.seed, self.options, b(&self.terrain), b(&self.start), b(&self.actions), b(&self.bytes))
+    }
+    fn parse(t: &str) -> Option<Draft> {
+        let get = |k: &str| t.lines().find_map(|l| l.strip_prefix(k).and_then(|l| l.strip_prefix('='))); let b = |k: &str| STANDARD.decode(get(k)?).ok();
+        if get("end")? != "1" { return None; }
+        Some(Draft { opp: get("opp")?.into(), placement: get("placement")? == "1", sw: get("sw")? == "1", scen: get("scen")?.parse().ok()?, map: get("map")?.into(), seed: get("seed")?.parse().ok()?, options: get("options")?.into(),
+            terrain: b("terrain")?, start: b("start")?, actions: b("actions")?, bytes: b("bytes")? })
+    }
+    pub fn read(user: &str) -> Option<Draft> { Draft::parse(&std::fs::read_to_string(Draft::path(user)).ok()?) }
+    /// (written beside the old one and then put in its place: a crash leaves one of the two whole)
+    pub fn write(&self, user: &str) {
+        let _ = std::fs::create_dir_all(format!("{}/.config", home_dir())); let p = Draft::path(user); let new = format!("{p}.new");
+        if std::fs::write(&new, self.text()).is_ok() { let _ = std::fs::rename(&new, &p); }
+    }
+    pub fn forget(user: &str) { let _ = std::fs::remove_file(Draft::path(user)); }
+}
+
 impl App {
+    /// The opening turn of a new online game: every move into its file.
+    fn draft_tick(&mut self) {
+        if !matches!(self.online, Some(online::Online::New { .. })) { return; }
+        let acts = ctf_verify::encode_actions(&self.actions);
+        let Some(d) = self.ui.draft.as_mut() else { return };
+        if d.bytes.is_empty() && self.start_snapshot.as_ref() == Some(&d.start) && d.actions != acts { d.actions = acts; d.write(&self.ui.name); }
+    }
+
     /// The moves to go on from for a game that was just fetched: (arranged board or empty, actions). Starts keeping the turn.
     pub fn keep_open(&mut self, id: i64, turn: i64, seed: u32, server: (Vec<u8>, Vec<u8>)) -> (Vec<u8>, Vec<ctf_verify::Action>) {
         self.keep = Some(Keep::new(id, turn, seed, server.1.len() / 3, !server.0.is_empty()));
@@ -52,6 +91,7 @@ impl App {
 
     /// Every frame, before the picture is drawn: file and send what is new.
     pub fn keep_tick(&mut self) {
+        self.draft_tick();
         if self.keep.is_none() || self.placing.is_some() { return; }
         let Some(online::Online::Game { id }) = self.online else { return };
         let have = self.actions.len();
@@ -127,6 +167,12 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_new_game_reads_back() {
+        let d = Draft { opp: "ann".into(), placement: true, sw: false, scen: 5, map: "BADLAND1.MAP".into(), seed: 77, options: "rules=5;scen=5".into(), terrain: vec![20, 99], start: vec![1, 2], actions: vec![0, 1, 2], bytes: vec![] };
+        assert_eq!(Draft::parse(&d.text()), Some(d.clone()));
+        let t = d.text(); assert_eq!(Draft::parse(&t[..t.len() - 6]), None); // (cut off)
+    }
     #[test]
     fn the_file_only_adds_to_the_servers_moves() {
         let s = |a: &[u8]| (vec![], a.to_vec());
