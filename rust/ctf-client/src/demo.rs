@@ -203,6 +203,8 @@ impl App {
         if let Some(d) = self.demo.as_mut() { d.ais = [Some(ai::Ai::new(0, p0, def[0])), Some(ai::Ai::new(1, p1, def[1]))]; d.phase = Phase::Move; }
     }
 
+    /// The demo has a question on the screen; its panel behind only looks like buttons.
+    pub fn demo_asks(&self) -> bool { self.demo.as_ref().map_or(false, |d| d.phase == Phase::AskSlow || d.ask_stop) }
     /// Keys / clicks while the demo is up. Returns true when it consumed them.
     pub fn demo_input(&mut self, keys: &[Key], click: Option<(i32, i32)>) -> bool {
         let Some(d) = self.demo.as_mut() else { return false };

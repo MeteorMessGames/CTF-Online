@@ -125,9 +125,9 @@ impl App {
     /// The turn went on somewhere else (or the login ended): the board here is not the real one any more.
     fn keep_lost(&mut self, e: &str) {
         let gone = e.contains("token");
-        self.keep = None; self.online = None; self.actions.clear(); self.start_snapshot = None; self.hold = None; self.auto = false; self.confirm = None; self.popup = None; self.move_dlg = false;
+        self.keep = None; self.online = None; self.base = None; self.actions.clear(); self.start_snapshot = None; self.hold = None; self.auto = false; self.confirm = None; self.popup = None; self.move_dlg = false;
         self.mode = Mode::Online; self.ui.back = Mode::Pass;
-        if gone { self.ui.logged_out(); } else { self.ui.screen = online::Screen::Lobby; self.refresh_games(); self.ui.notice = Some("This turn went on from another computer.  Open the game again.".into()); }
+        if gone { self.ui.logged_out(); } else { self.ui.screen = online::Screen::Lobby; self.refresh_games(); if !e.contains("game is over") { self.ui.notice = Some("This turn went on from another computer.  Open the game again.".into()); } }
     }
 
     /// Moves wait while the server does not answer; says so. (Otherwise a pulled cable would give the moves back.)

@@ -19,17 +19,17 @@
 
 <img src="docs/screenshots/modern-view.png" alt="The wide picture with a yellow frame around the part that Classic shows">
 
-The yellow frame is what Classic shows. **Picture Size: Wide** fills a wide screen without stretching. Black ground is still unexplored.
+The yellow frame is what Classic shows. **Picture Size: Wide** fills a wide screen without stretching.
 
 ### Move with one click
 
 <table>
 <tr><th width="50%">Classic</th><th width="50%">Modern</th></tr>
-<tr><td><img src="docs/screenshots/classic-move.png" alt="Pick a way of moving, then steer step by step."></td><td><img src="docs/screenshots/modern-move.png" alt="Point at a spot to see the way and its cost. One click walks it."></td></tr>
-<tr><td>Pick a way of moving, then steer step by step.</td><td>Point at a spot to see the way and its cost. One click walks it.</td></tr>
+<tr><td><img src="docs/screenshots/classic-move.png" alt="Pick a way of moving, then steer step by step."></td><td><img src="docs/screenshots/modern-move.png" alt="Point at a spot: dots show the cheapest way, a label its exact cost."></td></tr>
+<tr><td>Pick a way of moving, then steer step by step.</td><td>Point at a spot to see the cheapest way and its exact cost. One click walks it.</td></tr>
 </table>
 
-<p align="center"><img src="docs/screenshots/modern-walk.gif" alt="A person walks along the dotted way after one click"></p>
+<p align="center"><img src="docs/screenshots/modern-walk.gif" alt="The pointer moves over the field, the dotted way and its cost follow, and after one click the person walks around the river"></p>
 
 ### End your turn
 
@@ -58,11 +58,24 @@ Use one, both or neither.
 ## New in both styles
 
 <table>
-<tr><td width="50%"><img src="docs/screenshots/online-games.png" alt="Your Online Games: a list of games and whose turn it is"></td><td width="50%"><img src="docs/screenshots/chat.png" alt="A chat with an opponent"></td></tr>
+<tr><td width="50%"><img src="docs/screenshots/online-games.png" alt="Your Online Games: a list of games and whose turn it is, with a Rematch button"></td><td width="50%"><img src="docs/screenshots/chat.png" alt="A chat with an opponent"></td></tr>
 <tr><td><b>Online games.</b> Invite a friend or post an open game. Take your turn when it suits you.</td><td><b>Friends and chat.</b> See who is online, and talk to your friends and your opponents.</td></tr>
-<tr><td><img src="docs/screenshots/alert.png" alt="A banner over the board: Ann invites you to a game"></td><td><img src="docs/screenshots/map-builder.png" alt="The Map Builder with a river, a path and woods"></td></tr>
+<tr><td><img src="docs/screenshots/alert.png" alt="A banner over the board: Ann invites you to a game"></td><td><img src="docs/screenshots/map-builder.png" alt="The Map Builder with a new path and the tool buttons under the map"></td></tr>
 <tr><td><b>Alerts.</b> A banner tells you about your turn, a message or an invitation.</td><td><b>Map Builder.</b> The original editor, inside the game. Your own maps can be played online.</td></tr>
 </table>
+
+### More for online play
+
+<table>
+<tr><td width="50%"><img src="docs/screenshots/player-stats.png" alt="Player Stats of Bob: matches, numbers on the field, you against Bob, latest matches"></td><td width="50%"><img src="docs/screenshots/match-history.png" alt="Match History of Bob: date, opponent, map, turns and result"></td></tr>
+<tr><td><b>Player stats.</b> Click a name to see wins, captures and how you do against each other.</td><td><b>Match history.</b> Every finished online match, with its rules and numbers.</td></tr>
+<tr><td><img src="docs/screenshots/rematch.png" alt="You WON the game, with OK and Rematch"></td><td><img src="docs/screenshots/online-scenario.png" alt="Carol invites you to a game: the rules and the whole map, with Play and Decline"></td></tr>
+<tr><td><b>Rematch.</b> Same opponent, map and rules, one click after the game.</td><td><b>Know before you play.</b> See the rules, the scenario and the map before you accept.</td></tr>
+</table>
+
+- **Resign** a match you don't want to finish. It counts as a loss.
+- **Claim the win** when your opponent has not moved for 14 days.
+- **Download this map** keeps a map from an online game.
 
 Also: display filters with a CRT look, fullscreen, and signed updates from inside the game.
 

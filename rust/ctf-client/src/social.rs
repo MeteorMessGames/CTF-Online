@@ -104,7 +104,7 @@ impl Social {
     pub fn unread(&self, name: &str) -> i64 { self.unread_all().find(|u| u.0 == name).map_or(0, |u| u.1) }
     /// A friend, or an opponent of a match that is not long over.
     pub fn can_chat(&self, name: &str) -> bool { self.is_friend(name) || self.foes.iter().any(|f| f.name == name) }
-    fn is_friend(&self, name: &str) -> bool { self.friends.iter().any(|f| f.name == name) }
+    pub fn is_friend(&self, name: &str) -> bool { self.friends.iter().any(|f| f.name == name) }
     pub fn now(&mut self) { self.now = true; }
     /// The number on the Friends button: unread messages and requests.
     pub fn count(&self) -> i64 { self.incoming.len() as i64 + self.friends.iter().map(|f| f.unread).sum::<i64>() }
@@ -157,6 +157,11 @@ fn day_name(at: i64, now: i64) -> String {
     let (a, n, y) = (local(at), local(now), local(now - 86400));
     if (a.0, a.1) == (n.0, n.1) { "Today".into() } else if (a.0, a.1) == (y.0, y.1) { "Yesterday".into() }
     else { let m = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][a.2.clamp(0, 11) as usize]; if a.0 == n.0 { format!("{m} {}", a.3) } else { format!("{m} {}, {}", a.3, a.0) } }
+}
+/// "28 Dec 2026", or without the year.
+pub fn day(at: i64, year: bool) -> String {
+    let t = local(at); let m = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][t.2.clamp(0, 11) as usize];
+    if year { format!("{} {m} {}", t.3, t.0) } else { format!("{} {m}", t.3) }
 }
 fn now_unix() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) }
 
@@ -226,7 +231,7 @@ pub fn draw_friends(app: &App, cv: &mut Canvas) {
         let more = if s.incoming.len() > 1 { format!(" (+{})", s.incoming.len() - 1) } else { String::new() };
         let (mut n, mut t) = (n.clone(), String::new());
         loop { let cut = t.is_empty(); if cut { t = format!("{n} wants to be your friend{more}"); } if a.text_width(&t) <= ACCEPT.0 - x - 34 || n.pop().is_none() { break; } t = format!("{n}.. wants to be your friend{more}"); }
-        a.gtext(cv, x + 26, y + 36, &t, BLUE);
+        a.gtext(cv, x + 26, y + 36, &t, BLUE); stats::name_at(app, cv, x + 26, y + 36, &n, &s.incoming[0], None, BLUE);
         online::button(app, cv, ACCEPT, "Accept", 0, online::in_rect(ACCEPT, app.mpos)); online::button(app, cv, DECLINE, "Decline", 0, online::in_rect(DECLINE, app.mpos));
         groove(cv, y + 62);
     }
@@ -238,8 +243,9 @@ pub fn draw_friends(app: &App, cv: &mut Canvas) {
             let c = if sel { PINK } else if f.state == "offline" { GREY } else { BLACK };
             dot(cv, x + 10, ry + 5, &f.state);
             a.gtext(cv, x + 26, ry + 2, &f.name, c); a.gtext(cv, x + 186, ry + 2, &status(f), c);
+            stats::name_at(app, cv, x + 26, ry + 2, &f.name, &f.name, Some(k), c);
             if f.unread > 0 { a.gtext(cv, x + 330, ry + 2, &format!("{} new", f.unread), if sel { PINK } else { rgb(200, 0, 0) }); }
-        } else if let Some(n) = s.name_at(k) { let c = if sel { PINK } else { GREY }; a.gtext(cv, x + 26, ry + 2, n, c); a.gtext(cv, x + 186, ry + 2, "Request sent", c); }
+        } else if let Some(n) = s.name_at(k) { let c = if sel { PINK } else { GREY }; a.gtext(cv, x + 26, ry + 2, n, c); stats::name_at(app, cv, x + 26, ry + 2, n, n, Some(k), c); a.gtext(cv, x + 186, ry + 2, "Request sent", c); }
     }
     if s.rows() == 0 { a.gtext(cv, x + 10, y0 + 1, if s.missing { "The server does not know friends yet." } else if !s.loaded { "Loading..." } else { "No friends yet. Add friend asks a player by name." }, BLACK); }
     a.gtext(cv, 104, 368, &format!("You are shown as: {}   (V changes it)", if s.hidden { "Offline" } else { "Online" }), MAROON);
@@ -306,6 +312,7 @@ pub fn draw_chat(app: &App, cv: &mut Canvas) {
     let Some(c) = &app.social.chat else { return }; let a = &app.atlas; let (x, y, w, h) = TALK;
     let right = |cv: &mut Canvas, x: i32, y: i32, t: &str, col: u32| a.gtext(cv, x - a.text_width(t), y, t, col);
     online::dialog_ex(app, cv, 90, 40, 460, 400, &format!("Chat with {}", c.with), (0, 1));
+    stats::name_at(app, cv, 90 + (459 - a.text_width(&format!("Chat with {}", c.with))) / 2 + a.text_width("Chat with "), 47, &c.with, &c.with, None, MAROON);
     if let Some(f) = app.social.friends.iter().find(|f| f.name == c.with) {
         dot(cv, 104, 81, &f.state);
         a.gtext(cv, 120, 78, &match f.state.as_str() { "online" => format!("{} is online", f.name), "idle" => format!("{} is idle, {}", f.name, ago(f.secs)), _ if f.secs == 0 => format!("{} is offline", f.name), _ => format!("{} is offline, {}", f.name, ago(f.secs)) }, MAROON);
@@ -376,7 +383,7 @@ impl App {
             else if g.status == "active" && g.turn_no <= 1 && !g.your_turn { format!("You can chat after {foe}'s first turn") } else { format!("The chat with {foe} is closed") };
     }
     /// New Online Game with the friend's name in it; Cancel comes back here.
-    fn invite(&mut self, name: String) { self.open_new(self.ui.screen, false); if self.ui.screen == Screen::NewGame { self.ui.opp = name; } }
+    pub fn invite(&mut self, name: String) { self.open_new(self.ui.screen, false); if self.ui.screen == Screen::NewGame { self.ui.opp = name; } }
     pub fn friend_act(&mut self, what: &'static str, act: &'static str, name: String) {
         let c = self.ui.client.clone();
         // the answer comes within a moment: the box with `what` stays long enough to be read
@@ -559,6 +566,8 @@ mod tests {
     fn f(name: &str, state: &str, unread: i64, last_id: i64) -> Friend { Friend { name: name.into(), state: state.into(), secs: 0, unread, last_id, last: "hi".into() } }
     fn r(friends: Vec<Friend>, incoming: &[&str]) -> Roster { Roster { friends, foes: vec![], incoming: incoming.iter().map(|s| s.to_string()).collect(), outgoing: vec!["sam".into()], hidden: false, chat: None } }
     fn m(id: i64) -> Msg { Msg { id, mine: id % 2 == 0, text: String::new(), at: 0 } }
+    #[test]
+    fn dates() { assert_eq!(day(1798632000, true), "30 Dec 2026"); assert_eq!(day(1781524800, false), "15 Jun"); } // (noon in London)
     #[test]
     fn the_list_keeps_its_selection_and_puts_those_here_first() {
         let mut s = Social::default(); s.take(r(vec![f("ann", "offline", 0, 0), f("bob", "idle", 0, 0), f("cy", "online", 0, 0)], &[]));

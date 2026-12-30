@@ -185,6 +185,7 @@ impl App {
     pub fn leaves_unfinished(&self) -> bool { self.title.is_none() && self.ai.is_some() && self.online.is_none() && self.demo.is_none() && self.mode == Mode::Play && self.g.winner.is_none() }
     pub fn to_title(&mut self) { self.mode = Mode::Pass; self.title = load_title(&self.dir); self.tmenu = Some(titlemenu::TitleMenu::new()); self.open_file_menu_quiet(); }
     pub fn leave_on(&mut self, to: Leaving) {
+        self.ended = None;
         match to {
             // back to the title picture; Exit there ends the program (moves of an online turn are kept, see keep.rs)
             Leaving::Exit => {

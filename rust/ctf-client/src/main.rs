@@ -41,6 +41,7 @@ mod replaytest;
 mod update;
 mod addrseal;
 mod mapedit; mod keep; mod alerts; mod social;
+mod stats;
 use online::{Online, OnlineUi};
 use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 
@@ -343,6 +344,10 @@ struct App {
     map_dir: Option<String>,
     /// a message box waiting for OK: (title, lines)
     popup: Option<(String, Vec<String>)>,
+    /// an online game that has ended on this board (Rematch is offered)
+    ended: Option<online::Ended>,
+    /// this press was on a button and has sounded
+    btn_tone: bool,
     menu: Option<usize>,
     /// the open drop-down is the File menu (Alt+F) rather than the Capture menu (Alt+C)
     menu_id: u8,
@@ -676,15 +681,15 @@ impl App {
     /// After the win box: "Look At Other Side?", the end-of-game review, then the score table.
     fn eog_keys(&mut self, keys: &[Key]) {
         for k in keys { match (self.eog, k) {
-            (1, Key::Enter | Key::O) => { self.eog = 2; self.won_fill = None; self.eog_show(); }
+            (1, Key::Enter | Key::O) => { self.sfx(sound::Sfx::Click); self.eog = 2; self.won_fill = None; self.eog_show(); }
             // NO skips the review and goes straight to the name entry; the original keeps the flag-pattern fill behind it (seen live)
-            (1, Key::Escape | Key::N) => { self.eog = 3; self.scores_ui = self.held_scores.take(); }
+            (1, Key::Escape | Key::N) => { self.sfx(sound::Sfx::Click); self.eog = 3; self.scores_ui = self.held_scores.take(); }
             // the review loop (0x17B06): Return shows the whole map (it closes again with Return or any other key), the arrows scroll 8 squares,
             // E, O, V and Esc leave; every other key (Space too) does nothing
             (2, _) if self.gmap => self.gmap = false,
             (2, Key::Enter) => self.gmap = true,
             (2, Key::I) => self.name_under_pointer(),
-            (2, Key::Escape | Key::E | Key::O | Key::V) => { self.gmap = false; self.eog_finish(4) }
+            (2, Key::Escape | Key::E | Key::O | Key::V) => { self.sfx(sound::Sfx::Click); self.gmap = false; self.eog_finish(4) }
             (2, Key::Up | Key::NumPad8) => self.scroll.0 = (self.scroll.0 - 8).max(-1),
             (2, Key::Down | Key::NumPad2) => self.scroll.0 = (self.scroll.0 + 8).min(ROWS - self.view.0),
             (2, Key::Left | Key::NumPad4) => self.scroll.1 = (self.scroll.1 - 8).max(0),
@@ -705,6 +710,7 @@ impl App {
     fn eog_click(&mut self, p: (i32, i32)) {
         match self.eog {
             1 => { let r = online::box_geometry(2, 2).4; if online::in_rect(r[0], p) { self.eog_keys(&[Key::Enter]); } else if online::in_rect(r[1], p) { self.eog_keys(&[Key::Escape]); } }
+            2 if self.ended.is_some() && online::in_rect(online::REVIEW_AGAIN, p) => self.rematch_here(),
             2 => if online::in_rect((520, 205, 72, 45), p) { self.eog_keys(&[Key::E]); },
             _ => {}
         }
@@ -722,6 +728,8 @@ impl App {
         for v in self.explored[side].iter_mut() { *v = true; }
         self.scroll = (self.mid_row(self.won_view.0), self.mid_col(self.won_view.1));
     }
+    /// The box on screen is the one that ends an online game.
+    fn end_box(&self) -> bool { self.mode == Mode::Won && self.ended.is_some() && self.eog == 0 && self.popup.is_some() }
     /// The score table after a game has closed. The original goes back to its title picture with the File menu open (0x1029A: the game-over
     /// word DS:PERS52.8 leads to 0x22AAD and 0x18C83 with 'F'). A won online game sends its last turn, which is what tells the server and the opponent.
     fn leave_finished_game(&mut self) {
@@ -729,6 +737,7 @@ impl App {
         if let Some(e) = self.eog_keep.take() { self.explored[side] = e; }
         self.eog = 0; self.won_fill = None; self.gmap = false;
         if let Some(l) = self.leaving.take() { self.leave_on(l); return; }
+        let ended = self.ended.take(); if ended.map_or(false, |e| e.lost) { self.after_loss(); return; }
         if self.online.is_some() { self.end_turn(); return; }
         self.anim = None; self.cap_show = None; self.step_anim = None; self.pending_slide = None; self.panel_hold = None; self.hold = None;
         self.ai = None; self.mode = Mode::Pass; self.viewer_log.clear(); self.ghosts = vec![None; 50];
@@ -1144,6 +1153,7 @@ impl App {
 
     fn playback_cancel(&mut self) {
         self.pb_trail.clear(); self.pb_cap = None; self.pb_focus = None;
+        if let Some(e) = self.ended.clone().filter(|e| e.lost) { self.ghosts = vec![None; 50]; self.loss_shown(e.id); return; }
         self.ghosts = vec![None; 50]; self.mode = Mode::Play; self.msg(turn_text(self.side()));
         // what the turn change had still to say (jail arrivals, people back from capture ...) comes after the playback
         if self.demo.is_none() { self.learn_turn_start(); if let Some(p) = self.after_pass.take() { self.popup = Some(p); } }
@@ -1241,7 +1251,7 @@ impl App {
         let bank = std::fs::read(crate::gamefiles::exe_path(&self.dir)).ok().and_then(|e| lzexe::unpack(&e).ok()).and_then(|m| sound::Bank::from_module(&gamefiles::with_full_sound_layout(m)));
         let (mode, vol) = (self.opts.sound, self.opts.volume); self.sound = bank.map(|b| { let mut p = sound::Player::new(b); p.set_mode(mode); p.set_volume(vol); p });
     }
-    pub fn sfx(&mut self, s: sound::Sfx) { if self.mute { return; } self.init_sound(); if let Some(p) = &self.sound { p.play(s); } }
+    pub fn sfx(&mut self, s: sound::Sfx) { if self.btn_tone && matches!(s, sound::Sfx::Click) { return; } if self.mute { return; } if std::env::var_os("CTF_SFXLOG").is_some() { eprintln!("sfx {}", if matches!(s, sound::Sfx::Click) { "click" } else { "other" }); } self.init_sound(); if let Some(p) = &self.sound { p.play(s); } }
     pub fn open_sound(&mut self) { self.sound_dlg = Some(self.opts.sound as usize); }
     pub fn set_sound_mode(&mut self, m: u8) {
         self.opts.sound = m; let _ = self.opts.save();
@@ -1428,7 +1438,7 @@ impl App {
             Event::NoPoints { .. } => self.msg("No movement points left"),
             Event::FlagCaptured { side, result } => {
                 match result {
-                    FlagResult::Win => { self.sfx(sound::Sfx::Tune); let human = self.ai.as_ref().map(|a| 1 - a.side).or(self.online.as_ref().map(|_| side as usize)); self.game_over(side as usize, human, "You WON the game!", &["You captured the flag!"]); }
+                    FlagResult::Win => { self.sfx(sound::Sfx::Tune); let human = self.ai.as_ref().map(|a| 1 - a.side).or(self.online.as_ref().map(|_| side as usize)); self.game_over(side as usize, human, "You WON the game!", &["You captured the flag!"]); if let Some(online::Online::Game { id }) = self.online { self.ended = Some(online::Ended { id, lost: false }); } }
                     FlagResult::MoreNeeded { remaining } if self.g.opts.rules >= 2 => {
                         // original (file 0x22BB5..0x22E0A): the view fills with the captured flag, then message 440 names who comes back and when
                         self.sfx(sound::Sfx::Tune);
@@ -1867,6 +1877,10 @@ impl App {
     }
     /// Whether a box or dialog in the middle of the picture has the mouse.
     fn boxed(&self) -> bool { self.dialog_up() || self.mode == Mode::Pass || (self.mode == Mode::Won && self.eog == 1) }
+    /// The pointer is on Rematch in the review; it works with the whole map open too, OK does not (as in the original).
+    fn again_under(&self, p: (i32, i32)) -> bool { self.mode == Mode::Won && self.eog == 2 && self.ended.is_some() && online::in_rect(online::REVIEW_AGAIN, p) }
+    /// Under the whole map of the original controls and beside a box: the buttons of the panel beside it do nothing until it is answered.
+    fn board_box(&self) -> bool { self.mapedit.is_none() && self.title.is_none() && self.mode != Mode::Online && (self.popup.is_some() || self.confirm.is_some() || self.letter_ask || self.pb_ask != 0 || self.end_ask || self.demo_asks() || (self.mode == Mode::Won && self.eog == 1) || (self.gmap && !self.vision_on && !(self.opts.modern && self.mode == Mode::Won))) }
     fn dialog_up(&self) -> bool {
         self.popup.is_some() || self.confirm.is_some() || self.letter_ask || self.pb_ask != 0 || self.end_ask || self.opts_dlg.is_some() || self.sound_dlg.is_some() || self.vision_dlg.is_some()
             || self.settings_dlg || self.help.is_some() || self.newgame.is_some() || self.scores_ui.is_some() || self.picker.is_some() || self.folder_ask.is_some() || self.update.is_some() || self.demo.is_some()
@@ -2254,6 +2268,7 @@ fn draw_eog_panel(app: &App, cv: &mut Canvas) {
     online::button_ex(app, cv, (522, 207, 69, 42), "OK", 1, true, Some((35, 14)));
     let d = (app.mdown && online::in_rect((522, 207, 69, 42), app.mpos)) as i32;
     cv.rect(556, 235 + d, 8, 1, rgb(170, 138, 0));
+    if app.ended.is_some() { online::button(app, cv, online::REVIEW_AGAIN, "Rematch", 0, online::in_rect(online::REVIEW_AGAIN, app.mpos)); }
     let (p1, p2, found) = app.eog_stats;
     let yel = rgb(255, 255, 0); let pc = |cv: &mut Canvas, y: i32, p: i32, rest: &str| { a.gtext(cv, 491, y, &format!("{p}%"), yel); a.gtext(cv, if p == 100 { 531 } else { 520 }, y, rest, maroon); };
     pc(cv, 340, p1, "of opponents"); a.gtext(cv, 490, 355, "side explored by you.", maroon);
@@ -2462,7 +2477,7 @@ fn draw_boxes(app: &App, cv: &mut Canvas, wide: bool) {
     if !wide { draw_move_box(app, cv); }
     if app.letter_ask && app.popup.is_none() { if let Some(l) = app.etext.msg(10042) { callout_frame(app, cv, &l[0]); } }
     draw_callout(app, cv);
-    if let Some((t, l)) = &app.popup { online::message_box(app, cv, t, l, &[("OK", 1)]); if let Some((co, ct)) = &app.popup_co { if ct == t { callout::draw(cv, *co); if matches!(*co, 319 | 505 | 506 | 507) { app.atlas.sprite(cv, app.fam(app.side()), 210, 132); } } } }
+    if let Some((t, l)) = &app.popup { if app.end_box() { online::end_box(app, cv, t, l); } else { online::message_box(app, cv, t, l, &[("OK", 1)]); } if let Some((co, ct)) = &app.popup_co { if ct == t { callout::draw(cv, *co); if matches!(*co, 319 | 505 | 506 | 507) { app.atlas.sprite(cv, app.fam(app.side()), 210, 132); } } } }
     if app.end_ask { menu::draw_end_ask(app, cv); }
     if app.pb_ask != 0 { online::message_box(app, cv, &app.etext.msg(if app.pb_ask == 1 { 10003 } else { 10001 }).and_then(|v| v.into_iter().next()).unwrap_or_default(), &[], &[("OK", 1), ("NO", 2)]); }
     options::draw_options(app, cv); sound::draw_sound_dialog(app, cv); if !wide { vision::draw_panel_text(app, cv); } vision::draw_dialog(app, cv);
@@ -2719,7 +2734,7 @@ fn main() {
     let (opts0, opts_err) = options::Opts::load_checked_in(dir);
     let save_name = if lower.ends_with(".md2") || lower.ends_with(".sv2") { std::path::Path::new(&map).file_stem().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default() } else { String::new() };
     let mut app = App { view: (VIEW, VIEW), fp: (-1, -1), pic: (W as i32, H as i32), edge: (0, 0), auto: false, route_now: None, route_key: Default::default(), tip_at: Default::default(), way: None, bumped: Default::default(), auto_seen: vec![], walk_since: std::time::Instant::now(), last_pick: None, picked: false, mapedit: None, cap_show: None, end_offered: false, gm_mouse: None, leaving: None, name_of: std::array::from_fn(|i| i as u8), eog_keep: None, update: None, upd: update::UpdNet::new(), save_name, g: game, explored, flag_seen, sel: first, scroll: (0, 0), msgs: vec![], mode: Mode::Pass,
-        keep: None, mute: false, alerts: Default::default(), social: Default::default(), rng: Lcg(seed ^ 0x9e37), ai_seed: None, whistles: 0, whistle_at: None, ai_pref: 0, ai_step_ok: true, ai_forced_capture: false, ai_mp0: None, ai_mem2: Default::default(), ai_mem: Default::default(), confirm: None, folder_ask: None, file_dirs: [None, None, None], map_dir: None, popup: None, menu: None, menu_id: 1, bar_hold: None, alt: false, demo: None, sys: None, sys_info: sysmenu::Info::default(), sys_req: None, sys_drag: false, quit: false, picker: None, opts: opts0, opts_dlg: None, sound_dlg: None, vision_dlg: None, vision_pick: None, vision_cells: None, vision_on: false, settings_dlg: false, actions: vec![], start_snapshot: None, cheat: false, help: None, newgame: None, ng_prefs: None, ng_sw: (false, true), pb_ask: 0, placing: None, scores_ui: None, scenario_idx: 0, after_pass: None, ai: None, ai_playback: false, gmap: false, ln: Default::default(), etext: exetext::Texts::load(&dir), popup_co: None, learn_queue: vec![], last_stance: (usize::MAX, 0), sound: None, anim: None, step_anim: None, pending_slide: None, flip_col: false, anim_pop: None, anim_rumble: 0, anim_frames: 40, hold: None, tmenu: None, title: if std::env::var_os("CTF_NOTITLE").is_some() || std::env::var_os("CTF_AITRACE").is_some() { None } else { load_title(&dir) }, last_seen: [vec![None; 50], vec![None; 50]], spotted: vec![], frame: 0, end_ask: false, letter_ask: false, move_dlg: false, gm_frame: None, gm_info: false, won_fill: None, flag_queue: vec![], after_more: vec![], panel_hold: None, held_scores: None, eog: 0, won_view: (0, 0), eog_stats: (0, 0, false), mpos: (-1, -1), mdown: false, mtile: std::cell::Cell::new((0, 0)), msg_at: std::cell::Cell::new((0, std::time::Instant::now())), palette: palette(), atlas, base, views, map_name, dir: dir.clone(), player_name: String::new(),
+        ended: None, btn_tone: false, keep: None, mute: false, alerts: Default::default(), social: Default::default(), rng: Lcg(seed ^ 0x9e37), ai_seed: None, whistles: 0, whistle_at: None, ai_pref: 0, ai_step_ok: true, ai_forced_capture: false, ai_mp0: None, ai_mem2: Default::default(), ai_mem: Default::default(), confirm: None, folder_ask: None, file_dirs: [None, None, None], map_dir: None, popup: None, menu: None, menu_id: 1, bar_hold: None, alt: false, demo: None, sys: None, sys_info: sysmenu::Info::default(), sys_req: None, sys_drag: false, quit: false, picker: None, opts: opts0, opts_dlg: None, sound_dlg: None, vision_dlg: None, vision_pick: None, vision_cells: None, vision_on: false, settings_dlg: false, actions: vec![], start_snapshot: None, cheat: false, help: None, newgame: None, ng_prefs: None, ng_sw: (false, true), pb_ask: 0, placing: None, scores_ui: None, scenario_idx: 0, after_pass: None, ai: None, ai_playback: false, gmap: false, ln: Default::default(), etext: exetext::Texts::load(&dir), popup_co: None, learn_queue: vec![], last_stance: (usize::MAX, 0), sound: None, anim: None, step_anim: None, pending_slide: None, flip_col: false, anim_pop: None, anim_rumble: 0, anim_frames: 40, hold: None, tmenu: None, title: if std::env::var_os("CTF_NOTITLE").is_some() || std::env::var_os("CTF_AITRACE").is_some() { None } else { load_title(&dir) }, last_seen: [vec![None; 50], vec![None; 50]], spotted: vec![], frame: 0, end_ask: false, letter_ask: false, move_dlg: false, gm_frame: None, gm_info: false, won_fill: None, flag_queue: vec![], after_more: vec![], panel_hold: None, held_scores: None, eog: 0, won_view: (0, 0), eog_stats: (0, 0, false), mpos: (-1, -1), mdown: false, mtile: std::cell::Cell::new((0, 0)), msg_at: std::cell::Cell::new((0, std::time::Instant::now())), palette: palette(), atlas, base, views, map_name, dir: dir.clone(), player_name: String::new(),
         facing: vec![true; 2 * PER_SIDE], log: vec![], pending: vec![], log_truth: None, started: vec![false; 2 * PER_SIDE], log_open: false, move_kind: 0, move_pending: None, warned: vec![false; 2 * PER_SIDE], pb_freed: false, pb_boxes: vec![], startup_boxes: vec![], boot_box: false, startup_up: false, pending_step: None, prisoner_done: false, callout_box: None, defer_end_turn: false, defer_run: false, defer_start: None, callout_since: std::time::Instant::now(), show_callouts: false, start_go: false,
         pb_btn: None, pb_bar: false, pb_last: None, pb_trail: vec![], pb_cap: None, pb_mark: 0, pb_focus: None,
         viewer_log: vec![], play_next: 0, jail_seen: [false; 2], pb_announced: None, pb_run: false, walk_ev: None, pb_resume: false, sel_count: 0, ghosts: vec![None; 50], pre_turn, turn, ui: OnlineUi::load(), online: None };
@@ -2939,6 +2954,8 @@ fn main() {
         return;
     }
     if std::env::var_os("CTF_UPDATETEST").is_some() { update::selftest(&app.ui.client.base); return; }
+    if std::env::var_os("CTF_STATTEST").is_some() { stats::stat_test(&mut app); return; }
+    if std::env::var_os("CTF_AGAINTEST").is_some() { online::again_test(&mut app); return; }
     if std::env::var_os("CTF_MAPTEST").is_some() { replaytest::maps(&mut app); return; }
     if std::env::var_os("CTF_WAYTEST").is_some() { replaytest::ways(&mut app); return; }
     if std::env::var_os("CTF_DEMOPICS").is_some() { replaytest::demo_pics(&mut app); return; }
@@ -3170,17 +3187,22 @@ fn main() {
         LATCH.with(|l| l.set(None));
         // a press in a menu or box first shows on what it hits (row lit, button down), then acts
         let press = held(&window, locked, MouseButton::Left);
-        if press && !tap_was && app.callout_box.is_none() && app.cap_show.is_none() && app.taps() {
+        app.btn_tone = false;
+        let taps = app.taps();
+        if press && !tap_was && app.callout_box.is_none() && app.cap_show.is_none() && !app.boot_box && (app.demo.is_none() || app.demo_asks()) {
             if let (Some(at), Some(p)) = (window.get_mouse_pos(MouseMode::Discard), pointer(&window, &settings, &mut app)) {
                 let crt = fit(&window, &settings, &mut app, &mut cv);
                 online::set_tap(Some(if app.banner_at().is_some() { app.fp } else { app.update.as_ref().map_or(p, |_| app.update_pointer(p)) }));
                 for _ in 0..2 { draw(&app, &mut cv, settings.filter, settings.integer_scale); } // (the first round finds out whether a button is hit)
-                online::set_tap(None);
+                let hit = online::btn_hit() && !(p.0 >= 480 && app.board_box() && !app.again_under(p)); online::set_tap(None);
+                if hit { app.sfx(sound::Sfx::Click); app.btn_tone = true; } // all buttons sound here, once
+                if taps {
                 let t0 = std::time::Instant::now();
                 screen.show(&mut window, &crt, &cv, |w, h| sysmenu::part(w, h, app.opts.fullscreen, settings.res));
                 std::thread::sleep(std::time::Duration::from_millis(TAP_MS).saturating_sub(t0.elapsed()));
                 keys.extend(window.get_keys_pressed(KeyRepeat::No)); { let (active, down) = (window.is_active(), window.get_keys()); lost_keys(active, &down, &mut keys); }
                 LATCH.with(|l| l.set(Some(at)));
+                }
             }
         }
         tap_was = press;
@@ -3552,13 +3574,13 @@ fn main() {
                 if let Some((sx, sy)) = pointer(&window, &settings, &mut app) { app.online_click(sx as i32, sy as i32); if app.mode != Mode::Online { swallow = true; } }
             }
         }
-        if down && !mouse_was_down && (app.mode == Mode::Online || ((app.mode == Mode::Play || help_open || app.title.is_some()) && (app.picker.is_some() || app.scores_ui.is_some() || app.newgame.is_some() || app.help.is_some() || app.settings_dlg || app.opts_dlg.is_some() || app.sound_dlg.is_some() || app.vision_dlg.is_some() || app.end_ask))) { app.sfx(sound::Sfx::Click); } // buttons click like the game's popups
+        if down && !mouse_was_down && (app.mode == Mode::Online || (app.mode == Mode::Won && app.scores_ui.is_some() && app.popup.is_none()) || ((app.mode == Mode::Play || help_open || app.title.is_some()) && (app.picker.is_some() || app.scores_ui.is_some() || app.newgame.is_some() || app.help.is_some() || app.settings_dlg || app.opts_dlg.is_some() || app.sound_dlg.is_some() || app.vision_dlg.is_some() || app.end_ask))) { app.sfx(sound::Sfx::Click); } // buttons click like the game's popups
         if app.demo.is_some() {}
         else if app.mode != Mode::Online && app.help.is_some() { if down && !mouse_was_down && help_open { app.help_click(app.mpos); } }
         else if app.picker.is_some() { if down && !mouse_was_down { app.picker_click(app.mpos); } }
-        else if app.mode == Mode::Won && app.popup.is_some() { if down && !mouse_was_down { let n = app.popup.as_ref().map_or(0, |p| p.1.len()); if online::in_rect(online::box_geometry(n, 1).4[0], app.mpos) { app.popup = None; app.sfx(sound::Sfx::Click); } } }
+        else if app.mode == Mode::Won && app.popup.is_some() { if down && !mouse_was_down { let n = app.popup.as_ref().map_or(0, |p| p.1.len()); if app.end_box() { if online::in_rect(online::again_rect(n), app.mpos) { app.rematch_here(); } else if online::in_rect(online::box_geometry(n, 2).4[0], app.mpos) { app.popup = None; app.sfx(sound::Sfx::Click); } } else if online::in_rect(online::box_geometry(n, 1).4[0], app.mpos) { app.popup = None; app.sfx(sound::Sfx::Click); } } }
         else if app.mode == Mode::Won && app.popup.is_none() && (app.eog == 1 || app.eog == 2) {
-            if app.gmap && !app.opts.modern { if down && !mouse_was_down { app.gm_info = !app.gm_info; } else if held(&window, locked, MouseButton::Right) && !right_was_down { app.gmap_close(); } }
+            if app.gmap && !app.opts.modern && !app.again_under(app.mpos) { if down && !mouse_was_down { app.gm_info = !app.gm_info; } else if held(&window, locked, MouseButton::Right) && !right_was_down { app.gmap_close(); } }
             else if down && !mouse_was_down { app.eog_click(app.mpos); }
             // the review (0x17B06): a right click shows the whole map, or closes it
             else if app.eog == 2 && held(&window, locked, MouseButton::Right) && !right_was_down { app.gmap = !app.gmap; }

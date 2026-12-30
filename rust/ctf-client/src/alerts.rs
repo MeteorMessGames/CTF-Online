@@ -199,6 +199,12 @@ impl App {
         let t = self.alerts.news.to_text(&self.ui.name);
         if std::fs::read_to_string(path()).ok().as_deref() != Some(&t) { let _ = std::fs::create_dir_all(format!("{}/.config", home_dir())); let _ = std::fs::write(path(), t); }
     }
+    /// For self-tests: one background look at the list, now.
+    pub fn alerts_look(&mut self) {
+        self.alerts_tick(true); self.alerts.next = Instant::now(); let mut asked = false;
+        for _ in 0..500 { self.alerts_tick(true); if self.alerts.rx.is_some() { asked = true; } else if asked { return; } std::thread::sleep(Duration::from_millis(10)); }
+        panic!("the background check did not answer");
+    }
     /// Once a frame. `front`: the game's window is the one in use. Gives the text of a desktop notification to show.
     pub fn alerts_tick(&mut self, front: bool) -> Option<String> {
         let mut note = None;
@@ -225,7 +231,7 @@ impl App {
                     // the online list on the screen follows
                     if self.mode == Mode::Online && self.ui.screen == online::Screen::Lobby && self.ui.busy.is_none() {
                         let at = self.ui.games.get(self.ui.sel).map(|g| g.id);
-                        self.ui.games = games; self.draft_row(); self.ui.sel = at.and_then(|id| self.ui.games.iter().position(|g| g.id == id)).unwrap_or(0); self.alerts.news.saw(&w);
+                        let mut games = games; self.drop_ended(&mut games); self.ui.games = games; self.draft_row(); self.tell_ends(); self.ui.sel = at.and_then(|id| self.ui.games.iter().position(|g| g.id == id)).unwrap_or(0); self.alerts.news.saw(&w);
                         if std::mem::take(&mut self.alerts.ring) { self.sfx(sound::Sfx::Intro); }
                     }
                     self.alerts_save();

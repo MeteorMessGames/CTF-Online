@@ -199,7 +199,7 @@ pub(super) fn draw(app: &App, cv: &mut Canvas, e: &Editor) {
     for (k, (label, _)) in BUTTONS.iter().enumerate() {
         let r = button(k); let (x, y, w, h) = r;
         let on = TOOLS.get(k) == Some(&e.m.tool) && e.tool == Tool::Paint && e.flow.is_none();
-        let down = on || online::tapped(r);
+        online::on_btn(r); let down = on || online::tapped(r);
         let grey = k == 8 && e.m.undo.is_empty() || k == 9 && e.m.redo.is_empty();
         cv.rect(x, y, w, h, if on { online::MAROON } else { online::PINK }); online::bevel(cv, x, y, w, h, !down);
         a.gtext(cv, x + (w - a.text_width(label)) / 2 + down as i32, y + 4 + down as i32, label, if on { rgb(255, 255, 255) } else if grey { rgb(140, 120, 120) } else { online::MAROON });

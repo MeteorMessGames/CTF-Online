@@ -37,6 +37,13 @@ impl App {
         self.scores_ui = Some(ScoresUi { table, hl: None, queue, name: String::new(), cur: None, edit_t: std::time::Instant::now() });
     }
 
+    /// The offered scores go into the table under `name`, without asking.
+    pub fn keep_scores(&mut self, mut ui: ScoresUi, name: &str) {
+        if ui.queue.is_empty() { return; }
+        for mut e in std::mem::take(&mut ui.queue) { e.name = name.chars().take(NAME_MAX - 1).collect(); ui.table.insert(&e); }
+        let _ = std::fs::write(sco_path(&self.dir), ui.table.to_bytes());
+    }
+
     pub fn scores_keys(&mut self, keys: &[Key]) {
         let dir = self.dir.clone();
         let Some(ui) = self.scores_ui.as_mut() else { return };

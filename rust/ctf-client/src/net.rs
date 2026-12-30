@@ -25,6 +25,12 @@ pub struct GameSummary {
     /// an invitation this player has not answered yet
     #[serde(default)]
     pub invite: bool,
+    /// how a finished game ended: flag, resign or idle (empty: a server or a game from before)
+    #[serde(default)]
+    pub how: String,
+    /// seconds without a move (None: a server that does not know Resign and Claim win)
+    #[serde(default)]
+    pub idle: Option<i64>,
 }
 
 /// The board's turn number (one round of both sides) for the server's, which counts every turn sent. A finished game shows the last turn played.
@@ -42,6 +48,20 @@ pub struct Msg { pub id: i64, pub mine: bool, pub text: String, pub at: i64 }
 pub struct ChatNews { pub with: String, pub msgs: Vec<Msg>, pub seen: i64, pub more: bool }
 #[derive(Deserialize, Clone, Debug)]
 pub struct Roster { pub friends: Vec<Friend>, /** (none from a server before 0.9.30) */ #[serde(default)] pub foes: Vec<Foe>, pub incoming: Vec<String>, pub outgoing: Vec<String>, pub hidden: bool, pub chat: Option<ChatNews> }
+/// What a player did in a match; `seen` = percent of the other half uncovered at the end.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct Nums { pub captured: i64, pub rescued: i64, pub flags: i64, pub seen: Option<i64> }
+/// A finished match of a player: `sides` = theirs, then the opponent's.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct Match { pub id: i64, pub foe: String, pub map: String, pub turn_no: i64, pub ended: i64, pub won: bool, pub how: String, pub sides: [Nums; 2], pub blue: String, pub placement: bool, pub options: String }
+#[derive(Deserialize, Clone, Debug)]
+pub struct Matches { pub matches: Vec<Match>, pub more: bool }
+/// This player against the one looked at.
+#[derive(Deserialize, Clone, Debug)]
+pub struct Pair { pub won: i64, pub lost: i64, pub captured: i64, pub taken: i64, pub last: i64, pub last_won: bool }
+#[derive(Deserialize, Clone, Debug)]
+pub struct Player { pub name: String, pub since: i64, pub won: i64, pub lost: i64, pub streak: i64, pub best: i64, pub captured: i64, pub taken: i64, pub rescued: i64, pub flags: i64, pub seen_avg: Option<i64>, pub seen_best: Option<i64>,
+    pub you: Option<Pair>, pub matches: Vec<Match>, pub more: bool }
 /// The regular request; `chat` = friend, newest message known, newest message seen.
 #[derive(Clone, Default, Debug)]
 pub struct Ask { pub idle: bool, pub secs: u64, pub hidden: Option<bool>, pub chat: Option<(String, i64, i64)> }
@@ -163,6 +183,15 @@ impl Client {
     }
     /// Turn an invitation down (before the first turn).
     pub fn decline_game(&self, id: i64) -> Result<(), String> { self.call("POST", &format!("/games/{id}/decline"), None).map(|_| ()) }
+    /// `how`: resign or claim
+    pub fn end_game(&self, id: i64, how: &str) -> Result<GameSummary, String> { serde_json::from_value(self.call("POST", &format!("/games/{id}/{how}"), None)?).map_err(|e| format!("bad reply: {e}")) }
+    fn stats<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, String> {
+        let v = self.call("GET", path, None).map_err(|e| if e == "server said 404" { "the server does not know stats yet".into() } else { e })?;
+        serde_json::from_value(v).map_err(|e| format!("bad reply: {e}"))
+    }
+    pub fn player(&self, name: &str) -> Result<Player, String> { self.stats(&format!("/players/{name}")) }
+    /// Finished matches, newest first: the page before match `before` (0: the first). `you`: only those against this player.
+    pub fn matches(&self, name: &str, you: bool, before: i64) -> Result<Matches, String> { self.stats(&format!("/players/{name}/matches?you={you}&before={before}")) }
     pub fn social(&self, a: &Ask) -> Result<Roster, String> {
         let chat = a.chat.as_ref().map(|c| json!({"with": c.0, "after": c.1, "seen": c.2}));
         serde_json::from_value(self.call("POST", "/social", Some(json!({"idle": a.idle, "secs": a.secs, "hidden": a.hidden, "chat": chat})))?).map_err(|e| format!("bad reply: {e}"))

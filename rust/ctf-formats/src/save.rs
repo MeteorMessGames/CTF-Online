@@ -388,6 +388,17 @@ pub const fn team_offset(i: usize) -> usize {
     1 + 26 + 2 + 2 + PERSONS * PERSON_LEN + PERSONS * EXTRA_LEN + i * TEAM_LEN
 }
 
+/// What each side (index) has uncovered, from the two view layers: every square that is not black (72). No pair of the game's pair table holds
+/// a 72, so this works without it. Layer A is the view of the side the file names.
+pub fn uncovered(data: &[u8]) -> Result<[Vec<bool>; 2], Error> {
+    let side = parse_core_strict(data)?.info.side & 1;
+    let none = Table([0; 40]);
+    let (a, p) = mapcodec::decode_layer(data, team_offset(2) + 2 + OBJ_COUNT * OBJ_LEN + 32, &none)?;
+    let (b, _) = mapcodec::decode_layer(data, p, &none)?;
+    let f = |l: Vec<u8>| l.into_iter().map(|v| v != 72).collect::<Vec<_>>();
+    Ok(if side == 0 { [f(a), f(b)] } else { [f(b), f(a)] })
+}
+
 /// Zero the plaintext password field of both team records. Call only on data that passed `inspect`.
 pub fn scrub_passwords(data: &mut [u8]) {
     for i in 0..2 {

@@ -686,6 +686,7 @@ fn spinner_ex(app: &App, cv: &mut Canvas, x: i32, y: i32, val: &str, col: u32, f
     let (k, s) = (0xFF_00_00_00u32, online::SLATE);
     let ub = x + 16 + fw;
     cv.rect(x, y, 32 + fw, 16, online::PINK);
+    online::on_btn((x, y, 16, 16)); online::on_btn((ub, y, 16, 16));
     online::bevel(cv, x, y, 16, 16, true); online::bevel(cv, ub, y, 16, 16, true);
     let edge = if fw == 44 { s } else { k };
     cv.rect(x + 16, y, fw, 1, edge); cv.rect(x + 16, y + 15, fw, 1, edge);
@@ -754,7 +755,7 @@ fn draw_sub(app: &App, cv: &mut Canvas, n: &NewGame) {
 
 /// the arrow of a scroll bar button at (x, y), 16x16 (5 rows of triangle and a base line)
 pub fn arrow(cv: &mut Canvas, x: i32, y: i32, up: bool) {
-    if online::tapped((x, y, 16, 16)) { online::bevel(cv, x, y, 16, 16, false); }
+    online::on_btn((x, y, 16, 16)); if online::tapped((x, y, 16, 16)) { online::bevel(cv, x, y, 16, 16, false); }
     let (k, s) = (0xFF_00_00_00u32, online::SLATE);
     // rows of the triangle from tip to base: (slate left offset, black width)
     let tri: [(i32, i32); 5] = [(7, 0), (6, 1), (5, 3), (4, 5), (3, 7)];
