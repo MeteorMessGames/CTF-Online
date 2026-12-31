@@ -1,6 +1,6 @@
 # CTF-Online
 
-**Capture the Flag**, the 1993 DOS game by Richard Carr, remade for Windows and Linux. Play it the classic way, or switch on modern controls and a wide picture. Play friends online, one turn at a time.
+**Capture the Flag**, the 1993 DOS game by Richard Carr, remade for Windows and Linux. Play it the classic way, or switch on modern controls and a wide picture. Play friends online, one turn at a time, or practice against five FlagBots.
 
 **[Download](https://github.com/MeteorMessGames/CTF-Online/releases)** &nbsp;·&nbsp; **[Buy the original](http://www.carrsoft.com/)** &nbsp;·&nbsp; [Get started](#get-started)
 
@@ -58,11 +58,20 @@ Use one, both or neither.
 ## New in both styles
 
 <table>
-<tr><td width="50%"><img src="docs/screenshots/online-games.png" alt="Your Online Games: a list of games and whose turn it is, with a Rematch button"></td><td width="50%"><img src="docs/screenshots/chat.png" alt="A chat with an opponent"></td></tr>
+<tr><td width="50%"><img src="docs/screenshots/online-games.png" alt="Your Online Games: a list of games and whose turn it is, with FlagBots, Chat and Rematch buttons"></td><td width="50%"><img src="docs/screenshots/chat.png" alt="A chat with an opponent"></td></tr>
 <tr><td><b>Online games.</b> Invite a friend or post an open game. Take your turn when it suits you.</td><td><b>Friends and chat.</b> See who is online, and talk to your friends and your opponents.</td></tr>
 <tr><td><img src="docs/screenshots/alert.png" alt="A banner over the board: Ann invites you to a game"></td><td><img src="docs/screenshots/map-builder.png" alt="The Map Builder with a new path and the tool buttons under the map"></td></tr>
 <tr><td><b>Alerts.</b> A banner tells you about your turn, a message or an invitation.</td><td><b>Map Builder.</b> The original editor, inside the game. Your own maps can be played online.</td></tr>
 </table>
+
+### New to online play?
+
+<table>
+<tr><td width="50%"><img src="docs/screenshots/flagbots.png" alt="FlagBots: five training opponents from Easiest to Hardest, each with its own style"></td><td width="50%"><img src="docs/screenshots/online-guide.png" alt="The guide for online play: a box with a blue arrow to the Invite button"></td></tr>
+<tr><td><b>FlagBots.</b> Five training opponents, from easiest to hardest. They answer within seconds and see only what their own team sees.</td><td><b>A short guide.</b> It shows new players around the first time they log on. <b>How to play</b> brings it back.</td></tr>
+</table>
+
+Games against FlagBots do not count in your stats.
 
 ### More for online play
 
