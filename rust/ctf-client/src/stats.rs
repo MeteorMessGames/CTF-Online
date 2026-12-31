@@ -40,7 +40,7 @@ pub fn name_at(app: &App, cv: &mut Canvas, x: i32, y: i32, shown: &str, name: &s
 fn hit(p: (i32, i32)) -> Option<(String, Option<usize>)> { NAMES.with(|n| n.borrow().iter().rev().find(|s| in_rect(s.r, p)).map(|s| (s.name.clone(), s.row))) }
 
 /// `s` cut to `w` pixels.
-fn fit(app: &App, s: &str, w: i32) -> String {
+pub fn fit(app: &App, s: &str, w: i32) -> String {
     if app.atlas.text_width(s) <= w { return s.into(); }
     let mut t = s.to_string(); while t.pop().is_some() { let c = format!("{t}.."); if app.atlas.text_width(&c) <= w { return c; } } t
 }
@@ -168,6 +168,7 @@ impl App {
     /// A click on a name. The row it stands in is picked too, so that the buttons below mean this player afterwards.
     pub fn name_click(&mut self, p: (i32, i32)) -> bool {
         let Some((name, row)) = hit(p) else { return false }; if self.ui.busy.is_some() { return true; }
+        if self.ui.screen == Screen::Global && self.ui.stats.is_empty() { self.name_menu(name, p); return true; }
         if let Some(k) = row { if let Some(View::History { sel, .. }) = self.ui.stats.last_mut() { *sel = k; } else { match self.ui.screen { Screen::Lobby => self.ui.sel = k, Screen::Browse => self.ui.open_sel = k, Screen::Friends => self.social.sel = k, _ => {} } } }
         self.open_stats(&name); true
     }
@@ -218,7 +219,7 @@ impl App {
             (Do::Chat, View::Player(p)) => {
                 let n = p.name.clone(); self.ui.stats.clear(); self.ui.invite_ask = None;
                 if self.ui.screen == Screen::Chat && self.social.chat.as_ref().map_or(false, |c| c.with == n) { return; }
-                let b = if self.ui.screen == Screen::Friends { Back::Friends } else { Back::Lobby }; self.open_chat(&n, b);
+                let b = match self.ui.screen { Screen::Friends => Back::Friends, Screen::Global => Back::Global, _ => Back::Lobby }; self.open_chat(&n, b);
             }
             (Do::Invite, View::Player(p)) => { let n = p.name.clone(); self.ui.stats.clear(); self.ui.invite_ask = None; self.invite(n); }
             _ => {}

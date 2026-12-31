@@ -6,10 +6,10 @@ use crate::online::{self, Screen, MAROON, PINK, SLATE, WHITE};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-type R4 = (i32, i32, i32, i32);
-const BLACK: u32 = 0xFF_00_00_00;
-const GREY: u32 = 0xFF_80_78_78;
-const BLUE: u32 = 0xFF_00_00_FF;
+pub type R4 = (i32, i32, i32, i32);
+pub const BLACK: u32 = 0xFF_00_00_00;
+pub const GREY: u32 = 0xFF_80_78_78;
+pub const BLUE: u32 = 0xFF_00_00_FF;
 /// Time between two requests: in a chat, on the Friends screen, elsewhere.
 const EVERY: [Duration; 3] = [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(30)];
 const SLOWEST: Duration = Duration::from_secs(15 * 60);
@@ -17,7 +17,7 @@ const SLOWEST: Duration = Duration::from_secs(15 * 60);
 const IDLE: Duration = Duration::from_secs(600);
 /// A chat in full swing rings once, not at every line.
 const RING_GAP: Duration = Duration::from_secs(20);
-const MAX_TEXT: usize = 200;
+pub const MAX_TEXT: usize = 200;
 /// More than a chat ever holds: End goes to the newest message.
 const MAX_SCROLL: i32 = 100_000;
 
@@ -31,10 +31,7 @@ pub struct Chat {
     /// newest message that came with the regular requests: they ask for those after it (one sent from here may be newer)
     got: i64,
     loaded: bool,
-    pub text: String,
-    /// where the cursor stands in it, and the first letter the box shows
-    at: usize,
-    from: std::cell::Cell<usize>,
+    pub ed: Edit,
     /// messages below the last one shown (0: at the end)
     pub up: usize,
     /// on its way to the server
@@ -44,7 +41,7 @@ pub struct Chat {
 }
 /// Where Back leads from a chat: `Board` is the board or the title.
 #[derive(Clone, Copy, PartialEq)]
-pub enum Back { Friends, Lobby, Board }
+pub enum Back { Friends, Lobby, Board, Global }
 
 pub struct Social {
     pub friends: Vec<Friend>,
@@ -62,6 +59,7 @@ pub struct Social {
     /// the server is older than the friends list
     pub missing: bool,
     pub chat: Option<Chat>,
+    pub global: global::Global,
     pub sel: usize,
     /// first row of the list in view
     top: std::cell::Cell<usize>,
@@ -76,9 +74,9 @@ pub struct Social {
     /// when the last request went out
     sent: Option<Instant>,
     /// ask at once
-    now: bool,
+    pub now: bool,
     /// not before this, after failures
-    hold: Option<Instant>,
+    pub hold: Option<Instant>,
     fails: u32,
     refused: bool,
     /// last key or mouse movement
@@ -97,11 +95,11 @@ pub struct Social {
 }
 impl Default for Social {
     fn default() -> Social {
-        Social { friends: vec![], foes: vec![], incoming: vec![], outgoing: vec![], hidden: false, want_hidden: None, sent_hidden: None, loaded: false, missing: false, chat: None, sel: 0, top: Default::default(), adding: None, removing: None, blocking: false, token: None, rx: None, sent: None, now: true, hold: None, fails: 0, refused: false, active: Instant::now(), mouse: (-1, -1), later: vec![], told: vec![], read: Default::default(), acked: Default::default(), asked: None, rang: [None; 2] }
+        Social { friends: vec![], foes: vec![], incoming: vec![], outgoing: vec![], hidden: false, want_hidden: None, sent_hidden: None, loaded: false, missing: false, chat: None, global: Default::default(), sel: 0, top: Default::default(), adding: None, removing: None, blocking: false, token: None, rx: None, sent: None, now: true, hold: None, fails: 0, refused: false, active: Instant::now(), mouse: (-1, -1), later: vec![], told: vec![], read: Default::default(), acked: Default::default(), asked: None, rang: [None; 2] }
     }
 }
 
-fn got<T>(rx: &Receiver<Result<T, String>>) -> Option<Result<T, String>> { match rx.try_recv() { Ok(r) => Some(r), Err(TryRecvError::Empty) => None, Err(_) => Some(Err("worker stopped".into())) } }
+pub fn got<T>(rx: &Receiver<Result<T, String>>) -> Option<Result<T, String>> { match rx.try_recv() { Ok(r) => Some(r), Err(TryRecvError::Empty) => None, Err(_) => Some(Err("worker stopped".into())) } }
 fn ms(name: &str) -> Option<Duration> { std::env::var(name).ok().and_then(|v| v.parse().ok()).map(Duration::from_millis) }
 
 impl Social {
@@ -114,6 +112,7 @@ impl Social {
     pub fn can_chat(&self, name: &str) -> bool { self.is_friend(name) || self.foes.iter().any(|f| f.name == name) }
     pub fn is_friend(&self, name: &str) -> bool { self.friends.iter().any(|f| f.name == name) }
     pub fn now(&mut self) { self.now = true; }
+    pub fn flip_hidden(&mut self) { self.hidden = !self.hidden; self.want_hidden = Some(self.hidden); self.now = true; }
     /// The number on the Friends button: unread messages and requests.
     pub fn count(&self) -> i64 { self.incoming.len() as i64 + self.friends.iter().map(|f| f.unread).sum::<i64>() }
     fn is_later(&self, name: &str, id: i64) -> bool { self.later.iter().any(|l| l.0 == name && l.1 == id) }
@@ -137,9 +136,12 @@ impl Social {
     }
 }
 
-impl Chat {
-    /// A key in the text box (the text is plain ASCII): the cursor moves, or a letter comes or goes where it stands.
-    fn edit(&mut self, k: Key, shift: bool) {
+/// The text being written: plain ASCII, `at` = where the cursor stands, `from` = the first letter the box shows.
+#[derive(Default)]
+pub struct Edit { pub text: String, at: usize, from: std::cell::Cell<usize> }
+impl Edit {
+    /// A key: the cursor moves, or a letter comes or goes where it stands.
+    pub fn edit(&mut self, k: Key, shift: bool) {
         match k {
             Key::Left => self.at = self.at.saturating_sub(1), Key::Right => self.at = (self.at + 1).min(self.text.len()),
             Key::Home => self.at = 0, Key::End => self.at = self.text.len(),
@@ -157,7 +159,22 @@ impl Chat {
         let mut b = self.at; while b < self.text.len() && width(&self.text[a..b + 1]) <= TEXT_W { b += 1; }
         a..b
     }
-    fn new(with: &str, back: Back) -> Chat { Chat { with: with.into(), msgs: vec![], seen: 0, more: false, got: 0, loaded: false, text: String::new(), at: 0, from: Default::default(), up: 0, sending: None, older: None, back } }
+    pub fn draw(&self, app: &App, cv: &mut Canvas, x: i32, y: i32) {
+        let a = &app.atlas; let r = self.shown(&|t| a.text_width(t)); a.gtext(cv, x, y, &self.text[r.clone()], BLACK); online::caret(cv, x + 1 + a.text_width(&self.text[r.start..self.at]), y);
+    }
+    /// A click `x` pixels into the text puts the cursor there.
+    pub fn click(&mut self, width: &dyn Fn(&str) -> i32, x: i32) {
+        let r = self.shown(width); let w = |k: usize| width(&self.text[r.start..k]);
+        self.at = r.clone().chain([r.end]).min_by_key(|&k| (w(k) - x).abs()).unwrap_or(r.end); online::typed_now();
+    }
+    /// The text to send; the box is empty then.
+    pub fn take(&mut self) -> String { self.at = 0; std::mem::take(&mut self.text).trim().to_string() }
+    /// It could not be sent: back before what was typed meanwhile.
+    pub fn back(&mut self, t: String) { self.text = if self.text.is_empty() { t } else { format!("{t} {}", self.text) }; self.text.truncate(MAX_TEXT); self.at = self.text.len(); }
+}
+
+impl Chat {
+    fn new(with: &str, back: Back) -> Chat { Chat { with: with.into(), msgs: vec![], seen: 0, more: false, got: 0, loaded: false, ed: Edit::default(), up: 0, sending: None, older: None, back } }
     /// New messages; one that is here already (sent from here, or asked for twice) is not taken again.
     fn add(&mut self, new: Vec<Msg>) {
         for m in new { if let Err(k) = self.msgs.binary_search_by_key(&m.id, |x| x.id) { if self.up > 0 && k == self.msgs.len() { self.up += 1; } self.msgs.insert(k, m); } }
@@ -183,7 +200,7 @@ fn local(at: i64) -> (i32, i32, i32, i32, i32, i32) {
     unsafe { extern "C" { fn localtime_r(at: *const std::ffi::c_long, t: *mut i32) -> *mut i32; } let a = at as std::ffi::c_long; localtime_r(&a, t.as_mut_ptr()); }
     (t[5] + 1900, t[7], t[4], t[3], t[2], t[1])
 }
-fn day_name(at: i64, now: i64) -> String {
+pub fn day_name(at: i64, now: i64) -> String {
     let (a, n, y) = (local(at), local(now), local(now - 86400));
     if (a.0, a.1) == (n.0, n.1) { "Today".into() } else if (a.0, a.1) == (y.0, y.1) { "Yesterday".into() }
     else { let m = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][a.2.clamp(0, 11) as usize]; if a.0 == n.0 { format!("{m} {}", a.3) } else { format!("{m} {}, {}", a.3, a.0) } }
@@ -193,7 +210,9 @@ pub fn day(at: i64, year: bool) -> String {
     let t = local(at); let m = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][t.2.clamp(0, 11) as usize];
     if year { format!("{} {m} {}", t.3, t.0) } else { format!("{} {m}", t.3) }
 }
-fn now_unix() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) }
+/// "14:02"
+pub fn clock(at: i64) -> String { let t = local(at); format!("{:02}:{:02}", t.4, t.5) }
+pub fn now_unix() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) }
 
 fn wrap(app: &App, t: &str, w: i32) -> Vec<String> {
     let mut o = vec![String::new()];
@@ -214,7 +233,7 @@ const SHOWN_AS: R4 = (104, 366, 340, 18);
 const TALK: R4 = (104, 100, 432, 232);
 /// the box of the text being written, and how much of it holds letters
 const TEXT: R4 = (104, 342, 352, 24);
-const TEXT_W: i32 = 330;
+pub const TEXT_W: i32 = 330;
 const SEND: R4 = (466, 342, 70, 23);
 const BACK: R4 = (465, 375, 71, 44);
 const ADD_OK: R4 = (190, 260, 69, 42);
@@ -242,13 +261,13 @@ pub fn buttons(app: &App, s: Screen) -> Vec<(R4, &'static str, u8, Key)> {
         v.push((BACK, "Back", 2, Key::Escape)); v
     }
 }
-fn dot(cv: &mut Canvas, x: i32, y: i32, state: &str) {
+pub fn dot(cv: &mut Canvas, x: i32, y: i32, state: &str) {
     let c = match state { "online" => rgb(0, 170, 0), "idle" => rgb(255, 200, 0), _ => rgb(150, 140, 140) };
     for (k, w) in [5, 7, 9, 9, 9, 9, 9, 7, 5].into_iter().enumerate() { cv.rect(x + (9 - w) / 2, y + k as i32, w, 1, BLACK); }
     for (k, w) in [5, 7, 7, 7, 7, 7, 5].into_iter().enumerate() { cv.rect(x + (9 - w) / 2, y + 1 + k as i32, w, 1, c); }
 }
 fn groove(cv: &mut Canvas, y: i32) { cv.rect(LIST.0 + 2, y, LIST.2 - 4, 1, SLATE); cv.rect(LIST.0 + 2, y + 1, LIST.2 - 4, 1, WHITE); }
-fn well(cv: &mut Canvas, r: R4) { cv.rect(r.0, r.1, r.2, r.3, PINK); online::bevel(cv, r.0, r.1, r.2, r.3, false); }
+pub fn well(cv: &mut Canvas, r: R4) { cv.rect(r.0, r.1, r.2, r.3, PINK); online::bevel(cv, r.0, r.1, r.2, r.3, false); }
 /// Where the friends begin in the list and how many fit.
 fn list_place(s: &Social) -> (i32, usize) { let y = if s.incoming.is_empty() { 31 } else { 69 }; (LIST.1 + y, ((LIST.3 - y - 4) / ROW) as usize) }
 fn first_row(s: &Social) -> usize { online::scrolled(&s.top, s.sel, list_place(s).1) }
@@ -281,18 +300,22 @@ pub fn draw_friends(app: &App, cv: &mut Canvas) {
         } else if let Some(n) = s.name_at(k) { let c = if sel { PINK } else { GREY }; a.gtext(cv, x + 26, ry + 2, n, c); stats::name_at(app, cv, x + 26, ry + 2, n, n, Some(k), c); a.gtext(cv, x + 186, ry + 2, "Request sent", c); }
     }
     if s.rows() == 0 { a.gtext(cv, x + 10, y0 + 1, if s.missing { "The server does not know friends yet." } else if !s.loaded { "Loading..." } else { "No friends yet. Add friend asks a player by name." }, BLACK); }
-    a.gtext(cv, 104, 368, &format!("You are shown as: {}   (V changes it)", if s.hidden { "Offline" } else { "Online" }), MAROON);
+    a.gtext(cv, 104, 368, &format!("You are shown as: {}", if s.hidden { "Offline" } else { "Online" }), MAROON);
+}
+/// The question before a player is blocked.
+pub fn draw_block(app: &App, cv: &mut Canvas, name: &str) {
+    let a = &app.atlas;
+    online::dialog_ex(app, cv, 150, 140, 340, 178, &format!("Block {}?", name), (0, 1));
+    well(cv, (166, 182, 308, 66));
+    for (k, l) in ["No more messages, requests or invitations.", "They are not told. Your game goes on.", "Add friend undoes it."].iter().enumerate() { a.gtext(cv, 178, 191 + 16 * k as i32, l, MAROON); }
+    let no = online::in_rect(BOX_CANCEL, app.mpos);
+    online::button(app, cv, BLOCK_OK, "OK", 1, !no); online::button(app, cv, BOX_CANCEL, "Cancel", 2, no);
 }
 /// The small boxes over the Friends and Chat screens.
 pub fn draw_over(app: &App, cv: &mut Canvas) {
     let a = &app.atlas;
     if app.ui.screen == Screen::Chat {
-        let Some(c) = app.social.chat.as_ref().filter(|_| app.social.blocking) else { return };
-        online::dialog_ex(app, cv, 150, 140, 340, 178, &format!("Block {}?", c.with), (0, 1));
-        well(cv, (166, 182, 308, 66));
-        for (k, l) in ["No more messages, requests or invitations.", "They are not told. Your game goes on.", "Add friend undoes it."].iter().enumerate() { a.gtext(cv, 178, 191 + 16 * k as i32, l, MAROON); }
-        let no = online::in_rect(BOX_CANCEL, app.mpos);
-        online::button(app, cv, BLOCK_OK, "OK", 1, !no); online::button(app, cv, BOX_CANCEL, "Cancel", 2, no);
+        if let Some(c) = app.social.chat.as_ref().filter(|_| app.social.blocking) { draw_block(app, cv, &c.with); }
         return;
     }
     if let Some(name) = &app.social.adding {
@@ -367,14 +390,13 @@ pub fn draw_chat(app: &App, cv: &mut Canvas) {
         let bx = if mine { x + w - 10 - bw } else { x + 10 };
         cv.rect(bx, yy, bw, bh, if b.sending { GREY } else if mine { MAROON } else { WHITE }); cv.frame(bx, yy, bw, bh, BLACK);
         for (i, l) in b.lines.iter().enumerate() { a.gtext(cv, bx + 8, yy + 3 + 16 * i as i32, l, if mine { WHITE } else { BLACK }); }
-        if let Some(m) = b.m { let t = local(m.at); let t = format!("{:02}:{:02}", t.4, t.5); if mine { right(cv, bx - 8, yy + 4, &t, GREY) } else { a.gtext(cv, bx + bw + 8, yy + 4, &t, GREY) } }
+        if let Some(m) = b.m { let t = clock(m.at); if mine { right(cv, bx - 8, yy + 4, &t, GREY) } else { a.gtext(cv, bx + bw + 8, yy + 4, &t, GREY) } }
         yy += bh + 5;
         if !b.note.is_empty() { right(cv, x + w - 10, yy - 2, b.note, GREY); yy += 16; }
     }
     if c.msgs.is_empty() && c.sending.is_none() { a.gtext(cv, x + 10, y + 8, if c.loaded { "No messages yet." } else { "Loading..." }, GREY); }
     well(cv, TEXT);
-    let r = c.shown(&|t| a.text_width(t)); let (t, at) = (&c.text[r.clone()], &c.text[r.start..c.at]);
-    a.gtext(cv, 113, 348, t, BLACK); online::caret(cv, 114 + a.text_width(at), 348);
+    c.ed.draw(app, cv, 113, 348);
 }
 
 /// Characters of a message: those of the name boxes and the rest of the font's.
@@ -396,7 +418,7 @@ impl App {
     }
     fn close_chat(&mut self) {
         self.social.blocking = false;
-        match self.social.chat.take().map_or(Back::Friends, |c| c.back) { Back::Friends => self.open_friends(), Back::Lobby => self.ui.screen = Screen::Lobby, Back::Board => { self.ui.screen = Screen::Lobby; self.leave_online(); } }
+        match self.social.chat.take().map_or(Back::Friends, |c| c.back) { Back::Friends => self.open_friends(), Back::Lobby => self.ui.screen = Screen::Lobby, Back::Global => self.open_global(), Back::Board => { self.ui.screen = Screen::Lobby; self.leave_online(); } }
     }
     /// The opponent of the online match on the board, if the two can chat.
     pub fn board_foe(&self) -> Option<&String> { Some(&self.ui.foe).filter(|f| self.online.is_some() && self.title.is_none() && self.demo.is_none() && self.social.can_chat(f)) }
@@ -425,13 +447,14 @@ impl App {
     }
     /// The server's list, after something was done to it.
     pub fn took_roster(&mut self, r: Roster) {
+        if std::mem::take(&mut self.social.global.reload) { self.social.global.again(); self.social.now = true; }
         self.social.take(r); if self.social.chat.as_ref().map_or(false, |c| !self.social.can_chat(&c.with)) && self.mode == Mode::Online && self.ui.screen == Screen::Chat { self.close_chat(); } // (blocked from there)
         self.social.adding = None; self.social.rx = None; self.social.now = true; // (an answer still under way is older)
     }
     fn say(&mut self) {
         let c = self.ui.client.clone(); let Some(ch) = self.social.chat.as_mut() else { return };
-        if ch.sending.is_some() || ch.text.trim().is_empty() { return; }
-        let (t, with) = (std::mem::take(&mut ch.text).trim().to_string(), ch.with.clone()); ch.up = 0; ch.at = 0;
+        if ch.sending.is_some() || ch.ed.text.trim().is_empty() { return; }
+        let (t, with) = (ch.ed.take(), ch.with.clone()); ch.up = 0;
         let t2 = t.clone(); ch.sending = Some((t, net::spawn(move || c.say(&with, &t2))));
     }
     /// By messages: up (older) or down.
@@ -474,7 +497,7 @@ impl App {
                 Key::F3 => self.invite(with),
                 Key::PageUp => { let p = self.page(); self.chat_scroll(p) } Key::PageDown => { let p = self.page(); self.chat_scroll(-p) }
                 Key::Up => self.chat_scroll(1), Key::Down => self.chat_scroll(-1),
-                k => if let Some(c) = self.social.chat.as_mut() { c.edit(k, shift) }
+                k => if let Some(c) = self.social.chat.as_mut() { c.ed.edit(k, shift) }
             }
             return;
         }
@@ -502,7 +525,7 @@ impl App {
             Key::Escape => self.ui.screen = Screen::Lobby,
             Key::Up => self.social.sel = self.social.sel.saturating_sub(1),
             Key::Down => if self.social.sel + 1 < self.social.rows() { self.social.sel += 1 },
-            Key::V => { let h = !self.social.hidden; self.social.hidden = h; self.social.want_hidden = Some(h); self.social.now = true; }
+            Key::V => self.social.flip_hidden(),
             Key::A => if !self.social.missing { self.social.adding = Some(String::new()) },
             Key::Enter | Key::NumPadEnter | Key::I => if let Some(n) = sel { if !is_friend { self.ui.status = format!("{n} has not accepted yet"); } else if k == Key::I { self.invite(n) } else { self.open_chat(&n, Back::Friends) } },
             Key::R | Key::Delete => if let Some(n) = sel { self.social.removing = Some(n) },
@@ -518,10 +541,7 @@ impl App {
         if self.ui.screen == Screen::Chat {
             // a click in the text puts the cursor there
             let App { atlas: a, social, .. } = self;
-            if let Some(c) = social.chat.as_mut().filter(|_| in_rect(TEXT, p)) {
-                let r = c.shown(&|t| a.text_width(t)); let x = |k: usize| 113 + a.text_width(&c.text[r.start..k]);
-                c.at = r.clone().chain([r.end]).min_by_key(|&k| (x(k) - p.0).abs()).unwrap_or(r.end); online::typed_now();
-            }
+            if let Some(c) = social.chat.as_mut().filter(|_| in_rect(TEXT, p)) { c.ed.click(&|t| a.text_width(t), p.0 - 113); }
             return;
         }
         if self.social.incoming.first().is_some() { if in_rect(ACCEPT, p) { return self.social_keys(Key::Y, false); } if in_rect(DECLINE, p) { return self.social_keys(Key::D, false); } }
@@ -559,7 +579,7 @@ impl App {
         if let Some(c) = self.social.chat.as_mut() {
             if let Some(r) = c.sending.as_ref().and_then(|s| got(&s.1)) {
                 let t = c.sending.take().unwrap().0;
-                match r { Ok(m) => { c.add(vec![m]); c.up = 0; } Err(e) => { c.text = if c.text.is_empty() { t } else { format!("{t} {}", c.text) }; c.text.truncate(MAX_TEXT); c.at = c.text.len(); if in_chat { self.ui.status = format!("Message not sent: {e}"); } } }
+                match r { Ok(m) => { c.add(vec![m]); c.up = 0; } Err(e) => { c.ed.back(t); if in_chat { self.ui.status = format!("Message not sent: {e}"); } } }
             }
         }
         if let Some(c) = self.social.chat.as_mut() {
@@ -572,7 +592,7 @@ impl App {
                 Err(e) => { let s = &mut self.social; s.fails += 1; s.refused = e.contains("invalid token"); s.missing = e.contains("server said 404"); s.hold = Some(Instant::now() + if s.missing { SLOWEST } else { (EVERY[2] * 2u32.pow(s.fails.min(8) - 1)).min(SLOWEST).min(ms("CTF_SOCIAL_MS").map_or(SLOWEST, |m| m * 4)) }); }
                 Ok(mut r) => {
                     let asked = self.social.asked.take(); if let Some(a) = &asked { let k = self.social.acked.entry(a.0.clone()).or_insert(0); *k = a.2.max(*k); }
-                    let news = r.chat.take(); let first = !self.social.loaded;
+                    if !self.social.global.take(r.global.take()) { self.social.now = true; } let news = r.chat.take(); let first = !self.social.loaded;
                     { let s = &mut self.social; s.fails = 0; s.hold = None; if s.sent_hidden.is_some() && s.want_hidden == s.sent_hidden { s.want_hidden = None; } else if s.want_hidden.is_some() { s.now = true; } }
                     let was_friend = self.social.chat.as_ref().map_or(false, |c| self.social.is_friend(&c.with));
                     self.social.take(r);
@@ -602,12 +622,13 @@ impl App {
             let k = self.social.read.entry(n.clone()).or_insert(0);
             if id > *k { *k = id; for f in self.social.friends.iter_mut().filter(|f| f.name == n && f.last_id <= id) { f.unread = 0; } for f in self.social.foes.iter_mut().filter(|f| f.name == n && f.last_id <= id) { f.unread = 0; } }
         } }
+        self.global_tick(front || self.social.active.elapsed() < Duration::from_secs(5));
         let late = self.social.read.iter().find(|(n, id)| self.social.acked.get(*n).map_or(0, |a| *a) < **id).map(|(n, id)| (n.clone(), *id));
-        let unseen = late.is_some();
+        let unseen = late.is_some() || self.social.global.owes();
         let due = self.social.now || unseen || self.social.sent.map_or(true, |t| t.elapsed() >= self.social_every());
         if due && self.social.rx.is_none() && !self.social.refused && self.social.hold.map_or(true, |h| Instant::now() >= h) {
             let idle = self.social.active.elapsed();
-            let ask = Ask { idle: idle > ms("CTF_IDLE_MS").unwrap_or(IDLE), secs: idle.as_secs(), hidden: self.social.want_hidden, chat: self.social.chat.as_ref().filter(|_| in_chat).map(|c| (c.with.clone(), c.got, self.social.read.get(&c.with).copied().unwrap_or(0))).or(late.map(|(n, id)| (n, id, id))) };
+            let ask = Ask { idle: idle > ms("CTF_IDLE_MS").unwrap_or(IDLE), secs: idle.as_secs(), hidden: self.social.want_hidden, global: Some(self.social.global.ask(self.mode == Mode::Online && self.ui.screen == Screen::Global)), chat: self.social.chat.as_ref().filter(|_| in_chat).map(|c| (c.with.clone(), c.got, self.social.read.get(&c.with).copied().unwrap_or(0))).or(late.map(|(n, id)| (n, id, id))) };
             self.social.asked = ask.chat.clone();
             let c = self.ui.client.clone();
             self.social.sent_hidden = ask.hidden; self.social.now = false; self.social.sent = Some(Instant::now());
@@ -616,7 +637,7 @@ impl App {
         note
     }
     fn social_every(&self) -> Duration {
-        let k = if self.mode != Mode::Online || self.social.active.elapsed() > IDLE { 2 } else { match self.ui.screen { Screen::Chat => 0, Screen::Friends => 1, _ => 2 } };
+        let k = if self.mode != Mode::Online || self.social.active.elapsed() > IDLE { 2 } else { match self.ui.screen { Screen::Chat | Screen::Global => 0, Screen::Friends => 1, _ => 2 } };
         ms("CTF_SOCIAL_MS").unwrap_or(EVERY[k])
     }
 }
@@ -625,7 +646,7 @@ impl App {
 mod tests {
     use super::*;
     fn f(name: &str, state: &str, unread: i64, last_id: i64) -> Friend { Friend { name: name.into(), state: state.into(), secs: 0, unread, last_id, last: "hi".into() } }
-    fn r(friends: Vec<Friend>, incoming: &[&str]) -> Roster { Roster { friends, foes: vec![], incoming: incoming.iter().map(|s| s.to_string()).collect(), outgoing: vec!["sam".into()], hidden: false, chat: None } }
+    fn r(friends: Vec<Friend>, incoming: &[&str]) -> Roster { Roster { friends, foes: vec![], incoming: incoming.iter().map(|s| s.to_string()).collect(), outgoing: vec!["sam".into()], hidden: false, chat: None, global: None } }
     fn m(id: i64) -> Msg { Msg { id, mine: id % 2 == 0, text: String::new(), at: 0 } }
     #[test]
     fn dates() { assert_eq!(day(1798632000, true), "30 Dec 2026"); assert_eq!(day(1781524800, false), "15 Jun"); } // (noon in London)
@@ -647,7 +668,7 @@ mod tests {
     }
     #[test]
     fn the_cursor_moves_in_the_text() {
-        let mut c = Chat::new("ann", Back::Friends); let press = |c: &mut Chat, ks: &[Key]| for &k in ks { c.edit(k, false) };
+        let mut c = Edit::default(); let press = |c: &mut Edit, ks: &[Key]| for &k in ks { c.edit(k, false) };
         press(&mut c, &[Key::A, Key::B, Key::D, Key::Left, Key::C]); assert_eq!((c.text.as_str(), c.at), ("abcd", 3));
         press(&mut c, &[Key::Home, Key::Left, Key::Delete, Key::Right, Key::Backspace]); assert_eq!((c.text.as_str(), c.at), ("cd", 0));
         press(&mut c, &[Key::Backspace, Key::End, Key::Right, Key::Delete, Key::E]); assert_eq!((c.text.as_str(), c.at), ("cde", 3));

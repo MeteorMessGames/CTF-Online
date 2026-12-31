@@ -42,7 +42,7 @@ mod replaytest;
 mod update;
 mod addrseal;
 mod mapedit; mod keep; mod alerts; mod glide;
-mod social; mod guide;
+mod social; mod global; mod guide;
 mod stats;
 mod bots;
 use online::{Online, OnlineUi};

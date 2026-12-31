@@ -20,9 +20,9 @@ const STEPS: [Step; 9] = [
     Step { back: 2, title: "Join an Open Game", text: &["Pick a game and press Join.", "The box below the list shows its rules.", "It is your turn right away."],
         at: (250, 190, 336), rings: &[(145, 397, 55, 32)], arrows: &[((270, 354), (199, 382))] },
     Step { back: 0, title: "Your Turn", text: &["When it says YOUR TURN, pick the game", "and press Play.  You first see what", "your opponent did, then you move.", "", "Move within 14 days, or your opponent", "can claim the win."],
-        at: (232, 162, 340), rings: &[(455, 111, 48, 15), (106, 403, 55, 19)], arrows: &[((455, 162), (455, 129)), ((232, 340), (152, 384))] },
-    Step { back: 3, title: "Friends and Chat", text: &["Friends in the games window opens this", "list.  Press Add friend and type a name.", "Once they accept, you can chat and see", "who is online."],
-        at: (150, 170, 340), rings: &[(294, 401, 60, 20)], arrows: &[((294, 350), (294, 378))] },
+        at: (232, 162, 340), rings: &[(455, 111, 48, 15), (100, 403, 48, 19)], arrows: &[((455, 162), (455, 129)), ((232, 340), (143, 384))] },
+    Step { back: 3, title: "Friends and Chat", text: &["Friends in the games window opens this", "list.  Press Add friend and type a name.", "Once they accept, you can chat and see", "who is online.", "Global chat is open to everybody."],
+        at: (150, 154, 340), rings: &[(294, 401, 60, 20)], arrows: &[((294, 350), (294, 378))] },
     // the text of Help > Quick Start in a window of the Help's size
     Step { back: 0, title: "How to Play: Quick Start", text: &[], at: (0, 0, 0), rings: &[], arrows: &[] },
     Step { back: 0, title: "Ready to Play!", text: &["How would you like to start?", "", "How to play, below, brings this guide", "back.  Help tells you more about the", "game."],

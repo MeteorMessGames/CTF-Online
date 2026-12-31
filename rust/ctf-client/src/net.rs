@@ -2,7 +2,7 @@
 //! thread (`spawn`) so the window keeps drawing. The server stores opaque turn files; this module only moves them.
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
@@ -47,7 +47,20 @@ pub struct Msg { pub id: i64, pub mine: bool, pub text: String, pub at: i64 }
 #[derive(Deserialize, Clone, Debug)]
 pub struct ChatNews { pub with: String, pub msgs: Vec<Msg>, pub seen: i64, pub more: bool }
 #[derive(Deserialize, Clone, Debug)]
-pub struct Roster { pub friends: Vec<Friend>, /** (none from a server before 0.9.30) */ #[serde(default)] pub foes: Vec<Foe>, pub incoming: Vec<String>, pub outgoing: Vec<String>, pub hidden: bool, pub chat: Option<ChatNews> }
+pub struct Roster { pub friends: Vec<Friend>, /** (none from a server before 0.9.30) */ #[serde(default)] pub foes: Vec<Foe>, pub incoming: Vec<String>, pub outgoing: Vec<String>, pub hidden: bool, pub chat: Option<ChatNews>, /** (none from a server before 0.9.49) */ #[serde(default)] pub global: Option<GlobalNews> }
+/// A message of the global chat.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct GlobalLine { pub id: i64, pub who: String, pub mine: bool, pub text: String, pub at: i64 }
+/// A player in the global chat's list.
+#[derive(Deserialize, Clone, Debug)]
+pub struct Here { pub name: String, pub idle: bool }
+/// `gone`: messages the server's owner took out. All but `unread` is empty while the chat is not on the screen.
+#[derive(Deserialize, Clone, Debug)]
+pub struct GlobalNews { pub unread: i64, pub msgs: Vec<GlobalLine>, pub gone: Vec<i64>, pub online: Vec<Here>, pub more: bool }
+#[derive(Deserialize, Clone, Debug)]
+pub struct GlobalPage { pub msgs: Vec<GlobalLine>, pub more: bool }
+#[derive(Serialize, Clone, Default, Debug)]
+pub struct GlobalAsk { pub open: bool, pub after: i64, pub seen: i64 }
 /// What a player did in a match; `seen` = percent of the other half uncovered at the end.
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct Nums { pub captured: i64, pub rescued: i64, pub flags: i64, pub seen: Option<i64> }
@@ -67,7 +80,7 @@ pub struct Player { pub name: String, pub since: i64, pub won: i64, pub lost: i6
     pub you: Option<Pair>, pub matches: Vec<Match>, pub more: bool }
 /// The regular request; `chat` = friend, newest message known, newest message seen.
 #[derive(Clone, Default, Debug)]
-pub struct Ask { pub idle: bool, pub secs: u64, pub hidden: Option<bool>, pub chat: Option<(String, i64, i64)> }
+pub struct Ask { pub idle: bool, pub secs: u64, pub hidden: Option<bool>, pub chat: Option<(String, i64, i64)>, pub global: Option<GlobalAsk> }
 
 /// What the server needs to replay a turn: the encoded actions and, when the turn began from a board the player arranged
 /// (a new game, or the Placement option), that board as a turn file.
@@ -205,11 +218,13 @@ impl Client {
     pub fn matches(&self, name: &str, you: bool, before: i64) -> Result<Matches, String> { self.stats(&format!("/players/{name}/matches?you={you}&before={before}")) }
     pub fn social(&self, a: &Ask) -> Result<Roster, String> {
         let chat = a.chat.as_ref().map(|c| json!({"with": c.0, "after": c.1, "seen": c.2}));
-        serde_json::from_value(self.call("POST", "/social", Some(json!({"idle": a.idle, "secs": a.secs, "hidden": a.hidden, "chat": chat})))?).map_err(|e| format!("bad reply: {e}"))
+        serde_json::from_value(self.call("POST", "/social", Some(json!({"idle": a.idle, "secs": a.secs, "hidden": a.hidden, "chat": chat, "global": a.global})))?).map_err(|e| format!("bad reply: {e}"))
     }
     /// add (or accept), decline, remove, block
     pub fn friend(&self, act: &str, name: &str) -> Result<Roster, String> { serde_json::from_value(self.call("POST", "/friends", Some(json!({"act": act, "name": name})))?).map_err(|e| format!("bad reply: {e}")) }
     pub fn say(&self, to: &str, text: &str) -> Result<Msg, String> { serde_json::from_value(self.call("POST", &format!("/chat/{to}"), Some(json!({"text": text})))?).map_err(|e| format!("bad reply: {e}")) }
+    pub fn global_say(&self, text: &str) -> Result<GlobalLine, String> { serde_json::from_value(self.call("POST", "/global", Some(json!({"text": text})))?).map_err(|e| format!("bad reply: {e}")) }
+    pub fn global_older(&self, before: i64) -> Result<GlobalPage, String> { serde_json::from_value(self.call("GET", &format!("/global?before={before}"), None)?).map_err(|e| format!("bad reply: {e}")) }
     pub fn older(&self, with: &str, before: i64) -> Result<ChatNews, String> { serde_json::from_value(self.call("GET", &format!("/chat/{with}?before={before}"), None)?).map_err(|e| format!("bad reply: {e}")) }
     /// The server's FlagBots; none from a server that does not know them.
     pub fn bots(&self) -> Result<Vec<BotInfo>, String> { match self.call("GET", "/bots", None) { Ok(v) => serde_json::from_value(v).map_err(|e| format!("bad reply: {e}")), Err(e) if e == "server said 404" => Ok(vec![]), Err(e) => Err(e) } }

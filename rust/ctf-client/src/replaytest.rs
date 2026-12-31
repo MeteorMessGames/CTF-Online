@@ -275,7 +275,7 @@ fn names(app: &mut App) {
     // and with no box to type in, no letter, digit or function key does anything
     let fkeys = [Key::F1, Key::F2, Key::F3, Key::F4, Key::F5, Key::F6, Key::F7, Key::F8, Key::F9, Key::Tab, Key::Delete, Key::Space, Key::Backspace];
     app.ui.open = true; app.ui.name = "x".into();
-    for s in [Screen::Lobby, Screen::Browse, Screen::NewGame, Screen::Combos, Screen::Friends, Screen::Bots] { for &k in keys.iter().chain(&fkeys) {
+    for s in [Screen::Lobby, Screen::Browse, Screen::NewGame, Screen::Combos, Screen::Friends, Screen::Bots, Screen::Global] { for &k in keys.iter().chain(&fkeys) {
         let look = |app: &App| format!("{:?} {} {} {} {} {} {} {}", app.ui.opts.encode(), app.ui.map, app.ui.open, app.ui.placement, app.ui.status, app.ui.busy.is_some(), app.ui.prev.is_some() || app.ui.scen_ask.is_some() || app.ui.notice.is_some(), app.social.adding.is_some() || app.social.removing.is_some() || app.social.hidden);
         app.ui.screen = s; let before = look(app); app.online_typed(&[k], false);
         if app.ui.screen != s || look(app) != before { eprintln!("WAYTEST FAILED: {k:?} acts as a shortcut on an online screen"); std::process::exit(1); }
