@@ -184,7 +184,7 @@ impl App {
                 match one {
                     Some(id) if self.title.is_none() && self.mode == Mode::Play => self.picker = Some(filedlg::Dlg::LeaveFor(id)),
                     Some(id) => self.play_turn(id),
-                    None => { self.title = None; self.tmenu = None; self.menu = None; self.ui.screen = online::Screen::Lobby; self.open_online(); }
+                    None => { self.menu = None; self.ui.screen = online::Screen::Lobby; self.online_from_title(); }
                 }
                 return true;
             }

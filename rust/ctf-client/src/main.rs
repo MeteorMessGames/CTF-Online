@@ -400,6 +400,8 @@ struct App {
     gmap: bool,
     ln: learn::Ln,
     etext: exetext::Texts,
+    /// an online game by the full rules is on the board (`text_tick`)
+    full_texts: bool,
     /// callout (message number, box title) of the learn popup on screen
     popup_co: Option<(u16, String)>,
     learn_queue: Vec<learn::Item>,
@@ -412,6 +414,8 @@ struct App {
     /// local New Games keep their old look (side 0 blue); games from files/online follow the original (side 0 = red, 1 = blue)
     flip_col: bool,
     anim_pop: Option<(String, Vec<String>)>,
+    /// how a capture seen in the playback ended: heard when its burst is over, not with it
+    pb_tone: Option<sound::Sfx>,
     anim_rumble: u8,
     /// number of explosion frames drawn by the original (rand() % 40 + 20, cosmetic only)
     anim_frames: u32,
@@ -496,6 +500,8 @@ struct App {
     pb_announced: Option<usize>,
     /// modern controls: PLAY goes on by itself until it is clicked again
     pb_run: bool,
+    /// the playback of an online turn starts by itself as soon as nothing is in front of it
+    pb_auto: bool,
     /// how the last step of a mouse walk ended when it was no plain step (a rescue, a flag that must be captured again)
     walk_ev: Option<(Dir, Event)>,
     pb_resume: bool,
@@ -1114,8 +1120,8 @@ impl App {
             self.ghosts[slot] = None; self.ghosts[actor % 50] = None; // (the first sighting drawn behind the box goes)
             // the capturing person is drawn where he stands, on the ground under him (his own square, one beside the record)
             if let Some(p) = self.g.persons.get(actor) { let sp = self.base.as_ref().and_then(|b| b.persons.get(actor)).map(|q| q[17] as usize).filter(|&v| v < 20).unwrap_or_else(|| self.cell(actor)); self.pb_cap = Some((p.row, p.col, self.g.tile(p.row, p.col), sp)); }
-            self.sfx(sound::Sfx::Noise); self.sfx(sound::Sfx::Fail);
-            self.start_anim(row, col);
+            self.sfx(sound::Sfx::Noise);
+            self.start_anim(row, col); self.pb_tone = Some(sound::Sfx::Fail);
             self.msg(format!("{} was captured by {} at row {row}, col {col}", name(slot), name(actor)));
             // message 213 (0x25C9A)
             if self.demo.is_none() {
@@ -1127,7 +1133,7 @@ impl App {
             let cell = if code < 50 { if self.is_red(side) { 100 + 6 * 20 + 12 } else { 100 + 5 * 20 + 8 } } // the escapee's arms-up picture, sheet row 5 / 6
             else if r[0] < 20 { r[0] as usize } else { side * 10 + stance_of(r[0]) };
             self.ghosts[slot] = Some((row, col, cell));
-            if code < 50 { self.sfx(sound::Sfx::Noise); self.sfx(sound::Sfx::Success); }
+            if code < 50 { self.sfx(sound::Sfx::Noise); }
             if code == 0x45 && !matches!(r[0], 9 | 19) { self.sfx(sound::Sfx::Stance); } // a sighting of somebody on the spot: the stance thud
             if code < 50 { self.msg(format!("{} resisted a capture by {}", name(slot), name(actor))); } else if matches!(r[0], 9 | 19) { self.msg(format!("{} went out of sight at row {row}, col {col}", name(slot))); } else { self.msg(format!("{} {verb} to row {row}, col {col}", name(slot))); }
             if code < 50 {
@@ -1135,7 +1141,7 @@ impl App {
                 // message 105 (0x25C9A)
                 if self.demo.is_none() { self.anim_pop = Some((format!("{} ESCAPED capture!", self.name(slot)), vec![])); }
                 if let Some(p) = self.g.persons.get(actor) { let sp = self.base.as_ref().and_then(|b| b.persons.get(actor)).map(|q| q[17] as usize).filter(|&v| v < 20).unwrap_or_else(|| self.cell(actor)); self.pb_cap = Some((p.row, p.col, self.g.tile(p.row, p.col), sp)); }
-                self.start_anim(row, col);
+                self.start_anim(row, col); self.pb_tone = Some(sound::Sfx::Success);
             }
             else if let Some((or, oc)) = match code {
                 // a step's entry says which way it went, so the first one a person is seen with slides too; a question mark just appears
@@ -1556,7 +1562,7 @@ impl App {
         // the original takes the frame count from its shared rand() stream: 20 + rand() % 40 (the same in a playback, where it also moves the stream on)
         // online the stream belongs to the turn the server replays: a capture watched in the playback must not move it on
         self.anim_frames = if self.mode == Mode::Playback && self.online.is_none() { 20 + (self.rng.next() % 40) as u32 } else { 20 + (nanos / 1000) % 40 };
-        self.anim = Some((row, col, std::time::Instant::now()));
+        self.anim = Some((row, col, std::time::Instant::now())); self.pb_tone = None;
     }
     /// One explosion frame lasts delay_ticks(40 * 1 or 2 when Slow Animation is on) = 5 or 11 ticks of the 145.65 Hz timer.
     fn anim_frame_us(&self) -> u64 { let ticks: u64 = if self.opts.slow { 80 / 7 } else { 40 / 7 }; ticks * 6866 }
@@ -1837,7 +1843,7 @@ impl App {
     /// The End Turn button of the modern controls; in an online match it leaves room for Chat.
     /// The six buttons under the team list of shareware v1.4: End Turn, Map, Next, Help, Prev, Vision.
     /// Not with more than the shareware's 8 a side (a scenario can have 24): that list needs the whole panel.
-    pub fn small_team(&self) -> bool { self.etext.v14 && self.roster_count() <= 8 }
+    pub fn small_team(&self) -> bool { self.etext.sw.is_some() && self.roster_count() <= 8 }
     fn six(&self) -> bool { self.small_team() && self.mode == Mode::Play && self.placing.is_none() && self.demo.is_none() && self.title.is_none() }
     fn six_at(p: (i32, i32)) -> Option<usize> { (0..6).find(|&k| online::in_rect(SIX(k), p)) }
     fn six_act(&mut self, k: usize) {
@@ -1871,7 +1877,7 @@ impl App {
             self.learn_panels(); // the three explanations of the panel (0x2288C), with Learnmode or without
         } else if (4..146).contains(&y) && (489..631).contains(&x) {
             if self.opts.modern && self.mode == Mode::Play && self.placing.is_none() {
-                let (wr, wc) = self.small_map_at(); let (r, c) = (wr + (y - 4) / 2, wc + (x - 489) / 2);
+                let (wr, wc) = self.small_map_at(); let (r, c) = (wr + (y - 4) * self.mini() / 142, wc + (x - 489) * self.mini() / 142);
                 self.scroll = (self.mid_row(r), self.mid_col(c)); return;
             }
             // the original only explains the LOCAL MAP here (the view is moved with the GLOBAL MAP, on the right mouse button)
@@ -1879,13 +1885,15 @@ impl App {
         }
     }
 
+    /// Squares across the small map, by the chosen zoom.
+    fn mini(&self) -> i32 { options::MINI[(self.opts.mini as usize).min(options::MINI.len() - 1)] }
     /// The square at the small map's top left corner: the selected person is in the middle (in a playback the person seen last), but the map stops at the edge of the field
     /// (the original goes on and shows blue there).
     fn small_map_at(&self) -> (i32, i32) {
         let seen = if self.mode == Mode::Playback && self.demo.is_none() { self.pb_last.map(|l| (l.1, l.2)).or(self.pb_focus) } else { None };
         let q = &self.g.persons[self.sel];
         let (r, c) = seen.unwrap_or(if off_board(q) { (self.scroll.0 + self.view.0 / 2, self.scroll.1 + self.view.1 / 2) } else { (q.row, q.col) });
-        ((r - 35).clamp(0, ROWS - 71), (c - 35).clamp(0, COLS - 71))
+        let n = self.mini(); ((r - n / 2).clamp(0, ROWS - n), (c - n / 2).clamp(0, COLS - n))
     }
 
     /// The square under the pointer; None off the field.
@@ -2360,30 +2368,29 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
     cv.rect(488, 3, 144, 144, black);
     let (mx, my, mw, mh) = (489, 4, 142, 142);
     let pbm = app.mode == Mode::Playback && app.demo.is_none();
-    let (wr, wc) = app.small_map_at();
+    let (wr, wc) = app.small_map_at(); let n = app.mini(); let z = |t: i32| (t * mw).div_euclid(n); let ds = (mw / n).max(3);
     let px = |i: u8| app.atlas.pal[i as usize];
-    for ty in 0..71 { for tx in 0..71 {
-        let (r, c) = (wr + ty, wc + tx);
-        let cell: [u8; 4] = if r < 0 || c < 0 || r >= ROWS || c >= COLS { [app.atlas.water; 4] }
-            else if !app.ground(side)[(c * ROWS + r) as usize] { [0; 4] }
-            else { app.atlas.mini_pattern(app.shown_tile(r, c)) };
-        for k in 0..4 { cv.buf[(my + ty * 2 + k as i32 / 2) as usize * W + (mx + tx * 2 + k as i32 % 2) as usize] = px(cell[k]); }
+    // every square is a pattern of 2 x 2 dots: at the original's 71 squares one dot is one pixel, else the nearest one
+    for y in 0..mh { for x in 0..mw {
+        let (hy, hx) = (y * 2 * n / mh, x * 2 * n / mw); let (r, c) = (wr + hy / 2, wc + hx / 2);
+        let i = if r < 0 || c < 0 || r >= ROWS || c >= COLS { app.atlas.water } else if !app.ground(side)[(c * ROWS + r) as usize] { 0 } else { app.atlas.mini_pattern(app.shown_tile(r, c))[(hy % 2 * 2 + hx % 2) as usize] };
+        cv.buf[(my + y) as usize * W + (mx + x) as usize] = px(i);
     } }
     // the view: a white frame (the original inverts what is under it, palette index XOR 15)
-    let (bx, by) = (mx + (app.scroll.1 - wc) * 2 - 1, my + (app.scroll.0 - wr) * 2 + 1);
+    let (bx, by) = (mx + z(app.scroll.1 - wc) - 1, my + z(app.scroll.0 - wr) + 1);
     let dot = |cv: &mut Canvas, x: i32, y: i32| if x >= mx - 1 && y >= my - 1 && x < mx + mw + 1 && y < my + mh + 1 { cv.buf[y as usize * W + x as usize] = white; };
     if !app.vision_on { // (Vision Mode's small map has no frame)
-        let (fw, fh) = (app.view.1 * 2 + 2, app.view.0 * 2);
+        let (fw, fh) = (z(app.view.1) + 2, z(app.view.0));
         for x in bx..bx + fw { dot(cv, x, by); dot(cv, x, by + fh - 1); }
         for y in by + 1..by + fh - 1 { dot(cv, bx, y); dot(cv, bx + fw - 1, y); }
     }
-    let mm = |r: i32, c: i32| (mx + (c - wc) * 2, my + (r - wr) * 2);
+    let mm = |r: i32, c: i32| (mx + z(c - wc), my + z(r - wr));
     for fs in 0..2usize { let (fr, fc) = app.g.flags[fs]; if (fs == side && !pbm) || ((0..ROWS).contains(&fr) && (0..COLS).contains(&fc) && app.explored[side][(fc * ROWS + fr) as usize]) {
         let (x, y) = mm(fr, fc);
-        if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, 3.min(mx + mw - 2 - x), 3.min(my + mh - 2 - y), rgb(255, 255, 0)); }
+        if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, ds.min(mx + mw - 2 - x), ds.min(my + mh - 2 - y), rgb(255, 255, 0)); }
     } }
-    // the jails: a yellow frame of 13 x 13 px
-    for (r, c) in app.jails_on_maps(side) { let (x, y) = mm(r, c); for k in 0..13 { for (px_, py_) in [(x + k, y), (x + k, y + 12), (x, y + k), (x + 12, y + k)] { if px_ >= mx && py_ >= my && px_ < mx + mw && py_ < my + mh { cv.rect(px_, py_, 1, 1, px(14)); } } } }
+    // the jails: a yellow frame of 13 x 13 px (six squares)
+    for (r, c) in app.jails_on_maps(side) { let (x, y) = mm(r, c); let q = z(6); for k in 0..=q { for (px_, py_) in [(x + k, y), (x + k, y + q), (x, y + k), (x + q, y + k)] { if px_ >= mx && py_ >= my && px_ < mx + mw && py_ < my + mh { cv.rect(px_, py_, 1, 1, px(14)); } } } }
     let foe_c = if app.is_red(side) { rgb(0, 0, 255) } else { rgb(255, 0, 0) };
     // (playback marks the logged people in the watcher's own colour: seen on a Blue team's playback, blue; Red's not checked)
     // playback: an opponent the team once saw is marked by a hollow ring where it was last seen (the saved pair at +4/+6), unless the log shows it
@@ -2394,17 +2401,17 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
         let (x, y) = mm(lr, lc);
         if x - 1 >= mx && y - 1 >= my && x + 4 < mx + mw && y + 4 < my + mh { let red = rgb(255, 0, 0); cv.rect(x - 1, y - 1, 5, 1, red); cv.rect(x - 1, y + 3, 5, 1, red); cv.rect(x - 1, y, 1, 3, red); cv.rect(x + 3, y, 1, 3, red); }
     } } }
-    if pbm { for g in app.pb_trail.iter() { let (x, y) = mm(g.0, g.1); if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, 3.min(mx + mw - 2 - x), 3.min(my + mh - 2 - y), team_c); } }
-        for g in app.ghosts.iter().flatten().filter(|g| app.explored[side][(g.1 * ROWS + g.0) as usize]) { let (x, y) = mm(g.0, g.1); if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, 3.min(mx + mw - 2 - x), 3.min(my + mh - 2 - y), team_c); } }
-        if let Some((r, c)) = app.pb_last.map(|l| (l.1, l.2)).or(app.pb_focus) { let (x, y) = mm(r, c); if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, 3.min(mx + mw - 2 - x), 3.min(my + mh - 2 - y), white); } } }
+    if pbm { for g in app.pb_trail.iter() { let (x, y) = mm(g.0, g.1); if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, ds.min(mx + mw - 2 - x), ds.min(my + mh - 2 - y), team_c); } }
+        for g in app.ghosts.iter().flatten().filter(|g| app.explored[side][(g.1 * ROWS + g.0) as usize]) { let (x, y) = mm(g.0, g.1); if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, ds.min(mx + mw - 2 - x), ds.min(my + mh - 2 - y), team_c); } }
+        if let Some((r, c)) = app.pb_last.map(|l| (l.1, l.2)).or(app.pb_focus) { let (x, y) = mm(r, c); if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, ds.min(mx + mw - 2 - x), ds.min(my + mh - 2 - y), white); } } }
     for d in if pbm { vec![] } else if app.reviewing() { app.drawn_enemies() } else { app.visible_enemies() } { let p = &app.g.persons[d]; let (x, y) = mm(p.row, p.col);
-        if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, 3.min(mx + mw - 2 - x), 3.min(my + mh - 2 - y), foe_c); } }
+        if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, ds.min(mx + mw - 2 - x), ds.min(my + mh - 2 - y), foe_c); } }
     for i in app.mine().collect::<Vec<_>>() { let p = &app.g.persons[i];
         let Some(at) = app.pb_place(i).map_or((p.status == Status::Free).then_some((p.row, p.col)), |q| q.map(|q| (q.0, q.1))) else { continue };
         if !pbm || ((0..ROWS).contains(&at.0) && (0..COLS).contains(&at.1) && app.explored[side][(at.1 * ROWS + at.0) as usize]) {
         let (x, y) = mm(at.0, at.1);
-        if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { if pbm { for dy in 0..3.min(my + mh - 2 - y) { for dx in 0..3.min(mx + mw - 2 - x) { let i = (y + dy) as usize * W + (x + dx) as usize; // where the view frame lies under the dot the original shows grey
-            cv.buf[i] = if cv.buf[i] == rgb(130, 0, 0) { rgb(69, 81, 89) } else { team_c }; } } } else { cv.rect(x, y, 3.min(mx + mw - 2 - x), 3.min(my + mh - 2 - y), if i == app.sel { white } else { team_c }); } }
+        if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { if pbm { for dy in 0..ds.min(my + mh - 2 - y) { for dx in 0..ds.min(mx + mw - 2 - x) { let i = (y + dy) as usize * W + (x + dx) as usize; // where the view frame lies under the dot the original shows grey
+            cv.buf[i] = if cv.buf[i] == rgb(130, 0, 0) { rgb(69, 81, 89) } else { team_c }; } } } else { cv.rect(x, y, ds.min(mx + mw - 2 - x), ds.min(my + mh - 2 - y), if i == app.sel { white } else { team_c }); } }
     } }
     // person card: a sunken box (slate top/left, white bottom/right)
     cv.rect(485, 150, 151, 1, slate); cv.rect(485, 151, 150, 1, slate); cv.rect(485, 150, 2, 73, slate); cv.rect(487, 152, 147, 70, pink);
@@ -2777,7 +2784,7 @@ fn main() {
         ended: None, btn_tone: false, keep: None, mute: false, alerts: Default::default(), social: Default::default(), rng: Lcg(seed ^ 0x9e37), ai_seed: None, whistles: 0, whistle_at: None, ai_pref: 0, ai_step_ok: true, ai_forced_capture: false, ai_mp0: None, ai_mem2: Default::default(), ai_mem: Default::default(), confirm: None, folder_ask: None, file_dirs: [None, None, None], map_dir: None, popup: None, menu: None, menu_id: 1, bar_hold: None, alt: false, demo: None, sys: None, sys_info: sysmenu::Info::default(), sys_req: None, sys_drag: false, quit: false, picker: None, opts: opts0, opts_dlg: None, sound_dlg: None, vision_dlg: None, vision_pick: None, vision_cells: None, vision_on: false, settings_dlg: false, actions: vec![], start_snapshot: None, cheat: false, help: None, newgame: None, ng_prefs: None, pb_ask: 0, placing: None, scores_ui: None, scenario_idx: 0, after_pass: None, ai: None, ai_playback: false, gmap: false, ln: Default::default(), etext: exetext::Texts::load(&dir), popup_co: None, learn_queue: vec![], last_stance: (usize::MAX, 0), sound: None, anim: None, step_anim: None, pending_slide: None, flip_col: false, anim_pop: None, anim_rumble: 0, anim_frames: 40, hold: None, tmenu: None, title: if std::env::var_os("CTF_NOTITLE").is_some() || std::env::var_os("CTF_AITRACE").is_some() { None } else { load_title(&dir) }, last_seen: [vec![None; 50], vec![None; 50]], spotted: vec![], frame: 0, end_ask: false, letter_ask: false, move_dlg: false, gm_frame: None, gm_info: false, won_fill: None, flag_queue: vec![], after_more: vec![], panel_hold: None, held_scores: None, eog: 0, won_view: (0, 0), eog_stats: (0, 0, false), mpos: (-1, -1), mdown: false, mtile: std::cell::Cell::new((0, 0)), msg_at: std::cell::Cell::new((0, std::time::Instant::now())), palette: palette(), atlas, base, views, map_name, dir: dir.clone(), player_name: String::new(),
         facing: vec![true; 2 * PER_SIDE], log: vec![], pending: vec![], log_truth: None, started: vec![false; 2 * PER_SIDE], log_open: false, move_kind: 0, move_pending: None, warned: vec![false; 2 * PER_SIDE], pb_freed: false, pb_boxes: vec![], startup_boxes: vec![], boot_box: false, startup_up: false, pending_step: None, prisoner_done: false, callout_box: None, defer_end_turn: false, defer_run: false, defer_start: None, callout_since: std::time::Instant::now(), show_callouts: false, start_go: false,
         pb_btn: None, pb_bar: false, pb_last: None, pb_trail: vec![], pb_cap: None, pb_mark: 0, pb_focus: None,
-        viewer_log: vec![], play_next: 0, jail_seen: [false; 2], pb_announced: None, pb_run: false, walk_ev: None, pb_resume: false, sel_count: 0, ghosts: vec![None; 50], pre_turn, turn, ui: OnlineUi::load(), online: None };
+        viewer_log: vec![], play_next: 0, full_texts: false, pb_tone: None, jail_seen: [false; 2], pb_announced: None, pb_run: false, pb_auto: false, walk_ev: None, pb_resume: false, sel_count: 0, ghosts: vec![None; 50], pre_turn, turn, ui: OnlineUi::load(), online: None };
     if gamefiles::is_shareware(&app.dir) { app.ui.map = gamefiles::BUILTIN_MAP.to_string(); }
     app.init_from_base(lower.ends_with(".md2"));
     app.boot_box = opts_err.is_some(); // 119 / 120 (OPTIONS.FLG): the original draws them before its fonts and colours are set up, so the box is empty (see boot_box_frame)
@@ -3191,6 +3198,10 @@ fn main() {
         }
         return;
     }
+    // the server operator's file for /api/texts, from the full game in the game folder
+    if let Some(p) = std::env::var_os("CTF_TEXTDUMP") {
+        let b = exetext::Full::collect(&app.dir).and_then(|f| serde_json::to_vec(&f).ok()).expect("the full game's texts"); std::fs::write(p, b).expect("written"); return;
+    }
     if start_online { app.open_online(); } else { app.login_on_open(); }
     let mut settings = std::fs::read_to_string(settings_path()).map(|t| DisplaySettings::from_text(&t)).unwrap_or_default();
     let mut space = sysmenu::Space::now();
@@ -3414,6 +3425,7 @@ fn main() {
         // Esc opens the Esc menu while playing, F10 the File menu (in the original both open File)
         if (keys.contains(&Key::Escape) || keys.contains(&Key::F10)) && !app.letter_ask && !app.move_dlg && app.popup.is_none() && app.confirm.is_none() && app.menu.is_none() && !app.end_ask && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && app.help.is_none() && app.newgame.is_none() && !app.gmap && app.placing.is_none() && app.scores_ui.is_none() && app.mode != Mode::Playback && app.mode != Mode::Online && app.mode == Mode::Play && app.title.is_none() && app.sys.is_none() { if keys.contains(&Key::F10) { app.open_file_menu(); } else { app.open_sys(); } keys.clear(); }
         app.online_poll();
+        app.text_tick();
         app.update_poll();
         let shift = key_down(&window, Key::LeftShift) || key_down(&window, Key::RightShift);
         SHIFT.store(shift, std::sync::atomic::Ordering::Relaxed);
@@ -3468,7 +3480,8 @@ fn main() {
         if app.menu.is_some() { let ks = std::mem::take(&mut keys); app.menu_keys(&ks); }
         if app.end_ask { let ks = std::mem::take(&mut keys); app.end_ask_keys(&ks); }
         if let Some((_, _, t0)) = app.anim { let ms = t0.elapsed().as_millis(); let burst_ms = (app.anim_frames as u64 * app.anim_frame_us() / 1000) as u128; let end_ms = burst_ms + if app.cap_show.is_some() { CAP_HOLD_MS } else { 0 };
-            if ms >= burst_ms { if let Some(cs) = app.cap_show.as_mut().filter(|c| !c.sung) { cs.sung = true; let won = cs.won; if let Some(p) = &app.sound { p.stop_noise(); } app.sfx(if won { sound::Sfx::Success } else { sound::Sfx::Fail }); } }
+            if ms >= burst_ms { if let Some(t) = app.pb_tone.take() { if let Some(p) = &app.sound { p.stop_noise(); } app.sfx(t); }
+                if let Some(cs) = app.cap_show.as_mut().filter(|c| !c.sung) { cs.sung = true; let won = cs.won; if let Some(p) = &app.sound { p.stop_noise(); } app.sfx(if won { sound::Sfx::Success } else { sound::Sfx::Fail }); } }
             if ms < burst_ms && ((ms > 450 && app.anim_rumble == 0) || (ms > 1000 && app.anim_rumble == 1)) { app.anim_rumble += 1; app.sfx(sound::Sfx::Rumble); } if ms >= end_ms { app.anim_rumble = 0; app.anim = None; app.cap_show = None; if let Some(p) = &app.sound { p.stop_noise(); } if let Some((t, l)) = app.anim_pop.take() { app.popup = Some((t, l)); } } else { keys.clear(); } }
         if app.popup.is_none() && app.mode == Mode::Play && app.demo.is_none() { if app.won_fill.is_some() { app.won_fill = None; app.panel_hold = None; app.sel = app.mine().find(|&i| app.g.persons[i].status == Status::Free).unwrap_or(app.side() * PER_SIDE); app.center_on(app.sel); } if !app.flag_queue.is_empty() { let n = app.flag_queue.remove(0); app.sfx(sound::Sfx::Error); app.pop("Your flag was captured!", &["You will lose when your flag is", &format!("captured {n} more time(s)"), ""]); } }
         if app.popup.is_some() {
@@ -3483,7 +3496,7 @@ fn main() {
         // the pass box is an ordinary OK box (0x9EC2): O, Enter, Esc or a click on the button; other keys and clicks do nothing
         if app.mode == Mode::Pass && app.title.is_none() && app.help.is_none() && app.picker.is_none() { if keys.iter().any(|k| matches!(k, Key::Enter | Key::O | Key::Escape)) || held(&window, locked, MouseButton::Left) && !mouse_was_down && online::in_rect(online::box_geometry(0, 1).4[0], app.mpos) {
             if held(&window, locked, MouseButton::Left) { swallow = true; } // the click that leaves this screen must not also walk someone
-            if app.ai_playback { app.ai_playback = false; app.playback_rewind(); app.mode = Mode::Playback; if !app.viewer_log.is_empty() { app.playback_next(); } if app.viewer_log.is_empty() { app.playback_empty(); } } else { app.mode = Mode::Play; app.learn_turn_start(); if let Some(p) = app.after_pass.take() { app.popup = Some(p); } } } }
+            if app.ai_playback { app.ai_playback = false; app.playback_rewind(); app.mode = Mode::Playback; if !app.viewer_log.is_empty() { app.playback_next(); app.pb_run = app.opts.modern; pb_step = std::time::Instant::now(); pb_slid = app.step_anim.is_some(); } if app.viewer_log.is_empty() { app.playback_empty(); } } else { app.mode = Mode::Play; app.learn_turn_start(); if let Some(p) = app.after_pass.take() { app.popup = Some(p); } } } }
         else if app.mode == Mode::Online { app.online_typed(&keys, shift); }
         else if app.mode == Mode::Playback {
             for k in &keys {
@@ -3521,7 +3534,7 @@ fn main() {
                 Key::Enter | Key::M => { app.gmap = true; }
                 Key::G => { app.opts.grid = !app.opts.grid; let _ = app.opts.save(); }
                 Key::O => app.open_options(),
-                Key::S => if app.etext.v14 { app.open_sound() } else { app.open_save() },
+                Key::S => if app.etext.look().is_some() { app.open_sound() } else { app.open_save() },
                 Key::L => app.letter_ask = true,
                 Key::C => { let p = &app.g.persons[app.sel]; app.scroll = (app.mid_row(p.row), app.mid_col(p.col)); }
                 Key::I => app.name_under_pointer(),
@@ -3578,6 +3591,9 @@ fn main() {
                 app.playback_next(); pb_step = std::time::Instant::now(); pb_slid = app.step_anim.is_some();
             }
         }
+        // an online turn: its playback begins without a click (modern controls play on, the original ones show the first box as in a game on one computer)
+        if app.pb_auto && app.mode != Mode::Playback { app.pb_auto = false; }
+        if app.pb_auto && !down && !modal_now { app.pb_auto = false; if app.play_next == 0 { app.playback_next(); app.pb_run = app.opts.modern; pb_step = std::time::Instant::now(); pb_slid = app.step_anim.is_some(); } }
         // modern controls: one click on PLAY plays on by itself; every box waits for its OK, another click on PLAY or any other button stops it
         if app.pb_run {
             if app.mode != Mode::Playback || app.demo.is_some() || app.pb_ask != 0 || app.help.is_some() || app.play_next == 0 && !modal_now && !app.pb_resume { app.pb_run = false; }

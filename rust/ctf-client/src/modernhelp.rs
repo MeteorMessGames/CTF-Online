@@ -6,12 +6,65 @@ pub const TOPIC: usize = 13;
 pub fn builder_page() -> Vec<String> { BUILDER.iter().map(|s| s.to_string()).collect() }
 pub fn page() -> Vec<String> { PAGE.iter().map(|s| s.to_string()).collect() }
 
+/// The original's topics as the Help window runs through them: our section comes after the last one about the game, before the adverts, and while the
+/// modern controls are on, the topics about mouse, keys and screen end with what is different.
+pub fn weave(t: &mut Vec<Vec<String>>, on: bool) {
+    let head = |l: &Vec<String>| l.first().map_or(String::new(), |h| h.trim_start_matches('<').trim().to_lowercase());
+    if on { for l in t.iter_mut() {
+        let h = head(l); let Some(add) = ADD.iter().find(|a| h.starts_with(a.0)) else { continue };
+        while l.last().map_or(false, |s| s.trim().is_empty()) { l.pop(); }
+        l.extend(["", "~WITH MODERN CONTROLS"].iter().chain(add.1).chain(&[""]).map(|s| s.to_string()));
+    } }
+    let at = t.iter().position(|l| head(l).starts_with("commercial")).map_or(t.len().min(12), |k| k + 1);
+    let mut own = page(); own.push(String::new());
+    // ("END OF HELP TOPICS" stays the end)
+    if let Some(l) = at.checked_sub(1).and_then(|k| t.get_mut(k)) { if let Some(e) = l.iter().position(|s| s.contains("END OF HELP TOPICS")) { own.extend(l.split_off(e)); } }
+    t.insert(at, own);
+}
+/// The learn messages about the mouse, for the modern controls (the other messages hold for both).
+pub fn tip(id: u16) -> Option<&'static [&'static str]> { TIPS.iter().find(|t| t.0 == id).map(|t| t.1) }
+const TIPS: &[(u16, &[&str])] = &[
+    (501, &["How To Move A Person", "Put the mouse where you want your", "person to go.  Dots show the way, and", "the number is what it costs.  Click", "once and the person walks there.  Any", "click stops the walk."]),
+    (510, &["Short Cut", "Change a person's stance by clicking", "one of the four STANCE icons on the", "right, or press the keys 1 to 4."]),
+    (601, &["How To Select Another Person", "The person with a white square around", "them is selected.  To select another", "person, click them on the field or in", "the TEAM SECTION.  The TAB key takes", "the next one who can still move."]),
+    (606, &["LOCAL MAP", "The LOCAL MAP is centered on your", "current person.  Click it to change", "the playing area, or put the mouse at", "the edge of the screen.  The M key", "brings up the GLOBAL MAP."]),
+    (607, &["The KEY to playing this game!", "The best way of changing what the", "screen shows is the GLOBAL MAP.  Press", "the M key, or the RIGHT mouse button", "with nobody selected.  Then click", "where you want to go."]),
+];
+const ADD: &[(&str, &[&str])] = &[
+    ("quick start", &[
+        "     Click one of your people, then click where to go.  Dots",
+        "show the way and a number shows what it costs.  The End",
+        "Turn button is below the TEAM SECTION.",
+        "     Everything else is in the MODERN CONTROLS section of",
+        "this Help."]),
+    ("mouse", &[
+        "     MOVING A PERSON:  Click once and the selected person",
+        "walks there.  Hold the button down to walk only until you",
+        "let go.",
+        "     SELECTING STANCE:  Use the STANCE icons on the right.",
+        "A click on the selected person deselects.",
+        "     RIGHT BUTTON:  Deselects.  With nobody selected it",
+        "brings up the GLOBAL MAP.  Click the map to go there."]),
+    ("keyboard", &[
+        "TAB:   Select the next person who can still move",
+        "M:   Toggles the GLOBAL MAP on and off",
+        "1 to 4:   Change stance, as above"]),
+    ("misc", &[
+        "     PLAYBACK starts by itself and plays to the end.  Click",
+        "PLAY to pause, and again to go on."]),
+    ("control panel", &[
+        "     Click the LOCAL MAP to move the PLAYING AREA there.",
+        "Turn the mouse wheel over it to zoom.",
+        "     The End Turn button is below the TEAM SECTION.  The",
+        "line under it says how many people can still move."]),
+];
+
 const PAGE: &[&str] = &[
     "<                             MODERN CONTROLS",
     "",
     "     These controls are optional.  To turn them on, press",
-    "ESC and set Controls to Modern.  The rest of the Help is",
-    "about the original controls.",
+    "ESC and set Controls to Modern.  While they are on, the",
+    "other Help pages say what is different.",
     "",
     "~THE MOST EFFICIENT ROUTE",
     "     With a person selected, dots show the best way to the",
@@ -50,6 +103,8 @@ const PAGE: &[&str] = &[
     "LOCAL MAP.  With nobody selected you can also click land",
     "to center the view there.",
     "",
+    "     Turn the mouse wheel over the LOCAL MAP to zoom it.",
+    "",
     "~GLOBAL MAP",
     "     Press the right button with nobody selected, or the M",
     "key at any time.  Click the map to go there, or press the",
@@ -61,8 +116,8 @@ const PAGE: &[&str] = &[
     "line under it says how many people can still move.",
     "",
     "~WATCHING A REPLAY",
-    "     Click PLAY once and it plays on by itself.  Click it",
-    "again to pause.",
+    "     It starts by itself and plays to the end.  Click PLAY",
+    "to pause, and again to go on.",
     "",
     "~MAP BUILDER",
     "     The buttons below the map choose a tool.  A white",

@@ -34,11 +34,12 @@ const V14: &[(u16, u16, u16)] = &[
 /// A message only the shareware v1.4 has (its own data-segment offset): the Learnmode tip of turn 5 about the options and how to turn Learnmode off.
 const ONLY_V14: (u16, usize, u8) = (511, 13677, 5);
 
-/// Our own words for the texts v1.4 does not have, needed when a game by the full rules is played from a shareware folder.
+/// Our own words for texts the shareware does not have, needed when a game by the full rules is played from a shareware folder (321: v1.01 only).
 fn stand_in(id: u16) -> Option<&'static [&'static str]> {
     Some(match id {
         148 => &["%s comes back in %d turns"],
         149 => &["All the prisoners you held are free!"],
+        321 => &["This person is not on the screen", "Go to the person first (key C),", "then you can move them."],
         440 => &["Flag captured!", "Flag captures still needed to win: %d", "%s is away and", "comes back in %d turns"],
         640 => &["The other team", "%d held in your prison", "%d on the way to your prison", "%d on the way back from it", "%d free", "%d percent of their side explored"],
         _ => return None,
@@ -46,21 +47,39 @@ fn stand_in(id: u16) -> Option<&'static [&'static str]> {
 }
 
 #[derive(Clone, Default)]
-/// `v14`: the program is the shareware version 1.4
-pub struct Texts { m: Vec<u8>, pub v14: bool }
+/// `sw`: which shareware version the program is (None: the full game)
+pub struct Texts { m: Vec<u8>, pub sw: Option<crate::gamefiles::Sw>, /** the full game's texts, while an online game by its rules is played from a shareware folder */ pub full: Option<std::rc::Rc<Full>> }
+
+/// The full game's texts as the server hands them out: the Help topics, the messages by number and the strings by their place.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Full { pub topics: Vec<Vec<String>>, msgs: std::collections::BTreeMap<u16, Vec<String>>, strings: std::collections::BTreeMap<usize, String> }
+/// Where the server's texts are kept.
+pub fn kept_path() -> String { format!("{}/.config/ctf-remake-texts.dat", crate::home_dir()) }
+/// The strings of the Terrain page (data-segment offsets).
+const TERRAIN: [usize; 28] = [6094, 6126, 6141, 6176, 6213, 6221, 6230, 6238, 6250, 6262, 6278, 6314, 6351, 6360, 6366, 6377, 6384, 6390, 6401, 6416, 6452, 6489, 6496, 6506, 6511, 6521, 6529, 6536];
+impl Full {
+    pub fn parse(b: &[u8]) -> Option<Full> { serde_json::from_slice::<Full>(b).ok().filter(|f| f.topics.len() == 14 && f.topics.iter().all(|t| !t.is_empty())) }
+    /// From the full game in `dir`; nothing but the texts themselves goes into it.
+    pub fn collect(dir: &str) -> Option<Full> {
+        let t = Texts::load(dir); if t.m.is_empty() || t.sw.is_some() { return None; }
+        Some(Full { topics: crate::help::load_topics(dir)?, msgs: TABLE.iter().map(|r| Some((r.0, t.msg(r.0)?))).collect::<Option<_>>()?, strings: TERRAIN.iter().map(|&o| (o, t.at(o))).collect() })
+    }
+}
 
 impl Texts {
+    /// Whose menus and pages to show: a shareware version's, or None for the full game's.
+    pub fn look(&self) -> Option<crate::gamefiles::Sw> { self.sw.filter(|_| self.full.is_none()) }
     pub fn load(dir: &str) -> Texts {
         let m = std::fs::read(crate::gamefiles::exe_path(&dir)).ok().and_then(|e| lzexe::unpack(&e).ok()).unwrap_or_default();
-        let v14 = crate::gamefiles::is_v14(&m);
+        let sw = crate::gamefiles::sw_version(&m);
         // another shareware version has the texts at places we do not know: better none than wrong ones
-        if crate::gamefiles::is_shareware(dir) && !v14 { return Texts::default(); }
-        Texts { m, v14 }
+        if crate::gamefiles::is_shareware(dir) && sw.is_none() { return Texts::default(); }
+        Texts { m, sw, full: None }
     }
     /// Where the text that the full game has at data-segment offset `off` starts in this program.
     fn place(&self, off: usize) -> Option<usize> {
-        if !self.v14 { return Some(DS + off); }
-        V14.iter().find(|r| (r.0 as usize..=r.1 as usize).contains(&off)).map(|r| crate::gamefiles::SW_DS + off - r.2 as usize)
+        let Some(sw) = self.sw else { return Some(DS + off) };
+        V14.iter().find(|r| (r.0 as usize..=r.1 as usize).contains(&off)).and_then(|r| sw.place(crate::gamefiles::SW_DS + off - r.2 as usize))
     }
     fn str_at(&self, off: usize) -> Option<(String, usize)> {
         let s = self.m.get(off..)?;
@@ -68,11 +87,12 @@ impl Texts {
         Some((s[..n].iter().map(|&c| c as char).collect(), off + n + 1))
     }
     /// The zero-terminated string at data-segment offset `off` (empty when the program file is missing).
-    pub fn at(&self, off: usize) -> String { self.place(off).and_then(|o| self.str_at(o)).map(|s| s.0).unwrap_or_default() }
+    pub fn at(&self, off: usize) -> String { if let Some(s) = self.full.as_ref().and_then(|f| f.strings.get(&off)) { return s.clone(); } self.place(off).and_then(|o| self.str_at(o)).map(|s| s.0).unwrap_or_default() }
     /// The lines of message `id` (title first); None when the program file is missing or too small.
     pub fn msg(&self, id: u16) -> Option<Vec<String>> {
-        if self.v14 && id == ONLY_V14.0 {
-            let (mut off, mut v) = (crate::gamefiles::SW_DS + ONLY_V14.1, vec![]);
+        if let Some(l) = self.full.as_ref().and_then(|f| f.msgs.get(&id)) { return Some(l.clone()); }
+        if let (Some(sw), true) = (self.sw, id == ONLY_V14.0) {
+            let (mut off, mut v) = (sw.place(crate::gamefiles::SW_DS + ONLY_V14.1)?, vec![]);
             for _ in 0..ONLY_V14.2 { let (s, next) = self.str_at(off)?; v.push(s); off = next; }
             return Some(v);
         }
@@ -81,6 +101,16 @@ impl Texts {
         let mut v = vec![];
         for _ in 0..n { let (s, next) = self.str_at(off)?; v.push(s); off = next; }
         Some(v)
+    }
+}
+
+impl crate::App {
+    /// Once a frame: an online game by the full game's rules has the full game's texts, whatever is in the game folder.
+    pub fn text_tick(&mut self) {
+        let on = self.etext.sw.is_some() && !self.g.opts.shareware && self.title.is_none() && (self.online.is_some() || self.ended.is_some());
+        if on == self.full_texts { return; }
+        self.full_texts = on;
+        self.etext.full = if on { std::fs::read(kept_path()).ok().and_then(|b| Full::parse(&b)).map(std::rc::Rc::new) } else { None };
     }
 }
 
@@ -111,7 +141,7 @@ mod tests {
         assert_eq!(t.msg(501).unwrap()[0].len(), 20);
         // the shareware v1.4 has the same texts elsewhere
         let Ok(sw) = std::env::var("CTF_SW_DIR") else { return };
-        let s = Texts::load(&sw); assert!(s.v14);
+        let s = Texts::load(&sw); assert!(s.sw.is_some());
         assert!(t.msg(511).is_none()); let tip = s.msg(511).unwrap(); assert_eq!(tip.len(), 5); assert!(tip.concat().to_ascii_lowercase().contains("learn mode"), "{tip:?}");
         for &(id, off, _) in TABLE {
             if s.place(off as usize).is_some() { assert_eq!(s.msg(id), t.msg(id), "message {id}"); }
@@ -119,7 +149,7 @@ mod tests {
             else { assert!(matches!(id, 10004 | 10005), "message {id} is missing"); }
         }
         // the Terrain page: only the cost of crawling into heavy terrain reads differently
-        for off in [6094, 6126, 6141, 6176, 6213, 6221, 6230, 6238, 6250, 6262, 6278, 6314, 6351, 6360, 6366, 6377, 6384, 6390, 6401, 6416, 6489, 6496, 6506, 6511, 6521, 6529, 6536] { assert_eq!(s.at(off), t.at(off)); assert!(!s.at(off).is_empty()); }
+        for off in TERRAIN.into_iter().filter(|&o| o != 6452) { assert_eq!(s.at(off), t.at(off)); assert!(!s.at(off).is_empty()); }
         assert_eq!(s.at(6452).replace("10", "9"), t.at(6452));
     }
 }

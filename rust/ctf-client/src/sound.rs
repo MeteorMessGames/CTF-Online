@@ -140,14 +140,14 @@ const DX: i32 = 130; const DY: i32 = 102; const DW: i32 = 296; const DH: i32 = 2
 const OPTS: [(&str, i32); 3] = [("PC speaker", 6), ("Soundblaster compatible cards", 7), ("No sound", 7)];
 /// the shareware v1.4 names Adlib too, in a box 20 px wider
 const V14_EXTRA: i32 = 20;
-fn okb(app: &App) -> (i32, i32, i32, i32) { if app.etext.v14 { (OKB.0 + 6, OKB.1, OKB.2, OKB.3) } else { OKB } }
+fn okb(app: &App) -> (i32, i32, i32, i32) { if app.etext.sw.is_some() { (OKB.0 + 6, OKB.1, OKB.2, OKB.3) } else { OKB } }
 /// click area of option `i`: its box and text
 pub fn row(i: usize) -> (i32, i32, i32, i32) { (170, 180 + 20 * i as i32, 224, 16) }
 const OKB: (i32, i32, i32, i32) = (237, 266, 69, 42);
 
 pub fn draw_sound_dialog(app: &App, cv: &mut Canvas) {
     let Some(f) = app.sound_dlg else { return };
-    let (v14, okb) = (app.etext.v14, okb(app));
+    let (v14, okb) = (app.etext.sw.is_some(), okb(app));
     let extra = if v14 { V14_EXTRA } else { 0 };
     online::dialog(app, cv, DX, DY, DW + extra, DH, "Sound");
     online::group_box(app, cv, 155, 145, 246 + extra, 105, "Choose One");

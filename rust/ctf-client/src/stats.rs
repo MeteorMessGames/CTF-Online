@@ -12,9 +12,9 @@ const DAY: i64 = 86400;
 /// The server's time to move (its `stats::IDLE`).
 const IDLE: i64 = 14 * DAY;
 const ROWS_IN_VIEW: usize = 12;
-pub const MY_STATS: R4 = (462, 79, 74, 15);
-pub const RESIGN: R4 = (460, 342, 76, 15);
-pub const CLAIM: R4 = (376, 342, 76, 15);
+pub const MY_STATS: R4 = (502, 53, 74, 15);
+pub const RESIGN: R4 = (500, 372, 76, 15);
+pub const CLAIM: R4 = (416, 372, 76, 15);
 const BACK: R4 = (465, 375, 71, 44);
 
 pub enum View {

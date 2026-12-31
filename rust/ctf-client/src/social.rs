@@ -32,6 +32,9 @@ pub struct Chat {
     got: i64,
     loaded: bool,
     pub text: String,
+    /// where the cursor stands in it, and the first letter the box shows
+    at: usize,
+    from: std::cell::Cell<usize>,
     /// messages below the last one shown (0: at the end)
     pub up: usize,
     /// on its way to the server
@@ -127,7 +130,26 @@ impl Social {
 }
 
 impl Chat {
-    fn new(with: &str, back: Back) -> Chat { Chat { with: with.into(), msgs: vec![], seen: 0, more: false, got: 0, loaded: false, text: String::new(), up: 0, sending: None, older: None, back } }
+    /// A key in the text box (the text is plain ASCII): the cursor moves, or a letter comes or goes where it stands.
+    fn edit(&mut self, k: Key, shift: bool) {
+        match k {
+            Key::Left => self.at = self.at.saturating_sub(1), Key::Right => self.at = (self.at + 1).min(self.text.len()),
+            Key::Home => self.at = 0, Key::End => self.at = self.text.len(),
+            Key::Backspace => if self.at > 0 { self.at -= 1; self.text.remove(self.at); },
+            Key::Delete => if self.at < self.text.len() { self.text.remove(self.at); },
+            k => if let Some(t) = typed(k, shift) { if self.text.len() < MAX_TEXT { self.text.insert(self.at, t); self.at += 1; } }
+        }
+    }
+    /// The part of the text the box shows: it slides only as far as the cursor needs.
+    fn shown(&self, width: &dyn Fn(&str) -> i32) -> std::ops::Range<usize> {
+        let mut a = self.from.get().min(self.at);
+        while width(&self.text[a..self.at]) > TEXT_W { a += 1; }
+        while a > 0 && width(&self.text[a - 1..]) <= TEXT_W { a -= 1; }
+        self.from.set(a);
+        let mut b = self.at; while b < self.text.len() && width(&self.text[a..b + 1]) <= TEXT_W { b += 1; }
+        a..b
+    }
+    fn new(with: &str, back: Back) -> Chat { Chat { with: with.into(), msgs: vec![], seen: 0, more: false, got: 0, loaded: false, text: String::new(), at: 0, from: Default::default(), up: 0, sending: None, older: None, back } }
     /// New messages; one that is here already (sent from here, or asked for twice) is not taken again.
     fn add(&mut self, new: Vec<Msg>) {
         for m in new { if let Err(k) = self.msgs.binary_search_by_key(&m.id, |x| x.id) { if self.up > 0 && k == self.msgs.len() { self.up += 1; } self.msgs.insert(k, m); } }
@@ -182,6 +204,9 @@ const ACCEPT: R4 = (372, 132, 70, 23);
 const DECLINE: R4 = (450, 132, 74, 23);
 const SHOWN_AS: R4 = (104, 366, 340, 18);
 const TALK: R4 = (104, 100, 432, 232);
+/// the box of the text being written, and how much of it holds letters
+const TEXT: R4 = (104, 342, 352, 24);
+const TEXT_W: i32 = 330;
 const SEND: R4 = (466, 342, 70, 23);
 const BACK: R4 = (465, 375, 71, 44);
 const ADD_OK: R4 = (190, 260, 69, 42);
@@ -339,9 +364,9 @@ pub fn draw_chat(app: &App, cv: &mut Canvas) {
         if !b.note.is_empty() { right(cv, x + w - 10, yy - 2, b.note, GREY); yy += 16; }
     }
     if c.msgs.is_empty() && c.sending.is_none() { a.gtext(cv, x + 10, y + 8, if c.loaded { "No messages yet." } else { "Loading..." }, GREY); }
-    well(cv, (104, 342, 352, 24));
-    let mut t = c.text.clone(); while a.text_width(&t) > 330 { t.remove(0); }
-    a.gtext(cv, 113, 348, &t, BLACK); online::caret(cv, 114 + a.text_width(&t), 348);
+    well(cv, TEXT);
+    let r = c.shown(&|t| a.text_width(t)); let (t, at) = (&c.text[r.clone()], &c.text[r.start..c.at]);
+    a.gtext(cv, 113, 348, t, BLACK); online::caret(cv, 114 + a.text_width(at), 348);
 }
 
 /// Characters of a message: those of the name boxes and the rest of the font's.
@@ -398,7 +423,7 @@ impl App {
     fn say(&mut self) {
         let c = self.ui.client.clone(); let Some(ch) = self.social.chat.as_mut() else { return };
         if ch.sending.is_some() || ch.text.trim().is_empty() { return; }
-        let (t, with) = (std::mem::take(&mut ch.text).trim().to_string(), ch.with.clone()); ch.up = 0;
+        let (t, with) = (std::mem::take(&mut ch.text).trim().to_string(), ch.with.clone()); ch.up = 0; ch.at = 0;
         let t2 = t.clone(); ch.sending = Some((t, net::spawn(move || c.say(&with, &t2))));
     }
     /// By messages: up (older) or down.
@@ -430,9 +455,8 @@ impl App {
                 Key::Enter | Key::NumPadEnter => self.say(),
                 Key::F3 => self.invite(with),
                 Key::PageUp => { let p = self.page(); self.chat_scroll(p) } Key::PageDown => { let p = self.page(); self.chat_scroll(-p) }
-                Key::End => self.chat_scroll(-(MAX_SCROLL)),
                 Key::Up => self.chat_scroll(1), Key::Down => self.chat_scroll(-1),
-                k => if let Some(c) = self.social.chat.as_mut() { if k == Key::Backspace { c.text.pop(); } else if let Some(t) = typed(k, shift) { if c.text.len() < MAX_TEXT { c.text.push(t) } } }
+                k => if let Some(c) = self.social.chat.as_mut() { c.edit(k, shift) }
             }
             return;
         }
@@ -473,7 +497,15 @@ impl App {
     /// A click beside the row of buttons.
     pub fn social_click(&mut self, p: (i32, i32)) {
         use online::in_rect;
-        if self.ui.screen == Screen::Chat { return; }
+        if self.ui.screen == Screen::Chat {
+            // a click in the text puts the cursor there
+            let App { atlas: a, social, .. } = self;
+            if let Some(c) = social.chat.as_mut().filter(|_| in_rect(TEXT, p)) {
+                let r = c.shown(&|t| a.text_width(t)); let x = |k: usize| 113 + a.text_width(&c.text[r.start..k]);
+                c.at = r.clone().chain([r.end]).min_by_key(|&k| (x(k) - p.0).abs()).unwrap_or(r.end); online::typed_now();
+            }
+            return;
+        }
         if self.social.incoming.first().is_some() { if in_rect(ACCEPT, p) { return self.social_keys(Key::Y, false); } if in_rect(DECLINE, p) { return self.social_keys(Key::D, false); } }
         if in_rect(SHOWN_AS, p) { return self.social_keys(Key::V, false); }
         let (y0, n) = list_place(&self.social);
@@ -509,7 +541,7 @@ impl App {
         if let Some(c) = self.social.chat.as_mut() {
             if let Some(r) = c.sending.as_ref().and_then(|s| got(&s.1)) {
                 let t = c.sending.take().unwrap().0;
-                match r { Ok(m) => { c.add(vec![m]); c.up = 0; } Err(e) => { c.text = if c.text.is_empty() { t } else { format!("{t} {}", c.text) }; c.text.truncate(MAX_TEXT); if in_chat { self.ui.status = format!("Message not sent: {e}"); } } }
+                match r { Ok(m) => { c.add(vec![m]); c.up = 0; } Err(e) => { c.text = if c.text.is_empty() { t } else { format!("{t} {}", c.text) }; c.text.truncate(MAX_TEXT); c.at = c.text.len(); if in_chat { self.ui.status = format!("Message not sent: {e}"); } } }
             }
         }
         if let Some(c) = self.social.chat.as_mut() {
@@ -584,6 +616,18 @@ mod tests {
         s.put_off("ann", 7); assert!(s.message().is_none());
         s.take(r(vec![f("ann", "online", 2, 11), f("bob", "online", 2, 9)], &["dave"])); assert_eq!(s.message().unwrap().0, "ann", "a newer one shows again"); assert!(s.request().is_none());
         s.take(r(vec![], &[])); s.take(r(vec![], &["dave"])); assert!(s.request().is_some(), "asked again after a refusal");
+    }
+    #[test]
+    fn the_cursor_moves_in_the_text() {
+        let mut c = Chat::new("ann", Back::Friends); let press = |c: &mut Chat, ks: &[Key]| for &k in ks { c.edit(k, false) };
+        press(&mut c, &[Key::A, Key::B, Key::D, Key::Left, Key::C]); assert_eq!((c.text.as_str(), c.at), ("abcd", 3));
+        press(&mut c, &[Key::Home, Key::Left, Key::Delete, Key::Right, Key::Backspace]); assert_eq!((c.text.as_str(), c.at), ("cd", 0));
+        press(&mut c, &[Key::Backspace, Key::End, Key::Right, Key::Delete, Key::E]); assert_eq!((c.text.as_str(), c.at), ("cde", 3));
+        // 10 wide letters: 33 fit
+        let w = |t: &str| 10 * t.len() as i32; c.text = "x".repeat(50); c.at = 50; assert_eq!(c.shown(&w), 17..50);
+        c.at = 20; assert_eq!(c.shown(&w), 17..50, "the text stands still while the cursor is in view"); c.at = 5; assert_eq!(c.shown(&w), 5..38); c.at = 50; assert_eq!(c.shown(&w), 17..50);
+        c.text.truncate(20); c.at = 20; assert_eq!(c.shown(&w), 0..20);
+        c.text = "y".repeat(MAX_TEXT); c.at = 3; c.edit(Key::Z, false); assert_eq!((c.text.len(), c.at), (MAX_TEXT, 3));
     }
     #[test]
     fn messages_come_once_and_in_order() {

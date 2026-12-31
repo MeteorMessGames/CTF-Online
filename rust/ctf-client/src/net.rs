@@ -163,6 +163,10 @@ impl Client {
     pub fn scenarios(&self) -> Result<Vec<u8>, String> {
         STANDARD.decode(self.call("GET", "/scenarios", None)?["scenarios_b64"].as_str().unwrap_or("")).map_err(|_| "bad scenarios in reply".to_string())
     }
+    /// The full game's texts (`exetext::Full`).
+    pub fn texts(&self) -> Result<Vec<u8>, String> {
+        STANDARD.decode(self.call("GET", "/texts", None)?["texts_b64"].as_str().unwrap_or("")).map_err(|_| "bad texts in reply".to_string())
+    }
     /// The current turn file of a game.
     pub fn get_game(&self, id: i64) -> Result<(GameSummary, GameData), String> {
         let v = self.call("GET", &format!("/games/{id}"), None)?;

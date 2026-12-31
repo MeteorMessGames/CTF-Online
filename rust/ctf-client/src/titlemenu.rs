@@ -13,8 +13,8 @@ fn log_button(app: &App) -> Option<((i32, i32, i32, i32), &'static str)> {
 }
 
 pub fn draw(app: &App, cv: &mut Canvas) {
-    // the full game only: the shareware v1.4 title has no such line
-    if !app.etext.v14 { for (x, y, t) in [(312, 184, "Commercial"), (384, 178, "Series"), (312, 216, "Not Shareware")] { app.atlas.gtext(cv, x, y, t, 0xFF_FF_00_00); } }
+    // the full game only: the shareware title has no such line
+    if app.etext.sw.is_none() { for (x, y, t) in [(312, 184, "Commercial"), (384, 178, "Series"), (312, 216, "Not Shareware")] { app.atlas.gtext(cv, x, y, t, 0xFF_FF_00_00); } }
     if app.tmenu.is_none() { return; }
     let (black, white) = (0xFF_00_00_00u32, 0xFF_FF_FF_FFu32);
     cv.rect(0, 0, W as i32, 23, white); cv.rect(0, 23, W as i32, 1, black);

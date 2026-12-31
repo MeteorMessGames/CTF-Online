@@ -24,12 +24,12 @@ fn load_pages(dir: &str, pages: std::ops::Range<usize>) -> Option<Vec<Vec<String
     let m = lzexe::unpack(&exe).ok()?;
     let rd = |o: usize| -> Option<u16> { Some(u16::from_le_bytes([*m.get(o)?, *m.get(o + 1)?])) };
     let far = |seg: u16, off: u16| seg as usize * 16 + off as usize;
-    // the shareware v1.4 has its own 14 topics: no Modem, one on the game Rescue before the last two
-    let v14 = crate::gamefiles::is_v14(&m);
-    if crate::gamefiles::is_shareware(dir) && !v14 { return None; }
-    let table = if v14 { 0x36cd4 } else { 0x3ed3usize * 16 + 0xe6c };
+    // the shareware has its own 14 topics: no Modem, one on another game of theirs before the last two; v1.01 only the first ten
+    let sw = crate::gamefiles::sw_version(&m);
+    if crate::gamefiles::is_shareware(dir) && sw.is_none() { return None; }
+    let (table, n) = sw.map_or((0x3ed3usize * 16 + 0xe6c, usize::MAX), |v| v.help_table());
     let mut topics = vec![];
-    for i in pages {
+    for i in pages.start..pages.end.min(n) {
         let arr = far(rd(table + 8 * i + 2)?, rd(table + 8 * i)?);
         let mut lines = vec![];
         for k in 0..600 {
@@ -63,8 +63,9 @@ impl App {
     pub fn open_help(&mut self, topic: usize) {
         if topic == modernhelp::TOPIC { self.help = Some(Help { topic, ..Help::new(vec![modernhelp::page()], 0) }); return; }
         if topic == TERRAIN { self.help = Some(Help { lines: vec![], topic, top: 0, starts: vec![], last: 0, title: "Help" }); return; }
-        match load_topics(&self.dir) {
-            Some(t) => { let t0 = if topic > 3 && crate::gamefiles::is_shareware(&self.dir) { topic - 1 } else { topic }; self.help = Some(Help::new(t, t0)) }
+        // (an online game by the full rules: the full game's topics, from the server)
+        match self.etext.full.as_ref().map(|f| f.topics.clone()).or_else(|| load_topics(&self.dir)) {
+            Some(mut t) => { let t0 = if topic > 3 && self.etext.full.is_none() && crate::gamefiles::is_shareware(&self.dir) { topic - 1 } else { topic }; modernhelp::weave(&mut t, self.opts.modern); self.help = Some(Help::new(t, t0)) }
             None => self.pop("Help", &["The help text is read from CAPFLAG2.EXE,", "which was not found in the game folder."]),
         }
     }
@@ -207,6 +208,34 @@ mod tests {
         let t = load_topics(&sw).unwrap();
         let heads: Vec<String> = t.iter().map(|l| l[0].trim_start_matches('<').trim().to_lowercase()).collect();
         for (i, h) in ["quick", "movement", "mouse", "keyboard", "maps", "misc", "control", "hints", "vision", "detail", "commercial", "rescue", "home", "wow"].iter().enumerate() { assert!(heads[i].starts_with(h), "{i}: {heads:?}"); }
+    }
+    /// The Help text with our section in it, and the notes of the modern controls only while they are on.
+    #[test]
+    fn modern_controls_in_the_running_text() {
+        let heads = |t: &Vec<Vec<String>>| t.iter().map(|l| l[0].trim_start_matches('<').trim().to_lowercase()).collect::<Vec<_>>();
+        let dirs = [std::env::var("CTF_GAME_DIR").unwrap_or_else(|_| "../../samples/game".into()), std::env::var("CTF_SW_DIR").unwrap_or_default()];
+        for d in dirs {
+            let Some(t) = load_topics(&d) else { continue };
+            let (mut on, mut off) = (t.clone(), t.clone()); modernhelp::weave(&mut on, true); modernhelp::weave(&mut off, false);
+            let k = heads(&off).iter().position(|h| h.starts_with("modern")).unwrap(); assert!(heads(&off)[k - 1].starts_with("commercial"), "{:?}", heads(&off));
+            assert_eq!(heads(&on), heads(&off)); let own = off.remove(k); off[k - 1].extend(own[modernhelp::page().len() + 1..].iter().cloned()); assert!(off == t, "the original's pages stay as they are");
+            assert_eq!(on.iter().filter(|l| l.iter().any(|s| s == "~WITH MODERN CONTROLS")).count(), 5);
+            let Ok(at) = Atlas::load(&d) else { continue };
+            for l in on.iter().flatten() { let w = at.text_width(l.trim_start_matches(['<', '~'])); assert!(66 + w <= BOX.0 + BOX.2 - 2 || t.iter().flatten().any(|o| o == l), "{w}: {l}"); }
+            for id in [501, 510, 601, 606, 607] { for l in modernhelp::tip(id).unwrap() { let w = at.text_width(l); assert!(w <= 262, "{id} {w}: {l}"); } }
+        }
+    }
+    /// The server's text file: the full game's own words, and nothing of the title picture.
+    #[test]
+    fn the_full_texts_file() {
+        let dir = std::env::var("CTF_GAME_DIR").unwrap_or_else(|_| "../../samples/game".into());
+        let Some(f) = crate::exetext::Full::collect(&dir) else { return };
+        let b = serde_json::to_vec(&f).unwrap(); let g = crate::exetext::Full::parse(&b).unwrap(); assert!(g.topics == load_topics(&dir).unwrap());
+        assert!(!String::from_utf8_lossy(&b).to_uppercase().contains("LICENSE")); assert!(crate::exetext::Full::parse(b"{}").is_none());
+        let Ok(sw) = std::env::var("CTF_SW_DIR") else { return };
+        let full = crate::exetext::Texts::load(&dir); let mut t = crate::exetext::Texts::load(&sw); assert!(t.look().is_some());
+        t.full = Some(std::rc::Rc::new(g)); assert!(t.look().is_none());
+        for id in [148, 149, 440, 501, 602, 640] { assert_eq!(t.msg(id), full.msg(id), "{id}"); } assert_eq!(t.at(6452), full.at(6452));
     }
     /// Our own section: PageDown and the wheel both end with its last line at the bottom, and only the original's topics run into each other.
     #[test]

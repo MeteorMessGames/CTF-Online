@@ -126,7 +126,7 @@ impl App {
         let Some(c) = self.newgame.as_ref().map(|n| n.col) else { return };
         match c {
             0 => { let nm = self.player_name.clone(); if let Some(n) = self.newgame.as_mut() { n.page = 4; n.typed = nm; } }
-            2 => { self.newgame = None; self.title = None; self.tmenu = None; self.open_online(); }
+            2 => { self.newgame = None; self.online_from_title(); }
             _ => self.pop("Modem/Network", &["Modem play is not in this version.", "Pick Online to play over the internet."]),
         }
     }

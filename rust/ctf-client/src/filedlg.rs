@@ -105,7 +105,7 @@ pub fn draw(app: &App, cv: &mut Canvas) {
     let d = match &app.picker { Some(Dlg::File(d)) => d, Some(Dlg::About(i, pages)) => { draw_about(app, cv, &pages[*i]); return } Some(Dlg::Leave | Dlg::LeaveFor(_)) => { online::message_box(app, cv, "Leave Current Game?", &app.leave_lines(), &[("OK", 1), ("NO", 2)]); return } None => return };
     let (maroon, black) = (online::MAROON, 0xFF_00_00_00u32);
     let (path, wide) = newgame::path_line(app, app.saves_dir(), "*.sv2"); let m = wide / 2;
-    online::dialog_ex(app, cv, 34, 72, 301 + wide, 339, match (d.save, app.etext.v14) { (true, false) => "Save Commercial Game", (false, false) => "Load Commercial Game", (true, true) => "Save Game", (false, true) => "Load Game" }, (0, 1));
+    online::dialog_ex(app, cv, 34, 72, 301 + wide, 339, match (d.save, app.etext.look().is_some()) { (true, false) => "Save Commercial Game", (false, false) => "Load Commercial Game", (true, true) => "Save Game", (false, true) => "Load Game" }, (0, 1));
     cv.rect(34, 101, 301 + wide, 1, 0xFF_00_00_00);
     cv.rect(67, 120, 235 + wide, 59, online::PINK); online::bevel(cv, 67, 120, 235 + wide, 59, false);
     app.atlas.gtext(cv, 77, 127, "Directory:", maroon); app.atlas.gtext(cv, 142, 127, &path, maroon);

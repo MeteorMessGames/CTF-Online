@@ -218,7 +218,7 @@ impl Editor {
     fn open_help(&mut self, topic: usize) {
         if topic == 5 { self.help = Some(crate::help::Help { topic: crate::modernhelp::TOPIC, ..crate::help::Help::new(vec![crate::modernhelp::builder_page()], 0) }); return; }
         // menu order: Quick Start, Keys, How To Build Woods, Tricks, Commands (the sixth topic, HOME BBS, is only reached by scrolling on)
-        if let Some(t) = self.help_topics() { if topic < t.len() { self.help = Some(crate::help::Help::new(t, topic)); } }
+        if let Some(mut t) = self.help_topics() { if self.modern { let mut own = crate::modernhelp::builder_page(); own.push(String::new()); t.insert(5.min(t.len()), own); } if topic < t.len() { self.help = Some(crate::help::Help::new(t, topic)); } }
     }
     /// Quit in the Game Menu: the same as File > Exit, which asks about a map that is not saved.
     pub fn leave(&mut self) { self.menu_pick(0, 3, ""); }

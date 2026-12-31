@@ -24,6 +24,10 @@ impl App {
             }
             return;
         }
+        // over the small map: zoom, up is nearer
+        if self.title.is_none() && !self.board_box() && self.sys.is_none() && self.menu.is_none() && !self.dialog_up() && online::in_rect((488, 3, 144, 144), self.mpos) {
+            self.opts.mini = (self.opts.mini as i32 + dy).clamp(0, options::MINI.len() as i32 - 1) as u8; let _ = self.opts.save(); return;
+        }
         // (the map does not follow the wheel, on purpose)
     }
 }

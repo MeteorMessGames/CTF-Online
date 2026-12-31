@@ -15,8 +15,13 @@ pub struct Ln {
 pub type Item = (String, Vec<String>, Option<u16>);
 
 impl App {
+    /// A message's lines; the ones about the mouse say how it is done with the modern controls while those are on.
+    pub fn tip(&self, id: u16) -> Option<Vec<String>> {
+        if self.opts.modern { if let Some(l) = modernhelp::tip(id) { return Some(l.iter().map(|s| s.to_string()).collect()); } }
+        self.etext.msg(id)
+    }
     fn learn_push(&mut self, id: u16, arg: Option<i32>) {
-        let Some(mut l) = self.etext.msg(id) else { return };
+        let Some(mut l) = self.tip(id) else { return };
         let title = l.remove(0);
         if let Some(a) = arg { for s in l.iter_mut() { *s = s.replacen("%d", &a.to_string(), 1); } }
         let co = matches!(id, 704 | 705 | 706 | 707 | 418 | 608 | 319 | 505 | 506 | 507).then_some(id); // (the stance messages carry the team's standing person at the left of the title instead of an arrow)
@@ -131,7 +136,7 @@ impl App {
             let out = self.mine().filter(|&i| { let c = self.g.persons[i].col; c > 0xd2 || c < 0x64 }).count();
             if out < 3 { ids.push(504); }
         }
-        else if turn == 5 && self.etext.v14 && !l.options { l.options = true; ids.push(511); } // (shareware v1.4 only, 0xB585)
+        else if turn == 5 && self.etext.look().is_some() && !l.options { l.options = true; ids.push(511); } // (shareware only)
         else if turn > 2 {
             let st = self.g.persons[self.sel].stance as usize;
             if st < 4 && !l.stance[st] { l.stance[st] = true; ids.push([319, 507, 506, 505][st]); }

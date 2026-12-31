@@ -1,6 +1,7 @@
 //! The original's two drop-down menus (white, DOS text font, selected row inverted, hot letter underlined): Alt+C "Capture" and Alt+F "File",
 //! plus the "End Your Turn?" box. The File menu is shared with the title screen.
 use super::*;
+use crate::gamefiles::Sw;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Act { EndTurn, Options, Sound, Vision, Status, Settings, Chat }
@@ -30,13 +31,18 @@ pub const FILE_ITEMS: [(&str, char, &str, FileAct); 9] = [
     ("About Capture The Flag", 'A', "", FileAct::About),
     ("Exit Game", 'X', "", FileAct::Exit),
 ];
-/// The File menu's rows. The shareware v1.4 also lists its advert pages after New Game (texts from the player's own CAPTURE.EXE) and says "Load ...".
-fn file_items(v14: bool) -> Vec<(&'static str, char, &'static str, FileAct)> {
+/// The File menu's rows. The shareware also lists its advert pages after New Game (texts from the player's own CAPTURE.EXE; v1.01 has only the order form) and says "Load ...".
+fn file_items(sw: Option<Sw>) -> Vec<(&'static str, char, &'static str, FileAct)> {
     let mut v = FILE_ITEMS.to_vec();
-    if v14 {
+    if let Some(ver) = sw {
         v[2].0 = "Load ...";
-        v.splice(2..2, [("Ordering Info ...", 'O', "", FileAct::Order), ("WOW! ...", 'W', "", FileAct::Page(13)), ("Home BBS ...", 'H', "", FileAct::Page(12)),
-            ("Rescue! ...", 'R', "", FileAct::Page(11)), ("Print Order Form", 'P', "", FileAct::Print)]);
+        let mut ads = vec![("Ordering Info ...", 'O', "", FileAct::Order)];
+        if ver != Sw::V101 {
+            ads.extend([("WOW! ...", 'W', "", FileAct::Page(13)), ("Home BBS ...", 'H', "", FileAct::Page(12)),
+                if ver == Sw::V14 { ("Rescue! ...", 'R', "", FileAct::Page(11)) } else { ("Islands of Danger ...", 'I', "", FileAct::Page(11)) }]);
+        }
+        ads.push(("Print Order Form", 'P', "", FileAct::Print));
+        v.splice(2..2, ads);
     }
     v
 }
@@ -55,15 +61,15 @@ pub const HELP_ITEMS: [(&str, char, &str); 14] = [
 /// The letters that pick a Help row (tested on the original: M is Movement, C is Commercial Options, I is Misc, O Mouse, E Modem, B Keyboard, A Map, D Detail;
 /// U and K do nothing; Control Panel has no letter we could find).
 const HELP_KEYS: [char; 14] = ['Q', 'M', 'O', 'E', 'B', 'A', 'I', ' ', 'H', 'V', 'D', 'C', 'T', 'N'];
-/// The shareware v1.4's Help menu: no Modem, and other underlined letters for Keyboard Commands and Misc. Gives (row, letter that picks it, Help topic).
-fn help_rows(v14: bool) -> Vec<((&'static str, char, &'static str), char, usize)> {
-    (0..HELP_ITEMS.len()).filter(|&k| !v14 || k != 3).map(|k| {
+/// The shareware's Help menu: no Modem (v1.01: no Commercial Options either), and other underlined letters for Keyboard Commands and Misc. Gives (row, letter that picks it, Help topic).
+fn help_rows(sw: Option<Sw>) -> Vec<((&'static str, char, &'static str), char, usize)> {
+    (0..HELP_ITEMS.len()).filter(|&k| sw.is_none() || k != 3 && !(k == 11 && sw == Some(Sw::V101))).map(|k| {
         let (mut row, mut key) = (HELP_ITEMS[k], HELP_KEYS[k]);
-        if v14 { match k { 4 => { row.1 = 'K'; key = 'K'; } 6 => row.1 = 'I', _ => {} } }
+        if sw.is_some() { match k { 4 => { row.1 = 'K'; key = 'K'; } 6 => row.1 = 'I', _ => {} } }
         (row, key, k)
     }).collect()
 }
-fn count(app: &App, id: u8) -> usize { let v14 = app.etext.v14; match id { 0 => file_items(v14).len(), 1 => items(app.board_foe().is_some()).len(), _ => help_rows(v14).len() } }
+fn count(app: &App, id: u8) -> usize { let sw = app.etext.look(); match id { 0 => file_items(sw).len(), 1 => items(app.board_foe().is_some()).len(), _ => help_rows(sw).len() } }
 
 /// The original's text face: the standard PC 8x16 screen font plus a bolder 7x10 face for the shortcut letters in the menus.
 /// Both are read at run time from `vgafont.bin` (4096 bytes of font, then per key letter: the letter and 10 rows of 16 bits), found next to the
@@ -135,9 +141,9 @@ pub fn draw_list(cv: &mut Canvas, mx: i32, my: i32, mw: i32, rows: &[(&str, char
 }
 
 pub fn draw_menu(app: &App, cv: &mut Canvas, sel: usize) {
-    let (id, v14) = (app.menu_id, app.etext.v14);
+    let (id, sw) = (app.menu_id, app.etext.look());
     let (mx, mw) = geom(id);
-    let rows: Vec<(&str, char, &str)> = match id { 0 => file_items(v14).iter().map(|i| (i.0, i.1, i.2)).collect(), 1 => items(app.board_foe().is_some()).iter().map(|i| (i.0, i.1, i.2)).collect(), _ => help_rows(v14).iter().map(|r| r.0).collect() };
+    let rows: Vec<(&str, char, &str)> = match id { 0 => file_items(sw).iter().map(|i| (i.0, i.1, i.2)).collect(), 1 => items(app.board_foe().is_some()).iter().map(|i| (i.0, i.1, i.2)).collect(), _ => help_rows(sw).iter().map(|r| r.0).collect() };
     draw_list(cv, mx, 24, mw, &rows, sel);
 }
 
@@ -190,10 +196,12 @@ impl App {
             // back to the title picture; Exit there ends the program (moves of an online turn are kept, see keep.rs)
             Leaving::Exit => {
                 self.keep_tick();
+                let list = self.online.is_some() && self.ui.client.token.is_some();
                 self.keep = None; self.online = None; self.ui.foe.clear(); self.base = None; self.ai = None; self.ai_playback = false; self.actions.clear(); self.start_snapshot = None;
                 self.anim = None; self.cap_show = None; self.step_anim = None; self.pending_slide = None; self.pending_step = None; self.panel_hold = None; self.hold = None; self.auto = false;
                 self.picker = None; self.popup = None; self.confirm = None; self.move_dlg = false; self.placing = None; self.gmap = false; self.viewer_log.clear(); self.ghosts = vec![None; 50]; self.msgs.clear();
-                self.to_title();
+                // (an online game leads back to the list of games)
+                if list { self.mode = Mode::Pass; self.enter_online(); self.ui.screen = online::Screen::Lobby; self.refresh_games(); } else { self.to_title(); }
             }
             // the old game is over: a cancelled New Game ends at the title picture
             Leaving::New => {
@@ -213,7 +221,7 @@ impl App {
             FileAct::New => { let at_title = self.title.is_some(); self.tmenu = None; if !at_title { self.title = None; } self.open_new_game(at_title); }
             FileAct::Load => self.open_picker(),
             FileAct::MapBuilder => { self.menu = None; match mapedit::Editor::open(&self.dir, load_pair_table(&self.dir)) { Ok(mut e) => { e.modern = self.opts.modern; e.left_was = true; e.eat = true; self.mapedit = Some(e) } Err(why) => self.popup = Some(("Map Builder".to_string(), vec![why])) } }
-            FileAct::Online => { self.title = None; self.tmenu = None; self.open_online(); }
+            FileAct::Online => self.online_from_title(),
             FileAct::Save => if on_title { self.pop("Must first be playing a game", &[]) } else { self.open_save() },
             FileAct::Scores => self.show_scores(), // (over the title picture when no game runs)
             FileAct::About => self.open_about(),
@@ -226,7 +234,7 @@ impl App {
     }
 
     fn menu_pick(&mut self, id: u8, k: usize) {
-        match id { 0 => { let a = file_items(self.etext.v14)[k].3; self.file_act(a) }, 1 => if let Some(i) = items(self.board_foe().is_some()).get(k) { self.run(i.3) }, _ => { self.menu = None; self.sfx(sound::Sfx::Click); let t = help_rows(self.etext.v14)[k].2; self.open_help(t); } }
+        match id { 0 => { let a = file_items(self.etext.look())[k].3; self.file_act(a) }, 1 => if let Some(i) = items(self.board_foe().is_some()).get(k) { self.run(i.3) }, _ => { self.menu = None; self.sfx(sound::Sfx::Click); let t = help_rows(self.etext.look())[k].2; self.open_help(t); } }
     }
 
     pub fn menu_keys(&mut self, keys: &[Key]) {
@@ -246,7 +254,7 @@ impl App {
                 Key::Right => { id = (id + 1) % 3; s = 0; }
                 Key::Enter => { if s >= n { s = 0; } self.menu_pick(id, s); return; }
                 k => if let Some(ch) = key_char(*k) {
-                    let hot: Vec<char> = match id { 0 => file_items(self.etext.v14).iter().map(|i| i.1).collect(), 1 => items(self.board_foe().is_some()).iter().map(|i| i.1).collect(), _ => help_rows(self.etext.v14).iter().map(|r| r.1).collect() };
+                    let hot: Vec<char> = match id { 0 => file_items(self.etext.look()).iter().map(|i| i.1).collect(), 1 => items(self.board_foe().is_some()).iter().map(|i| i.1).collect(), _ => help_rows(self.etext.look()).iter().map(|r| r.1).collect() };
                     if let Some(i) = hot.iter().position(|h| h.eq_ignore_ascii_case(&ch)) { self.menu_pick(id, i); return; }
                 },
             }
