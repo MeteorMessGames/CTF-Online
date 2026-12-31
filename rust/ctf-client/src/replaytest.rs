@@ -184,11 +184,13 @@ fn square(cv: &Canvas, x: i32, y: i32) -> Vec<u32> { (0..TILE).flat_map(|k| { le
 pub fn maps(app: &mut App) {
     let scens = newgame::load_scenarios(&app.dir); let (mut games, mut bad) = (0, 0);
     let list = newgame::list_maps(&app.dir);
+    let (sw, eight) = (gamefiles::is_shareware(&app.dir), ctf_rules::scenario::shareware());
+    if sw { bad += sw_menus(app); }
     for (m, file) in list.iter().enumerate() {
         let terrain = match load_terrain(&app.dir, file) { Ok(t) => t, Err(e) => { eprintln!("MAPTEST {file}: {e}"); bad += 1; continue } };
         if terrain.len() != ctf_verify::TERRAIN_LEN || terrain.iter().any(|b| !(20..=99).contains(b)) { eprintln!("MAPTEST {file}: the server refuses this map"); bad += 1; }
         for k in 0..=scens.len() { for hand in [false, true] {
-            let sc = k.checked_sub(1).map(|i| &scens[i]); let opts = Options { prison: k % 2 == 1, ..Options::default() };
+            let sc = k.checked_sub(1).map(|i| &scens[i]).or(sw.then_some(&eight)); let opts = Options { prison: k % 2 == 1, shareware: sw, ..Options::default() };
             app.begin_board(terrain.clone(), file, opts.clone(), (m * 1000 + k * 2 + hand as usize + 1) as u32, [7, 7], sc, [false, hand], [None; 2]);
             app.scenario_idx = k.saturating_sub(1) as u16;
             let want = sc.map_or([13, 13], |s| s.counts);
@@ -205,6 +207,41 @@ pub fn maps(app: &mut App) {
     app.scenario_idx = 0;
     eprintln!("MAPTEST {}: {} maps, {games} games, {bad} bad", if bad == 0 { "ok" } else { "FAILED" }, list.len());
     if bad > 0 { std::process::exit(1); }
+}
+
+/// The shareware folder with the full game's menus: a game picked there against each opponent, a few turns of it, saved and loaded again. Gives the number of faults.
+fn sw_menus(app: &mut App) -> usize {
+    let own = mapcodec::Table::from_unpacked_module(&lzexe::unpack(&std::fs::read(gamefiles::exe_path(&app.dir)).unwrap()).unwrap()).unwrap();
+    let (callouts, maps, mut bad, mut games) = (app.show_callouts, newgame::list_maps(&app.dir), 0, 0); app.show_callouts = false;
+    // (before 0.9.42 the shareware folder saved with its program's own pairs, and only games on its own map)
+    for k in 0..16usize {
+        let prison = k % 4 == 1; let scen = if k % 3 == 0 { 0 } else { (k * 37) % 200 + 1 };
+        app.popup = None; app.open_new_game(true);
+        let Some(n) = app.newgame.as_mut() else { eprintln!("MAPTEST no New Game screen"); return bad + 1 };
+        if n.page != 1 { eprintln!("MAPTEST the first screen is {}", n.page); bad += 1; }
+        let scen = if n.scenarios.is_empty() { 0 } else { scen };
+        n.page = 0; n.maps = maps.clone(); n.mapname = maps[k * 5 % maps.len()].to_ascii_lowercase().replace(".map", "").replace(".fld", ""); n.map_dir = app.dir.clone();
+        n.scen = scen; n.persona = k % 8 + 1; n.placement = false; n.prison = prison; n.dark = [k % 4 == 2; 2]; n.mov_pct = [100, 100 + 10 * (k % 3) as i32]; if k < 8 { n.red = k + 1; n.blue = 0; } else { n.red = 0; n.blue = k - 7; }
+        let want = if scen > 0 { n.scenarios[scen - 1].counts } else { [8, 8] };
+        app.start_pick();
+        let o = app.g.opts.clone(); let have = [0, 1].map(|s| app.g.persons[s * PER_SIDE..(s + 1) * PER_SIDE].iter().filter(|p| p.status != Status::Absent).count());
+        let mut why = vec![]; if app.newgame.is_some() || !o.shareware || o.prison != prison || app.ai.as_ref().map(|a| a.persona) != Some(k % 8) { why.push(format!("started wrong: {o:?}, {:?}", app.popup)); } if have != want { why.push(format!("teams {have:?}, not {want:?}")); }
+        for _ in 0..4 { if app.mode == Mode::Won { break; } app.popup = None; app.mode = Mode::Play; app.end_turn(); app.anim = None; app.step_anim = None; app.viewer_log.clear(); }
+        if app.mode != Mode::Won {
+            let file = app.build_save(true); let sv = ctf_formats::save::parse(&file, &load_pair_table(&app.dir).unwrap()).unwrap();
+            for (old, bytes) in [(false, file), (true, sv.write_with(&own))] { if old && !app.map_name.eq_ignore_ascii_case(gamefiles::BUILTIN_MAP) { continue; } match load_save_with(&app.dir, &bytes, false, None, None) {
+                Ok(l) => {
+                    if (l.game.opts.shareware, l.game.opts.prison, l.game.opts.move_pct, l.game.opts.darkness) != (true, prison, o.move_pct, o.darkness) { why.push(format!("loaded with other rules (old {old})")); }
+                    if l.game.persons.iter().zip(&app.g.persons).any(|(a, b)| (a.attrs, a.mp) != (b.attrs, b.mp) || a.status == Status::Free && (a.row, a.col) != (b.row, b.col)) { why.push(format!("loaded with other people (old {old})")); }
+                    if l.base.layer_a != sv.layer_a || l.base.layer_b != sv.layer_b { why.push(format!("loaded with other ground (old {old})")); }
+                }
+                Err(e) => why.push(format!("does not load (old {old}): {e}")),
+            } }
+        }
+        games += 1; for w in &why { eprintln!("MAPTEST shareware game {k}: {w}"); } bad += why.len();
+    }
+    app.show_callouts = callouts; app.ai = None; app.popup = None; app.newgame = None;
+    eprintln!("MAPTEST {games} games from the menus, {bad} bad"); bad
 }
 
 /// Every character of a player's name must land in the name boxes of the online screens; none may act as a shortcut (part of CTF_WAYTEST).

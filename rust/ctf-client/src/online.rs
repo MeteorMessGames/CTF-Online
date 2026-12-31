@@ -407,11 +407,11 @@ impl App {
     /// The New Online Game screen as it stood when this game began.
     fn ui_of(&mut self, d: &crate::keep::Draft) {
         let u = &mut self.ui;
-        u.opp = d.opp.clone(); u.open = d.opp.is_empty(); u.map = d.map.clone(); u.placement = d.placement; u.scen = d.scen; u.sw_rules = d.sw; if !d.sw { u.opts = Options::decode(&d.options); }
+        u.opp = d.opp.clone(); u.open = d.opp.is_empty(); u.map = d.map.clone(); u.placement = d.placement; u.scen = d.scen; u.sw_rules = d.sw; u.opts = Options { shareware: false, ..Options::decode(&d.options) };
     }
 
-    /// The scenarios an online game can be played with (the shareware folder has none).
-    fn scens(&self) -> &[ctf_rules::scenario::Scenario] { self.ui.scens.get_or_init(|| if crate::gamefiles::is_shareware(&self.dir) { vec![] } else { crate::newgame::load_scenarios(&self.dir) }) }
+    /// The scenarios an online game can be played with (a folder without the scenario file has none).
+    fn scens(&self) -> &[ctf_rules::scenario::Scenario] { self.ui.scens.get_or_init(|| crate::newgame::load_scenarios(&self.dir)) }
     fn open_scens(&mut self) { if self.scens().is_empty() { self.ui.status = "No scenarios found".into(); } else { self.ui.scen_ask = Some(self.ui.scen); self.ui.scen_typed = None; self.ui.scen = self.ui.scen.max(1); } }
     /// A digit or Backspace in the picker's number field; numbers beyond the last scenario are not taken.
     fn scen_type(&mut self, k: Key) {
@@ -440,12 +440,11 @@ impl App {
         let Some(file) = self.map_file() else { self.ui.status = format!("Map {map} not found in the game folder"); return };
         let terrain = match load_terrain(&self.dir, &file) { Ok(t) => t, Err(e) => { self.ui.status = e; return } };
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(1);
-        // the shareware game has none of the customizing options and a fixed team of 8 a side
         let sw = self.sw_game();
-        let scen = if sw || self.scens().get(self.ui.scen.wrapping_sub(1)).is_none() { 0 } else { self.ui.scen };
-        let opts = if sw { ctf_rules::game::Options::shareware() } else { self.ui.opts.clone() };
+        let scen = if self.scens().get(self.ui.scen.wrapping_sub(1)).is_none() { 0 } else { self.ui.scen };
+        let opts = Options { shareware: sw, ..self.ui.opts.clone() };
         let options = opts.encode() + &if scen > 0 { format!(";scen={scen}") } else { String::new() };
-        self.play_draft(crate::keep::Draft { opp, placement: self.ui.placement && !sw, sw, scen, map: file, seed, options, terrain, ..Default::default() });
+        self.play_draft(crate::keep::Draft { opp, placement: self.ui.placement, sw, scen, map: file, seed, options, terrain, ..Default::default() });
     }
     /// A lost game opened from the list: the turn that lost it is played back, then the game ends here too (`loss_shown`).
     fn show_loss(&mut self, sum: GameSummary, data: net::GameData) {
@@ -509,14 +508,17 @@ impl App {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(1);
         let options = opts.encode() + &if scen > 0 { format!(";scen={scen}") } else { String::new() };
         let map = self.find_map(&sum.map).unwrap_or_else(|| sum.map.to_ascii_uppercase()); self.ui.again_row = None;
-        self.play_draft(crate::keep::Draft { opp: foe_of(&sum, &self.ui.name).clone(), placement: sum.placement && !sw, sw, scen, map, seed, options, terrain: data.terrain, ..Default::default() });
+        self.play_draft(crate::keep::Draft { opp: foe_of(&sum, &self.ui.name).clone(), placement: sum.placement, sw, scen, map, seed, options, terrain: data.terrain, ..Default::default() });
     }
-    /// Could the map of this game be kept in the game folder? (The shareware plays only its own.)
-    fn map_wanted(&self, g: &GameSummary) -> bool { !crate::gamefiles::is_shareware(&self.dir) && !g.map.eq_ignore_ascii_case(crate::gamefiles::BUILTIN_MAP) }
+    /// Could the map of this game be kept in the game folder?
+    fn map_wanted(&self, g: &GameSummary) -> bool { !g.map.eq_ignore_ascii_case(crate::gamefiles::BUILTIN_MAP) }
     fn map_button(&self, g: &GameSummary) -> bool { g.id != DRAFT && !g.invite && !matches!(g.status.as_str(), "open" | "declined") && self.map_wanted(g) && !self.ui.have.iter().any(|m| m.eq_ignore_ascii_case(&g.map)) }
     fn same_map(&self, name: &str, terrain: &[u8]) -> bool { self.find_map(name).and_then(|m| load_terrain(&self.dir, &m).ok()).map_or(false, |t| t == terrain) }
     /// Download this map: into the game folder, never over a map that is there.
     fn keep_map(&mut self, name: &str, terrain: &[u8]) {
+        if crate::gamefiles::is_shareware(&self.dir) && crate::gamefiles::FULL_MAPS.contains(&crate::gamefiles::ground_sum(terrain)) {
+            self.ui.ask_new = false; self.ui.notice = Some("This map belongs to the full game, so it cannot be saved with the shareware.  You can still play it online.".into()); return;
+        }
         let said = match self.write_map(name, terrain) {
             Ok((file, false)) => format!("{file} is now in your game folder.  You can pick it for any new game."),
             Ok((file, true)) => format!("You have another map named {}.  This one was saved as {file}.", clean_map(name)),
@@ -529,7 +531,7 @@ impl App {
         let bad = || "This map cannot be saved.".to_string();
         if terrain.len() != ctf_verify::TERRAIN_LEN { return Err(bad()); }
         let exe = std::fs::read(crate::gamefiles::exe_path(&self.dir)).map_err(|_| bad())?;
-        let table = ctf_formats::mapcodec::Table::from_unpacked_module(&ctf_formats::lzexe::unpack(&exe).map_err(|_| bad())?).map_err(|_| bad())?;
+        let table = ctf_formats::mapcodec::Table::from_unpacked_module(&ctf_formats::lzexe::unpack(&exe).map_err(|_| bad())?).map_err(|_| bad())?; let table = crate::gamefiles::map_table(&self.dir, table);
         let bytes = ctf_formats::mapedit::Grid(terrain.to_vec()).to_file(&table);
         if ctf_formats::mapcodec::decode_map(&bytes, &table).ok().as_deref() != Some(terrain) { return Err(bad()); }
         let first = clean_map(name); let stem = first.trim_end_matches(".MAP").to_string();
@@ -545,7 +547,7 @@ impl App {
     pub fn play_draft(&mut self, mut d: crate::keep::Draft) {
         let sw_scenario = ctf_rules::scenario::shareware();
         let picked = self.scens().get(d.scen.wrapping_sub(1)).cloned();
-        let scenario = if d.sw { Some(&sw_scenario) } else { picked.as_ref() };
+        let scenario = picked.as_ref().or(d.sw.then_some(&sw_scenario));
         // only the invited side arranges its team, so only its layout is the fixed column
         self.begin_board(d.terrain.clone(), &d.map, Options::decode(&d.options), d.seed, [7, 7], scenario, [false, d.placement], [None; 2]);
         self.scenario_idx = d.scen.saturating_sub(1) as u16;
@@ -621,19 +623,13 @@ impl App {
             }
             Screen::NewGame => {
                 if hit(136, 122, 368, 23) { self.online_keys(&[Key::Tab], false); }
-                if hit(136, 186, 296, 23) { self.online_keys(&[Key::Right], false); }
+                let sw = crate::gamefiles::is_shareware(&self.dir);
+                if in_rect(pick_btn(sw), (x, y)) { self.online_keys(&[Key::Right], false); }
                 if in_rect(VIEW_BTN, (x, y)) { self.online_keys(&[Key::F5], false); }
-                if crate::gamefiles::is_shareware(&self.dir) {
-                    if in_rect(SW_RULES_BTN, (x, y)) { self.online_keys(&[Key::F2], false); }
-                    if !self.ui.sw_rules {
-                        if in_rect(SW_PLACEMENT_BTN, (x, y)) { self.online_keys(&[Key::F3], false); }
-                        if in_rect(SW_COMBOS_BTN, (x, y)) { self.online_keys(&[Key::F4], false); }
-                    }
-                } else {
-                    if in_rect(PLACEMENT_BTN, (x, y)) { self.online_keys(&[Key::F3], false); }
-                    if in_rect(COMBOS_BTN, (x, y)) { self.online_keys(&[Key::F4], false); }
-                    if in_rect(SCEN_BTN, (x, y)) { self.online_keys(&[Key::F6], false); }
-                }
+                if sw && in_rect(SW_RULES_BTN, (x, y)) { self.online_keys(&[Key::F2], false); }
+                if in_rect(if sw { SW_PLACEMENT_BTN } else { PLACEMENT_BTN }, (x, y)) { self.online_keys(&[Key::F3], false); }
+                if in_rect(COMBOS_BTN, (x, y)) { self.online_keys(&[Key::F4], false); }
+                if in_rect(if sw { SW_SCEN_BTN } else { SCEN_BTN }, (x, y)) { self.online_keys(&[Key::F6], false); }
             }
             Screen::Combos => {
                 for row in 0..7usize {
@@ -758,11 +754,11 @@ impl App {
                     Key::Tab => self.ui.open = !self.ui.open,
                     Key::Left | Key::Up => self.cycle_map(false),
                     Key::Right | Key::Down => self.cycle_map(true),
-                    Key::F3 => if !self.sw_game() { self.ui.placement = !self.ui.placement },
+                    Key::F3 => self.ui.placement = !self.ui.placement,
                     Key::F2 => if crate::gamefiles::is_shareware(&self.dir) { self.ui.sw_rules = !self.ui.sw_rules },
                     Key::F5 => match crate::load_terrain(&self.dir, &self.map_file().unwrap_or_else(|| self.ui.map.clone())) { Ok(t) => self.ui.prev = Some(t), Err(e) => self.ui.status = e.trim_start_matches("OLD: ").trim_start_matches("BAD: ").to_string() },
-                    Key::F4 => if !self.sw_game() { self.ui.opts_backup = self.ui.opts.clone(); self.ui.screen = Screen::Combos; }
-                    Key::F6 => if !crate::gamefiles::is_shareware(&self.dir) { self.open_scens() },
+                    Key::F4 => { self.ui.opts_backup = self.ui.opts.clone(); self.ui.screen = Screen::Combos; }
+                    Key::F6 => self.open_scens(),
                     Key::Enter => self.gated(crate::update::Gate::New),
                     Key::Backspace => { if !self.ui.open { self.ui.opp.pop(); } }
                     k => if let Some(ch) = typed(k, shift) { if !self.ui.open && self.ui.opp.len() < 20 { self.ui.opp.push(ch) } },
@@ -942,10 +938,11 @@ const PLACEMENT_BTN: (i32, i32, i32, i32) = (136, 216, 112, 23);
 const SCEN_BTN: (i32, i32, i32, i32) = (256, 216, 112, 23);
 /// OK of the map preview
 const PREV_OK: (i32, i32, i32, i32) = (285, 340, 69, 42);
-/// Shareware folders: a rules button, and with the full rules the two option buttons beside it.
+/// Shareware folders have a rules button too: Placement stands beside it, and Scenario beside the map.
 const SW_RULES_BTN: (i32, i32, i32, i32) = (136, 216, 112, 23);
 const SW_PLACEMENT_BTN: (i32, i32, i32, i32) = (256, 216, 112, 23);
-const SW_COMBOS_BTN: (i32, i32, i32, i32) = (376, 216, 128, 23);
+const SW_SCEN_BTN: (i32, i32, i32, i32) = (320, 186, 112, 23);
+fn pick_btn(sw: bool) -> (i32, i32, i32, i32) { (136, 186, if sw { 176 } else { 296 }, 23) }
 const COMBOS_BTN: (i32, i32, i32, i32) = (376, 216, 128, 23);
 
 // Game combinations screen (laid out like the original's "Choose games combinations"): per-side checkboxes, Red column then Blue.
@@ -981,13 +978,14 @@ pub fn rules_of(g: &GameSummary) -> (String, [[String; 2]; 5]) {
     let who = |a: [bool; 2]| match a { [false, false] => "Nobody", [true, true] => "Both", [true, false] => "Red", _ => "Blue" };
     let per = |a: [i64; 2], unit: &str| if a[0] == a[1] { format!("{}{unit}", a[0]) } else { format!("red {}{unit}, blue {}{unit}", a[0], a[1]) };
     let team = about(&g.options, "team").and_then(|t| t.split_once(',')).and_then(|(r, b)| Some([r.parse().ok()?, b.parse().ok()?])).unwrap_or(if o.shareware { [8, 8] } else { [13, 13] });
-    let scen = if o.shareware { "Shareware rules".to_string() } else { about(&g.options, "scen").map_or("Scenario: None".into(), |n| format!("Scenario #{n}")) };
+    let sw = "Shareware rules".to_string();
+    let (scen, more) = match about(&g.options, "scen") { Some(n) => (format!("Scenario #{n}"), if o.shareware { sw } else { String::new() }), None if o.shareware => (sw, String::new()), None => ("Scenario: None".into(), String::new()) };
     (format!("You play blue, {} plays red.", g.blue), [
         [scen, format!("People: red {}, blue {}", team[0], team[1])],
         [format!("Prison: {}", if o.prison { "Yes" } else { "No" }), format!("Captures to win: {}", per(o.flag_captures_needed.map(i64::from), ""))],
         [format!("Placement: {}", if g.placement { "On" } else { "Off" }), format!("Vision: {}", per(o.vision_pct.map(i64::from), "%"))],
         [format!("Darkness: {}", if o.darkness == [false; 2] { "None" } else { who(o.darkness) }), format!("Sees enemy flag: {}", who(o.flag_visible))],
-        [String::new(), format!("Sees enemy people: {}", who(o.people_visible))],
+        [more, format!("Sees enemy people: {}", who(o.people_visible))],
     ])
 }
 /// A whole map in a sunken frame of 410 x 210.
@@ -1072,28 +1070,21 @@ pub fn draw_online(app: &App, cv: &mut Canvas) {
             button(app, cv, (136, 122, 368, 23), if u.open { "Open game: anyone can join" } else { "Invite a player by name" }, 0, in_rect((136, 122, 368, 23), app.mpos));
             if u.open { a.gtext(cv, 136, 156, "It shows up under Browse for every player.", MAROON); }
             else { field(app, cv, 136, 152, "Invite:", &u.opp, true); }
-            button(app, cv, (136, 186, 296, 23), &format!("Map: {}", u.map), 0, in_rect((136, 186, 296, 23), app.mpos));
+            let sw_folder = crate::gamefiles::is_shareware(&app.dir); let mb = pick_btn(sw_folder);
+            button(app, cv, mb, &format!("Map: {}", u.map), 0, in_rect(mb, app.mpos));
             button(app, cv, VIEW_BTN, "View", 0, in_rect(VIEW_BTN, app.mpos));
-            let sw_folder = crate::gamefiles::is_shareware(&app.dir);
             if sw_folder {
                 button(app, cv, SW_RULES_BTN, if u.sw_rules { "Rules: Shareware" } else { "Rules: Full game" }, 0, in_rect(SW_RULES_BTN, app.mpos));
             }
-            if sw_folder && u.sw_rules {
-                // the shareware game has no placement and no game combinations: one rule set, 8 people a side
-                a.gtext(cv, 136, 254, "Shareware rules: 8 people a side, one flag", MAROON);
-                a.gtext(cv, 136, 270, "capture wins, no extra options.", MAROON);
-                a.gtext(cv, 136, 294, "You play the opening turn first.", MAROON);
-            } else {
-                let (pb, cb) = if sw_folder { (SW_PLACEMENT_BTN, SW_COMBOS_BTN) } else { (PLACEMENT_BTN, COMBOS_BTN) };
-                button(app, cv, pb, &format!("Placement {}", if u.placement { "On" } else { "Off" }), 0, in_rect(pb, app.mpos));
-                button(app, cv, cb, "Combinations...", 0, in_rect(cb, app.mpos));
-                let sm = combo_summary(&u.opts);
-                let (l1, l2) = sm.split_at(sm.find("  Flag").unwrap_or(sm.len()));
-                a.gtext(cv, 136, 254, l1, MAROON); a.gtext(cv, 136, 270, l2.trim(), MAROON);
-                a.gtext(cv, 136, 294, if u.placement { "Your opponent arranges their team first." } else { "You play the opening turn first." }, MAROON);
-                if !sw_folder { button(app, cv, SCEN_BTN, &if u.scen == 0 { "Scenario: None".to_string() } else { format!("Scenario #{}", u.scen) }, 0, in_rect(SCEN_BTN, app.mpos)); }
-                a.gtext(cv, 136, 310, &match app.scens().get(u.scen.wrapping_sub(1)) { Some(s) => format!("People: you {} (red), opponent {} (blue).", s.counts[0], s.counts[1]), None => "Red and blue are set under Combinations.".to_string() }, MAROON);
-            }
+            let (pb, sb) = if sw_folder { (SW_PLACEMENT_BTN, SW_SCEN_BTN) } else { (PLACEMENT_BTN, SCEN_BTN) };
+            button(app, cv, pb, &format!("Placement {}", if u.placement { "On" } else { "Off" }), 0, in_rect(pb, app.mpos));
+            button(app, cv, COMBOS_BTN, "Combinations...", 0, in_rect(COMBOS_BTN, app.mpos));
+            let sm = combo_summary(&u.opts);
+            let (l1, l2) = sm.split_at(sm.find("  Flag").unwrap_or(sm.len()));
+            a.gtext(cv, 136, 254, l1, MAROON); a.gtext(cv, 136, 270, l2.trim(), MAROON);
+            a.gtext(cv, 136, 294, if u.placement { "Your opponent arranges their team first." } else { "You play the opening turn first." }, MAROON);
+            button(app, cv, sb, &if u.scen == 0 { "Scenario: None".to_string() } else { format!("Scenario #{}", u.scen) }, 0, in_rect(sb, app.mpos));
+            a.gtext(cv, 136, 310, &match app.scens().get(u.scen.wrapping_sub(1)) { Some(s) => format!("People: you {} (red), opponent {} (blue).", s.counts[0], s.counts[1]), None if sw_folder && u.sw_rules => "People: 8 a side.".to_string(), None => "Red and blue are set under Combinations.".to_string() }, MAROON);
         }
         Screen::Combos => {
             crate::newgame::draw_combos_view(app, cv, u.opts.darkness, u.opts.flag_visible, u.opts.people_visible, u.opts.vision_pct, u.opts.prison, u.opts.flag_captures_needed, false);
@@ -1256,10 +1247,11 @@ pub fn again_test(app: &mut App) {
     fn notice(app: &mut App) -> String { let t = app.ui.alert().unwrap_or("").to_string(); app.ui.notice = None; app.ui.status.clear(); t }
     use crate::PER_SIDE;
     let dir = app.dir.clone(); let mut t = load_terrain(&dir, "BADLAND1.MAP").unwrap(); for k in 0..40 { t[5000 + k] = 46; }
-    let opts = Options { prison: true, vision_pct: [80, 80], ..Default::default() }.encode() + ";scen=2";
+    let sw = crate::gamefiles::is_shareware(&dir);
+    let opts = Options { prison: true, vision_pct: [80, 80], shareware: sw, ..Default::default() }.encode() + ";scen=2";
     if std::env::var("CTF_AGAINTEST").as_deref() == Ok("1") {
         login(app, "Bob"); login(app, "Alice");
-        app.play_draft(crate::keep::Draft { opp: "Bob".into(), scen: 2, map: "HILLFORT.MAP".into(), seed: 5, options: opts, terrain: t, ..Default::default() });
+        app.play_draft(crate::keep::Draft { opp: "Bob".into(), sw, scen: 2, map: "HILLFORT.MAP".into(), seed: 5, options: opts, terrain: t, ..Default::default() });
         app.end_turn(); wait(app); wait(app); assert!(app.ui.games.len() == 1, "{}", app.ui.status); println!("AGAINTEST step 1 ok"); return;
     }
     let pic = |app: &mut App, n: &str| { let mut cv = Canvas { buf: vec![0; W * H], w: W, h: H }; crate::draw(app, &mut cv, crate::Filter::Off, false); let mut b = format!("P6 {W} {H} 255\n").into_bytes(); for p in &cv.buf { b.extend([(p >> 16) as u8, (p >> 8) as u8, *p as u8]); } let _ = std::fs::write(format!("{}/{n}.ppm", crate::home_dir()), b); };
@@ -1326,6 +1318,7 @@ mod rules_tests {
         // a game from before the server told the teams
         assert_eq!(rules_of(&g("rules=5")).1[0], ["Scenario: None", "People: red 13, blue 13"]);
         assert_eq!(rules_of(&g("rules=5;sw=1")).1[0], ["Shareware rules", "People: red 8, blue 8"]);
+        let r = rules_of(&g("rules=6;sw=1;team=24,20;scen=12")).1; assert_eq!((r[0][0].as_str(), r[4][0].as_str()), ("Scenario #12", "Shareware rules"));
     }
     #[test]
     fn map_names_from_outside() {

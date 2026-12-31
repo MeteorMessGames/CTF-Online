@@ -83,7 +83,7 @@ Also: display filters with a CRT look, fullscreen, and signed updates from insid
 
 - Rules, menus, sounds and music were checked against the DOS game, pixel for pixel where possible.
 - It loads and saves the original `.SV2` games and `.MD2` turn files.
-- The shareware version 1.4 works too, with its own rules and its one map.
+- The shareware version 1.4 works too, with its own rules and all the menus of the full game.
 
 ## Get started
 
@@ -98,7 +98,7 @@ Copy your whole original game folder. It has everything: all 40 maps, the scenar
 
 If the game doesn't start, check that these three are there: `CAPFLAG2.EXE`, `CAPFLAG.BIN` and `BADLAND1.MAP`.
 
-The shareware version 1.4 has one map, and needs `CAPTURE.EXE` and `CAPTURE.BIN`.
+The shareware version 1.4 needs `CAPTURE.EXE` and `CAPTURE.BIN`. It has one map and no scenarios of its own; map and scenario files you add to the folder can be played too.
 
 </details>
 

@@ -30,7 +30,10 @@ pub struct Loaded {
 /// whole settings block is read (capture %, prison, flag captures, movement %, darkness, dusk/night, flag/people
 /// visibility, cheat). With `Some(opts)` nothing but the flag-capture counters is taken from the file, exactly as
 /// before, so a game already in progress replays identically.
-pub fn load(core: &Core, terrain: Vec<u8>, is_turn_file: bool, opts: Option<Options>) -> Loaded {
+pub fn load(core: &Core, terrain: Vec<u8>, is_turn_file: bool, opts: Option<Options>) -> Loaded { load_as(core, terrain, is_turn_file, opts, false) }
+/// A local file (its options are its own); it has no word for the rule set, so the caller says whether the shareware's numbers apply.
+pub fn load_local(core: &Core, terrain: Vec<u8>, is_turn_file: bool, shareware: bool) -> Loaded { load_as(core, terrain, is_turn_file, None, shareware) }
+fn load_as(core: &Core, terrain: Vec<u8>, is_turn_file: bool, opts: Option<Options>, shareware: bool) -> Loaded {
     let u16at = |o: usize| u16::from_le_bytes([core.settings[o], core.settings[o + 1]]) as u32;
     let rd = |p: &[u8], o: usize| u16::from_le_bytes([p[o], p[o + 1]]) as i32;
     let mut persons = vec![];
@@ -70,6 +73,7 @@ pub fn load(core: &Core, terrain: Vec<u8>, is_turn_file: bool, opts: Option<Opti
             // +55/+56 flag, +57/+58 people: blue first, then red
             flag_visible: [st[56] == 1, st[55] == 1],
             people_visible: [st[58] == 1, st[57] == 1],
+            shareware,
             ..Options::default()
         }
     });
@@ -95,9 +99,10 @@ pub fn load(core: &Core, terrain: Vec<u8>, is_turn_file: bool, opts: Option<Opti
     Loaded { game, turn, pre_turn, flag_notices, cheat: opts_none && core.settings[6] != 0 }
 }
 
-/// A shareware game (`Options::shareware`) has exactly the shareware options (none of the customizing ones) and 8 people a side with the
-/// shareware attributes; the layout file of a new game is checked for that.
+/// Before rules version 6 a shareware game (`Options::shareware`) had exactly the shareware options (none of the customizing ones) and 8 people
+/// a side with the shareware attributes; the layout file of a new game is checked for that. From 6 on any team and any options go with its numbers.
 pub fn check_shareware_start(core: &Core, opts: &Options) -> Result<(), String> {
+    if opts.rules >= 6 { return Ok(()); }
     let mut want = Options::shareware(); want.rules = opts.rules;
     if opts.encode() != want.encode() { return Err("a shareware game cannot use the customizing options".into()); }
     if core.counts() != [8, 8] { return Err("a shareware game has 8 people a side".into()); }

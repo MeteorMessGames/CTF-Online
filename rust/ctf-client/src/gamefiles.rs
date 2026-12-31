@@ -1,6 +1,8 @@
 //! Which program and picture archive the player's game folder holds. The full game ships `CAPFLAG2.EXE` + `CAPFLAG.BIN`; the
 //! shareware versions ship `CAPTURE.EXE` + `CAPTURE.BIN`. Names are matched without regard to case.
 
+use ctf_formats::mapcodec::Table;
+
 fn find(dir: &str, names: &[&str]) -> Option<String> {
     let all: Vec<String> = std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).collect();
     names.iter().find_map(|n| all.iter().find(|f| f.eq_ignore_ascii_case(n)).cloned())
@@ -23,6 +25,29 @@ pub fn is_shareware(dir: impl AsRef<str>) -> bool {
 }
 /// Name under which the shareware game's one built-in map (CAPTURE.FLD inside the picture archive) is offered.
 pub const BUILTIN_MAP: &str = "CAPTURE.FLD";
+
+/// The pairs that the full game's map files and saves are packed with. The shareware program has only 16 pairs, three of them others, which fit
+/// nothing but its own map: a shareware folder reads and writes maps and turns with these, as everybody it plays with does.
+const PAIRS: [(u8, u8); 20] = [(74, 69), (50, 70), (74, 94), (75, 95), (32, 52), (33, 53), (22, 46), (27, 46), (28, 46), (56, 37), (36, 87), (49, 94), (50, 95), (49, 69), (75, 70), (51, 71), (48, 68), (57, 59), (79, 77), (80, 46)];
+/// The table for map files and saves: the full game's own, or the pairs above in a shareware folder.
+pub fn map_table(dir: &str, own: Table) -> Table {
+    if !is_shareware(dir) { return own; }
+    let mut t = [0u8; 40]; for (k, p) in PAIRS.iter().enumerate() { t[2 * k] = p.0; t[2 * k + 1] = p.1; }
+    Table(t)
+}
+
+/// A checksum of a map's ground (FNV-1a).
+pub fn ground_sum(t: &[u8]) -> u64 { t.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3)) }
+/// The checksums of the full game's 40 maps: a shareware folder can play them online, but does not keep them.
+pub const FULL_MAPS: [u64; 40] = [
+    0x99c7e09121d093f, 0xa997da06b8376dd, 0x22f3dc0baa9a7d76, 0x25ce85bb564a72be, 0x2959b1def6baa8bd, 0x39b40f47d410634c,
+    0x3f03139d9604db4b, 0x40307c448885acba, 0x4b76b5243e5d1dde, 0x529aad4994ffd600, 0x54d63b326d70a638, 0x5ca3e0fe3a3ba6a8,
+    0x5efcf8b9a5ef49ab, 0x601d40169cfcbc2c, 0x649109894f2d6187, 0x729f34858f4bf23d, 0x84eac403630de141, 0x95adeb866ce65098,
+    0x9c7de1165fa89ef8, 0x9f07c7af6f53dfc2, 0xa30a57d247af9653, 0xa6fc1cea5b4690ef, 0xab1c36c710dbd408, 0xb0c77791ef034241,
+    0xb14b775e6c2f0cae, 0xb41fcc375c027461, 0xbe0ee4fa240f23e6, 0xc33adabee87eea68, 0xcd4b616b2728857a, 0xd1e75f0bac40bf33,
+    0xd99b047a59022d95, 0xdc77e3aa877f5370, 0xdc87acadcd5186f4, 0xe048ec43830c2859, 0xe2c5f60d3c85cd1e, 0xe34b784aec5da0fd,
+    0xf1e9d82eb8e5d737, 0xf432e7ff8712688c, 0xf9dd6894bd7541db, 0xffd7e84f0ef41341,
+];
 
 /// Data segment of the unpacked shareware program, version 1.4.
 pub const SW_DS: usize = 0x3f700;

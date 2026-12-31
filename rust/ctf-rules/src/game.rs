@@ -47,7 +47,8 @@ pub const MUST_RUN: &str = "must be running to capture";
 /// Version 4: only a runner takes the flag, a capture needs the points its square costs (not always 3), nobody stays on his own flag, and a captor on a
 /// shared square steps aside (all measured in the original).
 /// Version 5: same rules; the client keeps every move of an online turn on the server (older programs, which do not, cannot open such a game).
-pub const RULES_VERSION: u8 = 5;
+/// Version 6: sight is cut at the dividing line before the rays are cast; this can change who is seen from a dark square, so both sides must agree on it.
+pub const RULES_VERSION: u8 = 6;
 
 #[derive(Clone, Debug)]
 pub struct Options {

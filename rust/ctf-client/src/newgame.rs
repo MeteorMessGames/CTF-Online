@@ -3,8 +3,8 @@
 use super::*;
 
 #[derive(Clone)]
-pub struct NewGame { /// shareware folder: the two boxes of the shareware (pages 6 and 7)
-    pub sw_human: bool, pub sw_easy: bool, pub page: u8, pub vision: [i32; 2], pub flagv: [bool; 2], pub peoplev: [bool; 2], pub dark: [bool; 2], pub maps: Vec<String>, pub mapname: String, /** folder the chosen map (`mapname`) is in; `maps` lists the folder shown in the box */ pub map_dir: String, pub msel: Option<usize>, pub caps: [u32; 2], pub cap_pct: [u32; 2], pub mov_pct: [i32; 2], pub focus: usize, pub col: usize, pub red: usize, pub blue: usize, pub persona: usize, pub prison: bool, pub placement: bool, pub scen: usize, pub scenarios: Vec<ctf_rules::scenario::Scenario>, pub sub: u8, pub sub_top: usize, pub scroll: usize, pub typed: String, pub caps_view: [u32; 2] }
+pub struct NewGame { 
+    pub page: u8, pub vision: [i32; 2], pub flagv: [bool; 2], pub peoplev: [bool; 2], pub dark: [bool; 2], pub maps: Vec<String>, pub mapname: String, /** folder the chosen map (`mapname`) is in; `maps` lists the folder shown in the box */ pub map_dir: String, pub msel: Option<usize>, pub caps: [u32; 2], pub cap_pct: [u32; 2], pub mov_pct: [i32; 2], pub focus: usize, pub col: usize, pub red: usize, pub blue: usize, pub persona: usize, pub prison: bool, pub placement: bool, pub scen: usize, pub scenarios: Vec<ctf_rules::scenario::Scenario>, pub sub: u8, pub sub_top: usize, pub scroll: usize, pub typed: String, pub caps_view: [u32; 2] }
 
 const X: i32 = 100; const Y: i32 = 6; const W_: i32 = 358; const H_: i32 = 446;
 const OK: (i32, i32, i32, i32) = (X + 40, Y + H_ - 62, 120, 44);
@@ -78,11 +78,14 @@ pub(crate) fn maps_in(dir: &str) -> Vec<String> {
     v.sort_by_key(|f| f.to_ascii_lowercase());
     v
 }
+/// A map's name as the boxes show it.
+fn stem(m: &str) -> String { let m = m.to_ascii_lowercase(); m.strip_suffix(".map").or(m.strip_suffix(".fld")).unwrap_or(&m).to_string() }
+/// What the map box lists for `folder`: the game folder's own list, or just the map files of another one.
+fn maps_of(dir: &str, folder: &str) -> Vec<String> { if folder == dir { list_maps(dir) } else { maps_in(folder) } }
 pub(crate) fn list_maps(dir: &str) -> Vec<String> {
-    // the shareware game's one map lives inside its picture archive
-    // and a shareware folder plays only that map, under either rule set
-    if crate::gamefiles::is_shareware(dir) { return vec![crate::gamefiles::BUILTIN_MAP.to_string()]; }
-    maps_in(dir)
+    // the shareware game's own map lives inside its picture archive; it stands before the map files
+    let mut v = if crate::gamefiles::is_shareware(dir) { vec![crate::gamefiles::BUILTIN_MAP.to_string()] } else { vec![] };
+    v.extend(maps_in(dir)); v
 }
 fn folders_path() -> String { format!("{}/.config/ctf-remake-folders.txt", home_dir()) }
 /// Folders outside the game folder that maps were played from (newest first): a saved game names its map but not where it was.
@@ -100,9 +103,8 @@ impl App {
 
     pub fn open_new_game(&mut self, at_title: bool) {
         let own = list_maps(&self.dir);
-        let maps = if self.file_dirs[2].is_some() { maps_in(self.play_maps_dir()) } else { own.clone() };
+        let maps = maps_of(&self.dir, self.play_maps_dir());
         if maps.is_empty() && own.is_empty() { self.pop("New game", &["No .MAP files found in the", "game folder."]); return; }
-        let stem = |m: &str| m.to_ascii_lowercase().trim_end_matches(".map").to_string();
         let cur = if self.ng_prefs.is_none() { "orchard1".to_string() } else { stem(&self.map_name) };
         // the map of the last game, where it was; else the same name, or the first map, of the game folder
         let last = self.map_dir.clone().filter(|d| maps_in(d).iter().any(|m| stem(m) == cur));
@@ -114,8 +116,8 @@ impl App {
         let o = &self.g.opts;
         let (red, persona, placement, scen, blue) = self.ng_prefs.unwrap_or((7, 7, false, 1, 0));
         let scen = if scenarios.is_empty() { 0 } else { scen };
-        self.newgame = Some(NewGame { sw_human: self.ng_sw.0, sw_easy: self.ng_sw.1, page: 0, vision: o.vision_pct, flagv: o.flag_visible, peoplev: o.people_visible, dark: o.darkness, maps, mapname, map_dir, msel: None, caps: o.flag_captures_needed, cap_pct: o.capture_pct, mov_pct: o.move_pct, focus: 0, col: 0, red, blue, persona, prison: self.g.opts.prison, placement, scen, scenarios, sub: 0, sub_top: 0, scroll: 0, typed: String::new(), caps_view: o.flag_captures_needed });
-        if let Some(n) = self.newgame.as_mut() { n.page = if !at_title { 3 } else if crate::gamefiles::is_shareware(&self.dir) { 6 } else { 1 }; }
+        self.newgame = Some(NewGame { page: 0, vision: o.vision_pct, flagv: o.flag_visible, peoplev: o.people_visible, dark: o.darkness, maps, mapname, map_dir, msel: None, caps: o.flag_captures_needed, cap_pct: o.capture_pct, mov_pct: o.move_pct, focus: 0, col: 0, red, blue, persona, prison: self.g.opts.prison, placement, scen, scenarios, sub: 0, sub_top: 0, scroll: 0, typed: String::new(), caps_view: o.flag_captures_needed });
+        if let Some(n) = self.newgame.as_mut() { n.page = if !at_title { 3 } else { 1 }; }
         if at_title && self.newgame.is_some() { self.mode = Mode::Play; }
     }
 
@@ -127,13 +129,6 @@ impl App {
             2 => { self.newgame = None; self.title = None; self.tmenu = None; self.open_online(); }
             _ => self.pop("Modem/Network", &["Modem play is not in this version.", "Pick Online to play over the internet."]),
         }
-    }
-
-    /// OK on the shareware's boxes: a game against the computer asks for the difficulty first, two humans start at once (v1.4 file 0x12EAA..0x12F11).
-    fn sw_ok(&mut self) {
-        let Some(n) = self.newgame.as_mut() else { return };
-        if n.page == 6 && !n.sw_human { n.page = 7; return; }
-        self.start_pick();
     }
 
     /// OK on Pick Settings: a game against the computer starts at once; two humans go on to Pick Location Of Opponent (original: 0x18F32..0x18FB2).
@@ -150,24 +145,26 @@ impl App {
             return;
         }
         let sw = crate::gamefiles::is_shareware(&self.dir);
-        if sw { self.ng_sw = (n.sw_human, n.sw_easy); } else { self.ng_prefs = Some((n.red, n.persona, n.placement, n.scen, n.blue)); }
+        self.ng_prefs = Some((n.red, n.persona, n.placement, n.scen, n.blue));
         let away = n.map_dir != self.dir;
-        let Some(file) = if away { maps_in(&n.map_dir) } else { list_maps(&self.dir) }.iter().find(|m| m.to_ascii_lowercase().trim_end_matches(".map") == n.mapname.to_ascii_lowercase()).cloned() else { self.pop("Unable to load map", &[]); return };
+        let Some(file) = if away { maps_in(&n.map_dir) } else { list_maps(&self.dir) }.iter().find(|m| stem(m) == n.mapname.to_ascii_lowercase()).cloned() else { self.pop("Unable to load map", &[]); return };
         let terrain = match load_terrain_from(&self.dir, &n.map_dir, &file) { Ok(t) => t, Err(e) => { if e.starts_with("OLD:") { self.pop("Map is out of date - can't be loaded", &[]); } else if e.starts_with("BAD:") { self.pop("Map File May Be Corrupted", &[]); } else { self.pop("Unable to load map", &[]); } return } };
         self.map_dir = away.then(|| n.map_dir.clone());
         if away { remember_map_folder(&n.map_dir); }
         let seed = std::env::var("CTF_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(1));
-        if sw { self.start_shareware(terrain, &file, seed, n.sw_human, n.sw_easy); return; }
         let mut def = [7, 7];
         let mut drng = Lcg(seed ^ 0xa11);
         // who plays each side: 0 = a human, else the computer with persona (value - 1). The remake runs one computer player: red (side 0,
         // left half, moves first) as in the original's default, or blue (side 1).
         let ctl = [n.red, if n.red > 0 { 0 } else { n.blue }];
-        let sc = if n.scen > 0 { n.scenarios.get(n.scen - 1).cloned() } else { None };
+        // shareware files: the shareware's numbers, and without a scenario its team of 8
+        let opts = Options { shareware: sw, ..n.options() };
+        let picked = n.scen > 0;
+        let sc = if picked { n.scenarios.get(n.scen - 1).cloned() } else { sw.then(ctf_rules::scenario::shareware) };
         for s in 0..2 { if ctl[s] > 0 { def[s] = ai::defenders_for(ctl[s] - 1, &mut drng, sc.as_ref().map_or(13, |sc| sc.counts[s]), n.options().rules); } }
         self.title = None; self.tmenu = None;
-        self.begin_board(terrain, &file, n.options(), seed, def, sc.as_ref(), [0, 1].map(|s| n.placement && ctl[s] == 0), [0, 1].map(|s| if ctl[s] > 0 { Some(ctl[s] - 1) } else { None }));
-        self.scenario_idx = if sc.is_some() { (n.scen - 1) as u16 } else { 0 };
+        self.begin_board(terrain, &file, opts, seed, def, sc.as_ref(), [0, 1].map(|s| n.placement && ctl[s] == 0), [0, 1].map(|s| if ctl[s] > 0 { Some(ctl[s] - 1) } else { None }));
+        self.scenario_idx = if picked && sc.is_some() { (n.scen - 1) as u16 } else { 0 };
         self.online = None; self.flip_col = false;
         let place = n.placement;
         let ai_side = (0..2).find(|&s| ctl[s] > 0);
@@ -178,25 +175,6 @@ impl App {
         self.msg(format!("New game on {}", file.to_ascii_lowercase().trim_end_matches(".map")));
         if place { let sides: Vec<usize> = match ai_side { Some(s) => vec![1 - s], None => vec![1, 0] }; self.begin_placement(sides, placement::After::StartLocal); }
         else { self.kickoff(); }
-    }
-
-    /// A local game under the shareware's rules: 8 fixed people a side (the computer has 6 on Easy), its placement and its one opponent.
-    /// Against the computer Red, the computer, moves first; two humans start with Blue.
-    pub(crate) fn start_shareware(&mut self, terrain: Vec<u8>, file: &str, seed: u32, human: bool, easy: bool) {
-        let mut sc = ctf_rules::scenario::shareware();
-        if easy && !human { sc.counts[0] = 6; }
-        self.title = None; self.tmenu = None;
-        self.begin_board(terrain, file, Options::shareware(), seed, [sc.counts[0] / 2, 4], Some(&sc), [false; 2], [None; 2]);
-        self.scenario_idx = 0; self.online = None; self.flip_col = false;
-        self.ai = if human { None } else { Some(ai::Ai::new(0, ai::SHAREWARE_PERSONA, self.g.placed_defenders[0].unwrap_or(sc.counts[0] / 2))) };
-        if !human { self.shuffle_names(0, seed); }
-        self.mode = Mode::Pass; self.msgs.clear();
-        self.msg(format!("New game on {}", file.to_ascii_lowercase()));
-        if human {
-            self.g.side = 1; self.turn = 1; self.sel = PER_SIDE; self.picked = false;
-            for (i, p) in self.g.persons.iter_mut().enumerate().filter(|(_, p)| p.status == Status::Free) { p.mp = if i < PER_SIDE { 0 } else { ctf_rules::base_speed_rs(true, p.attrs.movement) }; }
-            self.update_explored(); self.center_on(PER_SIDE);
-        } else { self.kickoff(); }
     }
 
     /// The first turn of a local game has been set up: a computer on side 0 (red moves first) plays it now, the human then sees
@@ -270,21 +248,7 @@ impl App {
             }
             // Leave Current Game?  (O or Enter: OK, N or Esc: NO)
             if n.page == 3 {
-                match plain_code(*k) { 0x0d | b'O' if unfinished => { self.leave_game(menu::Leaving::New); return; } 0x0d | b'O' => n.page = if crate::gamefiles::is_shareware(&self.dir) { 6 } else { 1 }, 0x1b | b'N' => { self.newgame = None; return; } _ => {} }
-                continue;
-            }
-            // the shareware's "Pick Shareware Game": H computer, U human, O OK, C Cancel; then "Difficulty Level": E, N, O (nothing cancels it)
-            if n.page == 6 {
-                match low_code(*k) {
-                    b'H' => n.sw_human = false, b'U' => n.sw_human = true,
-                    0x0d | b'O' => { self.sw_ok(); return; }
-                    0x1b | b'C' => { self.newgame = None; return; }
-                    _ => {}
-                }
-                continue;
-            }
-            if n.page == 7 {
-                match low_code(*k) { b'E' => n.sw_easy = true, b'N' => n.sw_easy = false, 0x0d | b'O' => { self.sw_ok(); return; } _ => {} }
+                match plain_code(*k) { 0x0d | b'O' if unfinished => { self.leave_game(menu::Leaving::New); return; } 0x0d | b'O' => n.page = 1, 0x1b | b'N' => { self.newgame = None; return; } _ => {} }
                 continue;
             }
             // Pick Location Of Opponent: L Local, M Modem/Network, H Help, O OK, C Cancel (low-byte keys); N picks our extra Online line
@@ -381,16 +345,6 @@ impl App {
 
     pub fn newgame_click(&mut self, p: (i32, i32)) {
         if self.folder_ask.is_some() { self.folder_input(&[], Some(p)); return; }
-        if let Some(n) = self.newgame.as_mut().filter(|n| n.page == 6 || n.page == 7) {
-            let which = n.page == 6;
-            if online::in_rect(if which { SWG_OK } else { SWD_OK }, p) { self.sw_ok(); return; }
-            if which && online::in_rect(SWG_CANCEL, p) { self.newgame = None; return; }
-            for k in 0..2 {
-                let (x, y) = if which { (171, 180 + 20 * k) } else { (201, 168 + 20 * k) };
-                if online::in_rect((x - 3, y - 1, 123, 20), p) { if which { n.sw_human = k == 1; } else { n.sw_easy = k == 0; } }
-            }
-            return;
-        }
         if self.newgame.as_ref().map_or(false, |n| n.page == 2) {
             if online::in_rect(PL_OK, p) { self.location_ok(); return; }
             if online::in_rect(PL_CANCEL, p) { self.newgame = None; return; }
@@ -505,7 +459,7 @@ pub fn draw_new_game(app: &App, cv: &mut Canvas) {
     if n.page == 2 { draw_pick_location(app, cv, n); return; }
     if n.page == 1 { draw_combos(app, cv, n); if n.sub == 7 { draw_sub7(app, cv, n); } return; }
     if n.page == 4 || n.page == 5 { draw_name(app, cv, n); return; }
-    if n.page == 6 || n.page == 7 { draw_shareware(app, cv, n); return; }
+   
     if n.page == 3 { online::message_box(app, cv, "Leave Current Game?", &app.leave_lines(), &[("OK", 1), ("NO", 2)]); }
 }
 
@@ -626,31 +580,6 @@ fn draw_pick_settings(app: &App, cv: &mut Canvas, n: &NewGame) {
     online::button_ex(app, cv, PS_CANCEL, "Cancel", 2, false, Some((31, 14)));
 }
 
-// the shareware's two boxes, measured on v1.4 (code: file 0x5594 and 0x6BAA)
-const SWG_OK: (i32, i32, i32, i32) = (152, 250, 69, 42);
-const SWG_CANCEL: (i32, i32, i32, i32) = (275, 249, 71, 44);
-const SWD_OK: (i32, i32, i32, i32) = (212, 233, 69, 42);
-fn draw_shareware(app: &App, cv: &mut Canvas, n: &NewGame) {
-    let black = 0xFF_00_00_00;
-    let mut line = |cv: &mut Canvas, x: i32, y: i32, on: bool, t: &str, ux: i32, uw: i32| {
-        options::checkbox(cv, x, y, on, false); app.atlas.gtext(cv, x + 25, y, t, black); cv.rect(x + 24 + ux, y + 14, uw, 1, black);
-    };
-    if n.page == 6 {
-        online::dialog_ex(app, cv, 100, 100, 301, 216, "Pick Shareware Game", (0, 1));
-        cv.rect(156, 145, 186, 81, online::PINK); online::bevel(cv, 156, 145, 186, 81, false);
-        app.atlas.gtext(cv, 156 + (186 - app.atlas.text_width("Which Game")) / 2, 150, "Which Game", 0xFF_00_00_FF);
-        cv.rect(158, 167, 182, 1, online::SLATE); cv.rect(158, 168, 182, 1, online::WHITE);
-        line(cv, 171, 180, !n.sw_human, "Human vs. Computer", 0, 9); line(cv, 171, 200, n.sw_human, "Human vs. Human", 7, 9);
-        online::button(app, cv, SWG_OK, "OK", 1, true);
-        online::button_ex(app, cv, SWG_CANCEL, "Cancel", 2, false, Some((31, 14)));
-    } else {
-        online::dialog_ex(app, cv, 160, 114, 177, 181, "Difficulty Level", (0, 1));
-        cv.rect(186, 159, 122, 55, online::PINK); online::bevel(cv, 186, 159, 122, 55, false);
-        line(cv, 201, 168, n.sw_easy, "Easy", 0, 7); line(cv, 201, 188, !n.sw_easy, "Normal", 0, 10);
-        online::button(app, cv, SWD_OK, "OK", 1, true);
-    }
-}
-
 fn draw_pick_location(app: &App, cv: &mut Canvas, n: &NewGame) {
     online::dialog_ex(app, cv, 100, 100, 301, PL_H, "Pick Location Of Opponent", (0, 1));
     cv.rect(156, 145, 186, 96 + 40, online::PINK); online::bevel(cv, 156, 145, 186, 96 + 40, false);
@@ -767,7 +696,7 @@ pub fn arrow(cv: &mut Canvas, x: i32, y: i32, up: bool) {
     cv.rect(x + 2, y + if up { 9 } else { 5 }, 11, 1, s);
 }
 
-fn map_names(n: &NewGame) -> Vec<String> { n.maps.iter().map(|m| m.to_ascii_lowercase().trim_end_matches(".map").to_string()).collect() }
+fn map_names(n: &NewGame) -> Vec<String> { n.maps.iter().map(|m| stem(m)).collect() }
 
 fn right(r: (i32, i32, i32, i32), m: i32) -> (i32, i32, i32, i32) { (r.0 + m, r.1, r.2, r.3) }
 /// Windows gives a resolved path in its long form (\\?\C:\... or \\?\UNC\server\...), in which ".." and "/" do not work.

@@ -40,7 +40,8 @@ mod ai;
 mod replaytest;
 mod update;
 mod addrseal;
-mod mapedit; mod keep; mod alerts; mod social;
+mod mapedit; mod keep; mod alerts; mod glide;
+mod social;
 mod stats;
 use online::{Online, OnlineUi};
 use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
@@ -306,6 +307,9 @@ struct App {
     pic: (i32, i32),
     /// the pointer is at the edge of the window: (down, right), each -1, 0 or 1
     edge: (i32, i32),
+    glide: glide::Glide,
+    /// the window has the keyboard
+    active: bool,
     /// modern controls: the square under the pointer and the route the selected person would take there (`route`)
     route_now: Option<((i32, i32), (Vec<((i32, i32), i32)>, u8))>,
     /// the setting the pointer rests on, and since when
@@ -384,8 +388,6 @@ struct App {
     help: Option<help::Help>,
     newgame: Option<newgame::NewGame>,
     ng_prefs: Option<(usize, usize, bool, usize, usize)>,
-    /// the shareware's last choices: against a human, Easy (its first defaults: the computer, Easy)
-    ng_sw: (bool, bool),
     placing: Option<placement::Placing>,
     scores_ui: Option<scores::ScoresUi>,
     scenario_idx: u16,
@@ -551,7 +553,7 @@ fn new_game_v3(terrain: Vec<u8>, seed: u32, opts: Options, defenders: [usize; 2]
     let mut rng = Lcg(seed);
     let tile = |r: i32, c: i32| terrain[(c * ROWS + r) as usize];
     // a computer team follows its opponent's table row (persona, attacker spread and share); other teams the human default
-    let profiles = [0, 1].map(|s| if opts.shareware { Profile::shareware() } else { match personas[s] { Some(p) => Profile::for_persona(p), None => Profile::with_attackers(counts[s].saturating_sub(defenders[s].min(counts[s])), counts[s]) } });
+    let profiles = [0, 1].map(|s| if opts.shareware && personas[s].is_none() { Profile::shareware() } else { match personas[s] { Some(p) => Profile::for_persona(p), None => Profile::with_attackers(counts[s].saturating_sub(defenders[s].min(counts[s])), counts[s]) } });
     let layout = setup(&tile, counts, profiles, hand, &mut rng);
     let mut persons: Vec<Person> = vec![];
     for side in 0..2 {
@@ -859,7 +861,9 @@ impl App {
         if self.ai.as_ref().map_or(false, |a| a.side == side) { return; }
         let cols = if side == 0 { 100..199 } else { 1..100 };
         for c in cols { for r in 1..99 { self.explored[side][(c * ROWS + r) as usize] = false; } }
-        for e in 0..self.g.persons.len() { if self.g.side_of(e) as usize != side { self.last_seen[side][e] = None; } }
+        // only the enemy half goes dark: question marks on the own half stay
+        let far = |c: i32| if side == 0 { c >= 100 } else { c < 100 };
+        for m in self.last_seen[side].iter_mut() { if m.map_or(false, |(_, c)| far(c)) { *m = None; } }
     }
 
     fn update_explored(&mut self) {
@@ -887,7 +891,9 @@ impl App {
                 for d in -range..=range { ring.push((r0 - range, c0 + d)); ring.push((r0 + range, c0 + d)); ring.push((r0 + d, c0 - range)); ring.push((r0 + d, c0 + range)); }
             } else {
                 // 0x28d76: the rectangle around the person is clamped to the map (rows 1..98, columns 1..198) before the rays to its edge are cast
-                let (top, bot, left, right) = ((r0 - range).max(1), (r0 + range).min(98), (c0 - range).max(1), (c0 + range).min(198));
+                let (top, bot, mut left, mut right) = ((r0 - range).max(1), (r0 + range).min(98), (c0 - range).max(1), (c0 + range).min(198));
+                // rules >= 6: and cut at the dividing line, so only the enemy half is looked at (the own half is always known)
+                if self.g.opts.rules >= 6 { if side == 0 { left = left.max(100); } else { right = right.min(99); } if left > right { continue; } }
                 let skip = std::env::var("CTF_SKIPEDGE").ok();
                 let skipb = skip.as_deref() == Some("1");
                 for c in left..=right { if !(skipb && r0 - range < 1) { ring.push((top, c)); } if !(skipb && r0 + range > 98) { ring.push((bot, c)); } }
@@ -1017,11 +1023,17 @@ impl App {
     fn mark_last_seen(&mut self, side: usize) {
         if self.demo.is_some() || self.ai.as_ref().map_or(false, |a| a.side == side) { return; }
         for e in 0..self.g.persons.len() { if self.g.side_of(e) as usize != side { self.last_seen[side][e] = None; } }
+        let mut from: Vec<Option<(i32, i32)>> = vec![None; self.g.persons.len()];
         for r in &self.pending {
             let who = if r[2] >= 0x45 { r[3] } else if r[2] < 50 { r[3] } else { continue } as usize;
             if who >= self.g.persons.len() || self.g.side_of(who) as usize == side || self.g.persons[who].status != Status::Free { continue; }
             // a capture or escape is recorded on the other person's square; the one who tried it stands where the file has him
-            let at = if r[2] < 50 { let p = &self.g.persons[who]; (p.row, p.col) } else { (u16::from_le_bytes([r[6], r[7]]) as i32, u16::from_le_bytes([r[4], r[5]]) as i32) };
+            let spot = |r: &[u8; 10]| (u16::from_le_bytes([r[6], r[7]]) as i32, u16::from_le_bytes([r[4], r[5]]) as i32);
+            let at = if r[2] < 50 {
+                // or, when he stood on somebody's square and stepped aside after the try, on the square he tried it from
+                let (p, v) = (&self.g.persons[who], spot(r));
+                from[who].filter(|&(a, b)| (a - v.0).abs().max((b - v.1).abs()) == 1).unwrap_or((p.row, p.col))
+            } else { from[who] = Some(spot(r)); spot(r) };
             // no mark while he stands on ground this side has not uncovered
             let now = { let p = &self.g.persons[who]; (p.col * ROWS + p.row) as usize };
             self.last_seen[side][who] = if self.g.flags[side] != at && self.explored[side].get(now) == Some(&true) { Some(at) } else { None };
@@ -1125,7 +1137,11 @@ impl App {
                 if let Some(p) = self.g.persons.get(actor) { let sp = self.base.as_ref().and_then(|b| b.persons.get(actor)).map(|q| q[17] as usize).filter(|&v| v < 20).unwrap_or_else(|| self.cell(actor)); self.pb_cap = Some((p.row, p.col, self.g.tile(p.row, p.col), sp)); }
                 self.start_anim(row, col);
             }
-            else if let Some((or, oc, _)) = old {
+            else if let Some((or, oc)) = match code {
+                // a step's entry says which way it went, so the first one a person is seen with slides too; a question mark just appears
+                0x46..=0x5C if !matches!(r[0], 9 | 19) => { let k = code as i32 - 0x46; Some((row - (k % 10 - 1), col - (k / 10 - 1))) }
+                _ => old.map(|o| (o.0, o.1)),
+            } {
                 // a step the player saw: slide the person exactly like the original's own step does (same routine)
                 let (dr, dc) = (row - or, col - oc);
                 if (dr != 0 || dc != 0) && dr.abs() <= 1 && dc.abs() <= 1 && r[0] < 20 && self.explored[self.side()][(oc * ROWS + or) as usize] {
@@ -1187,7 +1203,9 @@ impl App {
     /// The enemies drawn on the maps: the seen ones, plus all of them with the "people visible" option (rules >= 3; the original only draws them).
     /// The ground drawn for `side`: what it has uncovered, or in Vision Mode only what is lit there.
     fn ground(&self, side: usize) -> &Vec<bool> { if self.vision_on { if let Some(v) = &self.vision_cells { return v; } } &self.explored[side] }
-    fn drawn_enemies(&self) -> Vec<usize> { let mut v = self.g.drawn_persons(self.side(), &self.visible_enemies()); v.retain(|&e| !self.playback_hides(e)); v }
+    fn drawn_enemies(&self) -> Vec<usize> { if self.reviewing() { return (0..self.g.persons.len()).filter(|&i| self.g.side_of(i) as usize != self.side() && self.g.persons[i].status == Status::Free).collect(); } let mut v = self.g.drawn_persons(self.side(), &self.visible_enemies()); v.retain(|&e| !self.playback_hides(e)); v }
+    /// "Look At Other Side?" was answered OK: everybody on the board shows, on the maps too.
+    fn reviewing(&self) -> bool { self.mode == Mode::Won && (self.eog == 2 || self.eog == 4) }
     /// During a playback the opponents it is about are not drawn where they ended up (0x2763B clears their +38 and the board drawing 0xEB6C then
     /// shows only the ground); the playback itself draws them where they were seen.
     fn playback_hides(&self, e: usize) -> bool { self.mode == Mode::Playback && self.demo.is_none() && self.g.side_of(e) as usize != self.side() && self.viewer_log.iter().any(|r| r[3] as usize == e || (r[2] < 50 && r[2] as usize == e)) }
@@ -1478,7 +1496,7 @@ impl App {
 
     /// One step with the move-log bookkeeping, but no screen effects (shared by the player and the computer).
     fn step_core(&mut self, who: usize, d: Dir) -> Event {
-        let (old_sprite, old_row, old_col, stood) = (self.sprite(who), self.g.persons[who].row, self.g.persons[who].col, self.g.persons[who].stance == 0);
+        let (old_row, old_col, stood) = (self.g.persons[who].row, self.g.persons[who].col, self.g.persons[who].stance == 0);
         self.actions.push(ctf_verify::Action::Step { person: who as u8, dir: ctf_verify::dir_index(d) });
         let held: Vec<(usize, (i32, i32))> = (0..self.g.persons.len()).filter(|&i| self.g.persons[i].status == Status::Jailed).map(|i| (i, (self.g.persons[i].row, self.g.persons[i].col))).collect();
         let ev = self.g.step(who, d);
@@ -1513,13 +1531,6 @@ impl App {
                 }
                 if dc != 0 { self.facing[who] = dc > 0; } // (after the stance change: he gets up facing the way he stood)
                 if self.seen_by_enemy(who) {
-                    if !self.started[who] {
-                        // the first logged step of a person is preceded by a record of where it stood
-                        let new = (self.g.persons[who].row, self.g.persons[who].col);
-                        self.g.persons[who].row = old_row; self.g.persons[who].col = old_col;
-                        self.log_record(who, old_sprite, 0x45, who, 0);
-                        self.g.persons[who].row = new.0; self.g.persons[who].col = new.1;
-                    }
                     let (sp, code) = (self.sprite(who), (0x47 + (dc + 1) * 10 + dr) as u8);
                     self.log_record(who, sp, code, who, (332 + 4 * dr + dc) as u16);
                     self.log_open = true;
@@ -1825,7 +1836,7 @@ impl App {
     /// Modern controls: the End Turn button under the team list.
     /// The End Turn button of the modern controls; in an online match it leaves room for Chat.
     /// The six buttons under the team list of shareware v1.4: End Turn, Map, Next, Help, Prev, Vision.
-    /// Not with more than the shareware's 8 a side (its files can play an online game under the full rules, 13 a side): that list needs the whole panel.
+    /// Not with more than the shareware's 8 a side (a scenario can have 24): that list needs the whole panel.
     pub fn small_team(&self) -> bool { self.etext.v14 && self.roster_count() <= 8 }
     fn six(&self) -> bool { self.small_team() && self.mode == Mode::Play && self.placing.is_none() && self.demo.is_none() && self.title.is_none() }
     fn six_at(p: (i32, i32)) -> Option<usize> { (0..6).find(|&k| online::in_rect(SIX(k), p)) }
@@ -1879,9 +1890,9 @@ impl App {
 
     /// The square under the pointer; None off the field.
     fn tile_under(&self) -> Option<(i32, i32)> {
-        let (x, y) = self.fp;
+        let (x, y) = self.fp; let g = self.glide_px();
         if x < 0 || y < 0 || x >= self.pic.0 - 160 || y >= self.pic.1 { return None; }
-        let (r, c) = (self.scroll.0 + y / TILE, self.scroll.1 + x / TILE);
+        let (r, c) = (self.scroll.0 + (y + g.0).div_euclid(TILE), self.scroll.1 + (x + g.1).div_euclid(TILE));
         if r < ROWS && c < COLS { Some((r, c)) } else { None }
     }
     fn mid_row(&self, r: i32) -> i32 { (r - self.view.0 / 2).clamp(-1, ROWS - self.view.0) }
@@ -1981,7 +1992,7 @@ fn draw_game(app: &App, cv: &mut Canvas, filter: Filter, integer: bool) {
         draw_pass(app, cv);
         return;
     }
-    draw_field(app, cv, side);
+    glide::draw(app, cv, side);
     draw_topbar(app, cv);
     draw_panel(app, cv, filter, integer);
     draw_boxes(app, cv, false);
@@ -2021,7 +2032,7 @@ fn draw_wide(app: &App, cv: &mut Canvas) {
     }
     let side = app.side();
     if app.mode == Mode::Pass { for ty in 0..=h / TILE { for tx in 0..=w / TILE { app.atlas.tile(cv, 46, tx * TILE, ty * TILE); } } }
-    else { cv.buf.fill(rgb(0, 0, 0)); draw_field(app, cv, side); }
+    else { cv.buf.fill(rgb(0, 0, 0)); glide::draw(app, cv, side); }
     draw_topbar(app, cv);
     // the side panel, its pattern running down to the bottom
     let grey = app.vision_on || (app.mode == Mode::Playback && app.demo.is_none()) || (app.mode == Mode::Pass && app.ai_playback) || (app.mode == Mode::Won && (app.eog == 2 || app.eog == 4));
@@ -2061,9 +2072,9 @@ fn picture(app: &App, set: &DisplaySettings, win: (usize, usize)) -> (usize, usi
 }
 /// Which edge of the window a point is at: (down, right), each -1, 0 or 1.
 fn edge_of(x: f32, y: f32, dw: usize, dh: usize) -> (i32, i32) {
-    let m = (dh as f32 / 160.0).max(3.0);
-    let side = |p: f32, n: usize| if p < m { -1 } else if p >= n as f32 - m { 1 } else { 0 };
-    (side(y, dh), side(x, dw))
+    let m = (dh as f32 / 54.0).max(8.0);
+    let side = |p: f32, n: usize, first: f32| if p < first { -1 } else if p >= n as f32 - m { 1 } else { 0 };
+    (side(y, dh, m / 2.0), side(x, dw, m)) // (thinner at the top, where the menus are)
 }
 /// The pointer in the 640 x 480 layout of what is under it.
 fn pointer(win: &Window, set: &DisplaySettings, app: &mut App) -> Option<(i32, i32)> {
@@ -2072,7 +2083,9 @@ fn pointer(win: &Window, set: &DisplaySettings, app: &mut App) -> Option<(i32, i
     let (w, h, crt) = picture(app, set, (dw, dh));
     app.pic = (w as i32, h as i32);
     let at = LATCH.with(|l| l.get()).or_else(|| win.get_mouse_pos(MouseMode::Discard));
-    app.edge = at.map_or((0, 0), |(x, y)| edge_of(x, y, ww, wh));
+    // in fullscreen the pointer may slip on to a second monitor: that still pushes at the edge, as long as the game has the keyboard
+    let push = at.or_else(|| if app.opts.fullscreen && app.active { win.get_mouse_pos(MouseMode::Pass) } else { None });
+    app.edge = push.map_or((0, 0), |(x, y)| edge_of(x, y, ww, wh));
     // in the black around a smaller fullscreen picture there is nothing to point at
     let at = at.map(|(x, y)| (x - px as f32, y - py as f32)).filter(|p| (dw, dh) == (ww, wh) || p.0 >= 0.0 && p.1 >= 0.0 && p.0 < dw as f32 && p.1 < dh as f32);
     // whole scales leave a few pixels at the right and the bottom: there the pointer counts as on the wide picture's edge
@@ -2095,13 +2108,14 @@ fn fit(win: &Window, set: &DisplaySettings, app: &mut App, cv: &mut Canvas) -> c
 
 /// Captured and returning people are parked at (500, 500) or (600, 600), off the map.
 fn off_board(p: &Person) -> bool { !(0..ROWS).contains(&p.row) || !(0..COLS).contains(&p.col) }
+/// `at`: the square at the top left; `shift`: how much further left and up the pointer's picture starts (glide.rs).
 /// The playing field, as many squares as the canvas holds left of the side panel (partly visible ones too).
-fn draw_field(app: &App, cv: &mut Canvas, side: usize) {
+fn draw_field(app: &App, cv: &mut Canvas, side: usize, at: (i32, i32), shift: (i32, i32)) {
     let (fw, fh) = (cv.w as i32 - 160, cv.h as i32);
     let (vr, vc) = ((fh + TILE - 1) / TILE, (fw + TILE - 1) / TILE);
-    let vis = if app.mode == Mode::Won && (app.eog == 2 || app.eog == 4) { (0..app.g.persons.len()).collect() } else { app.drawn_enemies() };
+    let vis = app.drawn_enemies();
     for y in 0..vr { for x in 0..vc {
-        let (r, c) = (app.scroll.0 + y, app.scroll.1 + x);
+        let (r, c) = (at.0 + y, at.1 + x);
         if r < 0 || r >= ROWS || c >= COLS { continue; } // the scroll row -1 (map row 0 right under the menu bar) leaves one row under the bar
         if app.ground(side)[(c * ROWS + r) as usize] || app.placement_sees(side, c) {
             // any id is a cell of the tile sheet (column id % 20, row id / 20), as in the original
@@ -2117,7 +2131,7 @@ fn draw_field(app: &App, cv: &mut Canvas, side: usize) {
             for (x, y) in [(k * TILE, t), (t, k * TILE)] { if x < fw && y < fh { let i = y as usize * cv.w + x as usize; let p = cv.buf[i]; cv.buf[i] = rgb((p >> 16 & 255) / 2, (p >> 8 & 255) / 2, (p & 255) / 2); } }
         } }
     }
-    let on = |r: i32, c: i32| -> Option<(i32, i32)> { let (y, x) = (r - app.scroll.0, c - app.scroll.1); if (0..vr).contains(&y) && (0..vc).contains(&x) { Some((x * TILE, y * TILE)) } else { None } };
+    let on = |r: i32, c: i32| -> Option<(i32, i32)> { let (y, x) = (r - at.0, c - at.1); if (0..vr).contains(&y) && (0..vc).contains(&x) { Some((x * TILE, y * TILE)) } else { None } };
     for s in 0..2 {
         let (fr, fc) = app.g.flags[s];
         if (s == side || app.explored[side][(fc * ROWS + fr) as usize] || (app.g.opts.rules >= 3 && app.flag_seen[s])) && !(s == side && app.carried() == Some(placement::Carry::Flag)) {
@@ -2128,7 +2142,7 @@ fn draw_field(app: &App, cv: &mut Canvas, side: usize) {
         for s in 0..2usize {
             let (jr, jc) = app.g.jails[s];
             if s != side && !app.explored[side][(jc * ROWS + jr) as usize] { continue; }
-            if let (Some((x0, y0)), Some((x1, y1))) = (on(jr.max(app.scroll.0), jc.max(app.scroll.1)), on((jr + JAIL_ROWS - 1).min(app.scroll.0 + vr - 1), (jc + JAIL_COLS - 1).min(app.scroll.1 + vc - 1))) {
+            if let (Some((x0, y0)), Some((x1, y1))) = (on(jr.max(at.0), jc.max(at.1)), on((jr + JAIL_ROWS - 1).min(at.0 + vr - 1), (jc + JAIL_COLS - 1).min(at.1 + vc - 1))) {
                 cv.frame(x0, y0, x1 + TILE - x0, y1 + TILE - y0, rgb(255, 220, 0));
             }
         }
@@ -2181,7 +2195,7 @@ fn draw_field(app: &App, cv: &mut Canvas, side: usize) {
     if let Some(item) = app.carried() {
         let (mx, my) = app.fp;
         let spr = match item { placement::Carry::Flag => app.fam(side) + 5, placement::Carry::Person(_) => app.fam(side) + 3 };
-        app.atlas.sprite(cv, spr, mx - TILE / 2, my - TILE / 2);
+        app.atlas.sprite(cv, spr, mx + shift.0 - TILE / 2, my + shift.1 - TILE / 2);
     }
     if let Some(a) = &app.step_anim {
         // while the view scrolls the person is on no square at all (the original has already cleared its old square and not yet entered the new one)
@@ -2383,7 +2397,7 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
     if pbm { for g in app.pb_trail.iter() { let (x, y) = mm(g.0, g.1); if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, 3.min(mx + mw - 2 - x), 3.min(my + mh - 2 - y), team_c); } }
         for g in app.ghosts.iter().flatten().filter(|g| app.explored[side][(g.1 * ROWS + g.0) as usize]) { let (x, y) = mm(g.0, g.1); if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, 3.min(mx + mw - 2 - x), 3.min(my + mh - 2 - y), team_c); } }
         if let Some((r, c)) = app.pb_last.map(|l| (l.1, l.2)).or(app.pb_focus) { let (x, y) = mm(r, c); if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, 3.min(mx + mw - 2 - x), 3.min(my + mh - 2 - y), white); } } }
-    for d in if pbm { vec![] } else { app.visible_enemies() } { let p = &app.g.persons[d]; let (x, y) = mm(p.row, p.col);
+    for d in if pbm { vec![] } else if app.reviewing() { app.drawn_enemies() } else { app.visible_enemies() } { let p = &app.g.persons[d]; let (x, y) = mm(p.row, p.col);
         if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, 3.min(mx + mw - 2 - x), 3.min(my + mh - 2 - y), foe_c); } }
     for i in app.mine().collect::<Vec<_>>() { let p = &app.g.persons[i];
         let Some(at) = app.pb_place(i).map_or((p.status == Status::Free).then_some((p.row, p.col)), |q| q.map(|q| (q.0, q.1))) else { continue };
@@ -2589,7 +2603,7 @@ fn rec_at(t: &serde_json::Value, turn_idx: usize, i: usize) -> (i32, i32) {
 
 fn load_pair_table(dir: &str) -> Option<mapcodec::Table> {
     let exe = std::fs::read(crate::gamefiles::exe_path(dir)).ok()?;
-    mapcodec::Table::from_unpacked_module(&lzexe::unpack(&exe).ok()?).ok()
+    mapcodec::Table::from_unpacked_module(&lzexe::unpack(&exe).ok()?).ok().map(|t| gamefiles::map_table(dir, t))
 }
 
 /// A refused file as one error string: title, then the dialog lines, separated by newlines.
@@ -2613,7 +2627,7 @@ fn load_terrain_from(dir: &str, from: &str, map: &str) -> Result<Vec<u8>, String
     let name = if std::path::Path::new(from).join(map).exists() { map.to_string() } else { newgame::maps_in(from).into_iter().find(|m| m.eq_ignore_ascii_case(map)).unwrap_or_else(|| map.to_string()) };
     let data = std::fs::read(std::path::Path::new(from).join(name)).map_err(|e| format!("{map}: {e}"))?;
     // the original's messages 101 (first byte is not its map version) and 113 (the 10000 squares do not decode cleanly) are told apart by the prefix
-    mapcodec::decode_map(&data, &table).map_err(|e| if matches!(e, mapcodec::Error::BadMagic(_)) { format!("OLD: decode {map}: {e:?}") } else { format!("BAD: decode {map}: {e:?}") })
+    mapcodec::decode_map(&data, &gamefiles::map_table(dir, table)).map_err(|e| if matches!(e, mapcodec::Error::BadMagic(_)) { format!("OLD: decode {map}: {e:?}") } else { format!("BAD: decode {map}: {e:?}") })
 }
 
 /// A game loaded from the original's .MD2/.SV2 file: the engine state plus what each side has already uncovered.
@@ -2647,10 +2661,11 @@ fn find_save_map(dir: &str, more: &[String], data: &[u8]) -> Option<Vec<u8>> {
     }
     if cands.len() < 2 { return cands.pop(); }
     let module = lzexe::unpack(&std::fs::read(gamefiles::exe_path(dir)).ok()?).ok()?;
-    let sv = ctf_formats::save::parse(data, &mapcodec::Table::from_unpacked_module(&module).ok()?).ok()?;
-    let off = |t: &Vec<u8>| [&sv.layer_a, &sv.layer_b].iter().map(|l| l.iter().zip(t).filter(|(a, b)| **a != 72 && a != b).count()).sum::<usize>();
-    cands.into_iter().min_by_key(off) // (the first of equals)
+    let sv = ctf_formats::save::parse(data, &gamefiles::map_table(dir, mapcodec::Table::from_unpacked_module(&module).ok()?)).ok()?;
+    cands.into_iter().min_by_key(|t| off_map(&sv, t)) // (the first of equals)
 }
+/// How many uncovered squares of a save do not show this map's ground.
+fn off_map(sv: &ctf_formats::save::Save, t: &[u8]) -> usize { [&sv.layer_a, &sv.layer_b].iter().map(|l| l.iter().zip(t).filter(|(a, b)| **a != 72 && a != b).count()).sum() }
 
 /// `terrain`/`opts` come from the server for online games (the map is then not needed in the game folder).
 fn load_save_with(dir: &str, data: &[u8], is_turn_file: bool, terrain: Option<Vec<u8>>, opts: Option<Options>) -> Result<Loaded, String> {
@@ -2658,7 +2673,7 @@ fn load_save_with(dir: &str, data: &[u8], is_turn_file: bool, terrain: Option<Ve
     let exe = std::fs::read(crate::gamefiles::exe_path(dir)).map_err(|e| format!("CAPFLAG2.EXE: {e}"))?;
     let module = lzexe::unpack(&exe).map_err(|e| format!("unpack: {e:?}"))?;
     let table = mapcodec::Table::from_unpacked_module(&module).map_err(|e| format!("table: {e:?}"))?;
-    let sv = save::parse(data, &table).map_err(parse_error)?;
+    let mut sv = save::parse(data, &gamefiles::map_table(dir, table.clone())).map_err(parse_error)?;
     let core = save::parse_core(data).map_err(parse_error)?;
     let map_name = core.info.map_name.clone();
     let terrain = match terrain {
@@ -2670,9 +2685,11 @@ fn load_save_with(dir: &str, data: &[u8], is_turn_file: bool, terrain: Option<Ve
             load_terrain(dir, &map_file)?
         }
     };
-    // the file has no word for the rule set: a local game with the shareware's map and people is a shareware game
-    let opts = opts.or_else(|| (map_name.eq_ignore_ascii_case(gamefiles::BUILTIN_MAP) && ctf_verify::has_shareware_people(&core)).then(Options::shareware));
-    let l = ctf_verify::load(&core, terrain, is_turn_file, opts);
+    // saves of the shareware folder up to 0.9.41 were packed with the shareware's own pairs
+    if gamefiles::is_shareware(dir) { if let Ok(old) = save::parse(data, &table) { if off_map(&old, &terrain) < off_map(&sv, &terrain) { sv = old; } } }
+    // the file has no word for the rule set: a local game goes by the shareware's numbers with the shareware's files, and with its map and people
+    let sw = gamefiles::is_shareware(dir) || map_name.eq_ignore_ascii_case(gamefiles::BUILTIN_MAP) && ctf_verify::has_shareware_people(&core);
+    let l = if opts.is_some() { ctf_verify::load(&core, terrain, is_turn_file, opts) } else { ctf_verify::load_local(&core, terrain, is_turn_file, sw) };
     let (game, turn, pre_turn, flag_notices, cheat) = (l.game, l.turn, l.pre_turn, l.flag_notices, l.cheat);
     // each side's uncovered cells: layer A / B, 72 = black. Pick the order so the mover's people stand on uncovered ground.
     let seen = |l: &Vec<u8>| -> Vec<bool> { l.iter().map(|&v| v != 72).collect() };
@@ -2756,8 +2773,8 @@ fn main() {
     let first = { let s = game.side as usize; (s * PER_SIDE..(s + 1) * PER_SIDE).find(|&i| game.persons[i].status == Status::Free).unwrap_or(s * PER_SIDE) };
     let (opts0, opts_err) = options::Opts::load_checked_in(dir);
     let save_name = if lower.ends_with(".md2") || lower.ends_with(".sv2") { std::path::Path::new(&map).file_stem().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default() } else { String::new() };
-    let mut app = App { view: (VIEW, VIEW), fp: (-1, -1), pic: (W as i32, H as i32), edge: (0, 0), auto: false, route_now: None, route_key: Default::default(), tip_at: Default::default(), way: None, bumped: Default::default(), auto_seen: vec![], walk_since: std::time::Instant::now(), last_pick: None, picked: false, mapedit: None, cap_show: None, end_offered: false, gm_mouse: None, leaving: None, name_of: std::array::from_fn(|i| i as u8), eog_keep: None, update: None, upd: update::UpdNet::new(), save_name, g: game, explored, flag_seen, sel: first, scroll: (0, 0), msgs: vec![], mode: Mode::Pass,
-        ended: None, btn_tone: false, keep: None, mute: false, alerts: Default::default(), social: Default::default(), rng: Lcg(seed ^ 0x9e37), ai_seed: None, whistles: 0, whistle_at: None, ai_pref: 0, ai_step_ok: true, ai_forced_capture: false, ai_mp0: None, ai_mem2: Default::default(), ai_mem: Default::default(), confirm: None, folder_ask: None, file_dirs: [None, None, None], map_dir: None, popup: None, menu: None, menu_id: 1, bar_hold: None, alt: false, demo: None, sys: None, sys_info: sysmenu::Info::default(), sys_req: None, sys_drag: false, quit: false, picker: None, opts: opts0, opts_dlg: None, sound_dlg: None, vision_dlg: None, vision_pick: None, vision_cells: None, vision_on: false, settings_dlg: false, actions: vec![], start_snapshot: None, cheat: false, help: None, newgame: None, ng_prefs: None, ng_sw: (false, true), pb_ask: 0, placing: None, scores_ui: None, scenario_idx: 0, after_pass: None, ai: None, ai_playback: false, gmap: false, ln: Default::default(), etext: exetext::Texts::load(&dir), popup_co: None, learn_queue: vec![], last_stance: (usize::MAX, 0), sound: None, anim: None, step_anim: None, pending_slide: None, flip_col: false, anim_pop: None, anim_rumble: 0, anim_frames: 40, hold: None, tmenu: None, title: if std::env::var_os("CTF_NOTITLE").is_some() || std::env::var_os("CTF_AITRACE").is_some() { None } else { load_title(&dir) }, last_seen: [vec![None; 50], vec![None; 50]], spotted: vec![], frame: 0, end_ask: false, letter_ask: false, move_dlg: false, gm_frame: None, gm_info: false, won_fill: None, flag_queue: vec![], after_more: vec![], panel_hold: None, held_scores: None, eog: 0, won_view: (0, 0), eog_stats: (0, 0, false), mpos: (-1, -1), mdown: false, mtile: std::cell::Cell::new((0, 0)), msg_at: std::cell::Cell::new((0, std::time::Instant::now())), palette: palette(), atlas, base, views, map_name, dir: dir.clone(), player_name: String::new(),
+    let mut app = App { view: (VIEW, VIEW), fp: (-1, -1), pic: (W as i32, H as i32), edge: (0, 0), glide: Default::default(), active: true, auto: false, route_now: None, route_key: Default::default(), tip_at: Default::default(), way: None, bumped: Default::default(), auto_seen: vec![], walk_since: std::time::Instant::now(), last_pick: None, picked: false, mapedit: None, cap_show: None, end_offered: false, gm_mouse: None, leaving: None, name_of: std::array::from_fn(|i| i as u8), eog_keep: None, update: None, upd: update::UpdNet::new(), save_name, g: game, explored, flag_seen, sel: first, scroll: (0, 0), msgs: vec![], mode: Mode::Pass,
+        ended: None, btn_tone: false, keep: None, mute: false, alerts: Default::default(), social: Default::default(), rng: Lcg(seed ^ 0x9e37), ai_seed: None, whistles: 0, whistle_at: None, ai_pref: 0, ai_step_ok: true, ai_forced_capture: false, ai_mp0: None, ai_mem2: Default::default(), ai_mem: Default::default(), confirm: None, folder_ask: None, file_dirs: [None, None, None], map_dir: None, popup: None, menu: None, menu_id: 1, bar_hold: None, alt: false, demo: None, sys: None, sys_info: sysmenu::Info::default(), sys_req: None, sys_drag: false, quit: false, picker: None, opts: opts0, opts_dlg: None, sound_dlg: None, vision_dlg: None, vision_pick: None, vision_cells: None, vision_on: false, settings_dlg: false, actions: vec![], start_snapshot: None, cheat: false, help: None, newgame: None, ng_prefs: None, pb_ask: 0, placing: None, scores_ui: None, scenario_idx: 0, after_pass: None, ai: None, ai_playback: false, gmap: false, ln: Default::default(), etext: exetext::Texts::load(&dir), popup_co: None, learn_queue: vec![], last_stance: (usize::MAX, 0), sound: None, anim: None, step_anim: None, pending_slide: None, flip_col: false, anim_pop: None, anim_rumble: 0, anim_frames: 40, hold: None, tmenu: None, title: if std::env::var_os("CTF_NOTITLE").is_some() || std::env::var_os("CTF_AITRACE").is_some() { None } else { load_title(&dir) }, last_seen: [vec![None; 50], vec![None; 50]], spotted: vec![], frame: 0, end_ask: false, letter_ask: false, move_dlg: false, gm_frame: None, gm_info: false, won_fill: None, flag_queue: vec![], after_more: vec![], panel_hold: None, held_scores: None, eog: 0, won_view: (0, 0), eog_stats: (0, 0, false), mpos: (-1, -1), mdown: false, mtile: std::cell::Cell::new((0, 0)), msg_at: std::cell::Cell::new((0, std::time::Instant::now())), palette: palette(), atlas, base, views, map_name, dir: dir.clone(), player_name: String::new(),
         facing: vec![true; 2 * PER_SIDE], log: vec![], pending: vec![], log_truth: None, started: vec![false; 2 * PER_SIDE], log_open: false, move_kind: 0, move_pending: None, warned: vec![false; 2 * PER_SIDE], pb_freed: false, pb_boxes: vec![], startup_boxes: vec![], boot_box: false, startup_up: false, pending_step: None, prisoner_done: false, callout_box: None, defer_end_turn: false, defer_run: false, defer_start: None, callout_since: std::time::Instant::now(), show_callouts: false, start_go: false,
         pb_btn: None, pb_bar: false, pb_last: None, pb_trail: vec![], pb_cap: None, pb_mark: 0, pb_focus: None,
         viewer_log: vec![], play_next: 0, jail_seen: [false; 2], pb_announced: None, pb_run: false, walk_ev: None, pb_resume: false, sel_count: 0, ghosts: vec![None; 50], pre_turn, turn, ui: OnlineUi::load(), online: None };
@@ -2898,16 +2915,6 @@ fn main() {
                     for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
                     std::fs::write(out.join(format!("{n:03}.ppm")), f).unwrap(); n += 1;
                     app.mapedit = None; app.sys = None;
-                }
-                "SwWhich" | "SwWhichHuman" | "SwEasy" | "SwNormal" => {
-                    app.title = load_title(&app.dir); app.open_new_game(true);
-                    if let Some(n) = app.newgame.as_mut() { n.page = if spec.starts_with("SwWhich") { 6 } else { 7 }; n.sw_human = spec == "SwWhichHuman"; n.sw_easy = spec == "SwEasy"; }
-                    let mut cv = Canvas { buf: vec![0; W * H], w: W, h: H };
-                    draw(&app, &mut cv, Filter::Off, false);
-                    let mut f = format!("P6\n{W} {H}\n255\n").into_bytes();
-                    for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
-                    std::fs::write(out.join(format!("{n:03}.ppm")), f).unwrap(); n += 1;
-                    app.newgame = None;
                 }
                 "OnlineLobby" | "OnlineBrowse" => {
                     app.mode = Mode::Online; app.ui.bg = load_title(&app.dir); app.ui.name = "PLAYER".into(); app.ui.status.clear(); app.ui.busy = None;
@@ -3206,7 +3213,7 @@ fn main() {
     let mut tap_was = false;
     while window.is_open() {
         let mut keys = window.get_keys_pressed(KeyRepeat::Yes);
-        { let (active, down) = (window.is_active(), window.get_keys()); lost_keys(active, &down, &mut keys); }
+        { let (active, down) = (window.is_active(), window.get_keys()); app.active = active; lost_keys(active, &down, &mut keys); }
         LATCH.with(|l| l.set(None));
         // a press in a menu or box first shows on what it hits (row lit, button down), then acts
         let press = held(&window, locked, MouseButton::Left);
@@ -3277,9 +3284,9 @@ fn main() {
                 } else { app.folder_input(&ks, press); }
                 if let Some(e) = app.mapedit.as_mut() { e.left_was = l; e.eat = true; }
             }
-            else if let Some(e) = app.mapedit.as_mut() {
+            else if app.mapedit.is_some() { let due = app.edge_due(); let e = app.mapedit.as_mut().unwrap();
                 app.frame = app.frame.wrapping_add(1);
-                e.edge = if app.opts.modern && app.frame % app.opts.scroll_frames() == 0 { app.edge } else { (0, 0) };
+                e.edge = due;
                 e.input(&ks, pt, l, r, sh, ct, app.alt, &dir);
                 let sys = std::mem::take(&mut e.want_sys);
                 if e.done { app.mapedit = None; } else if sys { app.open_sys(); }
@@ -3546,10 +3553,11 @@ fn main() {
         if app.popup.is_none() && app.help.is_none() && !app.learn_queue.is_empty() { let (t, l, co) = app.learn_queue.remove(0); app.popup_co = co.map(|c| (c, t.clone())); app.popup = Some((t, l)); app.sfx(sound::Sfx::Intro); }
         app.learn_tick();
         if app.mode == Mode::Play { let cur = (app.sel, app.g.persons[app.sel].stance); if cur.0 == app.last_stance.0 && cur.1 != app.last_stance.1 { app.sfx(sound::Sfx::Stance); app.learn_stance(cur.1); } app.last_stance = cur; }
-        if (app.opts.edge || (app.opts.modern && app.play_free())) && app.mode == Mode::Play && app.frame % app.opts.scroll_frames() == 0 && app.popup.is_none() && app.menu.is_none() && !app.end_ask && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() {
-            // the original's edges are the field's; the modern controls use the window's
+        if app.opts.modern { let e = if app.play_free() { app.edge } else { (0, 0) }; app.glide_on(e); }
+        else if app.opts.edge && app.mode == Mode::Play && app.frame % app.opts.scroll_frames() == 0 && app.popup.is_none() && app.menu.is_none() && !app.end_ask && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() {
+            // the original's edges are the field's; the modern controls use the window's (glide.rs)
             let (px, py) = app.fp; let (x1, y1) = (app.pic.0 - 160, app.pic.1 - 30);
-            let (dy, dx) = if app.opts.modern { app.edge } else if px >= 0 && px < x1 && py >= 0 && py < y1 {
+            let (dy, dx) = if px >= 0 && px < x1 && py >= 0 && py < y1 {
                 (if py < 3 { -1 } else { (py >= y1 - 3) as i32 }, if px < 3 { -1 } else { (px >= x1 - 3) as i32 })
             } else { (0, 0) };
             app.scroll = (if dy == 0 { app.scroll.0 } else { (app.scroll.0 + dy).clamp(-1, ROWS - app.view.0) }, if dx == 0 { app.scroll.1 } else { (app.scroll.1 + dx).clamp(0, COLS - app.view.1) });
@@ -3867,6 +3875,15 @@ mod place_tests {
         eprintln!("squares of 380 that are not plain terrain in the shot: {bad:?}");
         assert!(bad.len() <= 6);
     }
+    /// The full game's map files read the same in a shareware folder (whose program has other pairs), and each is known as one of them.
+    #[test]
+    fn shareware_reads_the_full_maps() {
+        let (Ok(sw), Ok(full)) = (std::env::var("CTF_SW_DIR"), std::env::var("CTF_GAME_DIR")) else { return };
+        let mut sums = vec![];
+        for m in newgame::maps_in(&full) { let t = load_terrain(&full, &m).unwrap(); assert!(t == load_terrain_from(&sw, &full, &m).unwrap(), "{m}"); sums.push(gamefiles::ground_sum(&t)); }
+        sums.sort(); sums.dedup(); eprintln!("{} maps: {:#x?}", sums.len(), sums);
+        assert!(sums.iter().all(|s| gamefiles::FULL_MAPS.contains(s)));
+    }
     /// The shareware's one map is a map of the full game (CTF_GAME_DIR, CTF_SW_DIR).
     #[test]
     fn shareware_map_is_a_full_game_map() {
@@ -4175,6 +4192,8 @@ mod wide_tests {
         assert_eq!(edge_of(0.0, 0.0, 1920, 1080), (-1, -1));
         assert_eq!(edge_of(900.0, 1079.0, 1920, 1080), (1, 0));
         assert_eq!(edge_of(300.0, 300.0, 640, 480), (0, 0));
+        assert_eq!((edge_of(2534.0, 700.0, 2560, 1440), edge_of(2533.0, 700.0, 2560, 1440), edge_of(4000.0, 700.0, 2560, 1440)), ((0, 1), (0, 0), (0, 1))); // 26 pixels, and past the edge
+        assert_eq!((edge_of(900.0, 13.0, 2560, 1440), edge_of(900.0, 14.0, 2560, 1440)), ((-1, 0), (0, 0)));
     }
     #[test]
     fn clicks_of_the_modern_controls() {
