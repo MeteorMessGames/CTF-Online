@@ -105,7 +105,7 @@ fn draw_inner(app: &App, cv: &mut Canvas) {
         if !d.beside_panel() || cv.w == W && !app.wide() { draw_callouts(app, cv); }
     } else if let Some((t, l)) = &d.found {
         online::message_box(app, cv, t, l, &[("OK", 1)]);
-    } else if !d.banner.is_empty() && app.anim.is_none() {
+    } else if !d.banner.is_empty() && app.anim.is_none() && app.filled() == 1.0 {
         strip(cv, 130, 130, 45 + 15 * d.banner.len() as i32);
         let w = d.banner.iter().map(|l| app.atlas.text_width(l)).max().unwrap_or(0);
         for (i, l) in d.banner.iter().enumerate() { app.atlas.gtext(cv, 270 - w / 2, 153 + i as i32 * 15, l, online::MAROON); }
@@ -325,7 +325,7 @@ impl App {
                     // the view fills with the captured flag, the caption says who won
                     let side = self.g.side as usize;
                     d.banner = vec![format!("{} won!  Press any key to stop demo.", ["Red", "Blue"][side])]; d.until = now + wait(4500);
-                    self.ghosts = vec![None; 50]; self.won_fill = Some(side); self.sfx(sound::Sfx::Tune);
+                    self.ghosts = vec![None; 50]; self.won_fill = Some(side); self.fill_t = now.checked_sub(Duration::from_millis(FILL_WAIT)); self.sfx(sound::Sfx::Tune);
                     return;
                 }
                 d.banner = vec!["Start Of New Demo Game".into()]; d.phase = Phase::Intro; d.until = now + Duration::from_millis(5000);

@@ -1306,19 +1306,27 @@ pub fn again_test(app: &mut App) {
         app.end_turn(); wait(app); wait(app); assert!(app.ui.games.len() == 1, "{}", app.ui.status); println!("AGAINTEST step 1 ok"); return;
     }
     let pic = |app: &mut App, n: &str| { let mut cv = Canvas { buf: vec![0; W * H], w: W, h: H }; crate::draw(app, &mut cv, crate::Filter::Off, false); let mut b = format!("P6 {W} {H} 255\n").into_bytes(); for p in &cv.buf { b.extend([(p >> 16) as u8, (p >> 8) as u8, *p as u8]); } let _ = std::fs::write(format!("{}/{n}.ppm", crate::home_dir()), b); };
-    if std::env::var("CTF_AGAINTEST").as_deref() == Ok("3") {
+    // "3": the winning walk with keys; "3m" / "3c": with the mouse, modern and original controls; "3w" / "3w2": stops before it, for a try by hand (Dora); 2 = two captures to win
+    let how = std::env::var("CTF_AGAINTEST").unwrap_or_default();
+    if how.starts_with('3') {
         // a game with Alice's flag near the line and a runner of Bob's beside it: Bob wins with his first turn, the server agrees
         let mut t = load_terrain(&dir, "BADLAND1.MAP").unwrap(); for c in 92..108usize { for r in 44..56usize { t[c * 100 + r] = 46; } }
         login(app, "Dora"); login(app, "Carl");
-        app.play_draft(crate::keep::Draft { opp: "Dora".into(), map: "HILLFORT.MAP".into(), seed: 9, options: Options::default().encode(), terrain: t.clone(), ..Default::default() });
+        app.play_draft(crate::keep::Draft { opp: "Dora".into(), map: "HILLFORT.MAP".into(), seed: 9, options: Options { flag_captures_needed: [1 + how.ends_with('2') as u32; 2], ..Default::default() }.encode(), terrain: t.clone(), ..Default::default() });
         let who = (PER_SIDE..2 * PER_SIDE).filter(|&i| app.g.persons[i].status == Status::Free).max_by_key(|&i| app.g.persons[i].attrs.movement).unwrap();
         for i in 0..2 * PER_SIDE { let p = &mut app.g.persons[i]; if i != who && p.status == Status::Free && (90..110).contains(&p.col) && (44..56).contains(&p.row) { p.row = if i < PER_SIDE { 10 } else { 12 }; p.col = if i < PER_SIDE { 10 + i as i32 } else { 150 + i as i32 - PER_SIDE as i32 }; } }
         app.g.flags[0] = (50, 98); app.g.persons[who].row = 50; app.g.persons[who].col = 101; app.g.persons[who].stance = 3;
         app.actions.clear(); app.log.clear(); let start = app.build_save(false); app.rng = ctf_verify::turn_rng(ctf_verify::seed_from_bytes(&start)); app.start_snapshot = Some(start.clone()); app.ui.draft.as_mut().unwrap().start = start;
         app.end_turn(); wait(app); wait(app); assert!(app.ui.games.len() == 1, "{}", app.ui.status);
+        if how.starts_with("3w") { println!("AGAINTEST ready"); return; }
         app.ui.client.token = None; login(app, "Dora"); app.online_keys(&[Key::Enter], false); wait(app); assert!(app.ui.invite_ask.is_some(), "{}", app.ui.status); app.ask_key(Key::Enter); wait(app);
         app.mode = Mode::Play; app.popup = None; app.sel = who; if app.g.persons[who].stance != 3 { app.set_stance(3); }
-        for _ in 0..3 { app.popup = None; app.step_now(ctf_rules::game::Dir::W); app.step_anim = None; app.anim = None; }
+        if how == "3" { for _ in 0..3 { app.popup = None; app.step_now(ctf_rules::game::Dir::W); app.step_anim = None; app.anim = None; } }
+        else {
+            app.opts.modern = how == "3m"; app.center_on(who); app.hold = Some((50, 98));
+            for _ in 0..3 { app.popup = None; app.hold_step(); app.step_anim = None; app.anim = None; }
+        }
+        assert!(app.won_fill.is_some() && app.filled() == 0.0 && app.filling(), "the flags do not fill in"); app.fill_t = None;
         assert!(app.mode == Mode::Won && app.end_box() && app.ended.as_ref().map_or(false, |e| !e.lost), "not won: {:?} {:?}", app.g.persons[who], app.popup); pic(app, "won");
         app.rematch_here(); for _ in 0..4 { wait(app); }
         let Some(Online::New { opponent, terrain, .. }) = app.online.clone() else { panic!("no rematch after the win: {} {:?}", app.ui.status, app.ui.notice) }; assert!(opponent == "Carl" && terrain == t);

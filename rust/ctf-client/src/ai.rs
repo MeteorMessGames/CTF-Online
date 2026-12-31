@@ -339,7 +339,6 @@ impl App {
         self.way.as_mut().unwrap().2 = to;
         match ev {
             Event::Moved { .. } => Some(false),
-            Event::FlagCaptured { result: FlagResult::Win, .. } => { self.ai_won(); Some(true) }
             Event::Rescued { .. } | Event::FlagCaptured { .. } => { self.walk_ev = Some((d, ev)); None }
             _ => None,
         }
@@ -371,8 +370,9 @@ impl App {
         self.g.allow_stack = false;
         match ev {
             Event::Moved { .. } => Some(false),
-            Event::FlagCaptured { result: FlagResult::Win, .. } => { self.ai_won(); Some(true) }
+            // the player's own mouse walk: what follows is the same as after a key step (a win had neither tune nor Rematch before)
             Event::Rescued { .. } | Event::FlagCaptured { .. } if self.hold.is_some() => { self.walk_ev = Some((keys[si], ev)); None }
+            Event::FlagCaptured { result: FlagResult::Win, .. } => { self.ai_won(); Some(true) }
             _ => None,
         }
     }
@@ -436,7 +436,6 @@ impl App {
 
     fn ai_won(&mut self) {
         let w = self.side();
-        if self.hold.is_some() { let human = self.ai.as_ref().map(|a| 1 - a.side); self.hold = None; self.game_over(w, human, "You WON the game!", &["You captured the flag!"]); return; }
         // the original's loss box (message 0x3812 under the title 0x37ff)
         self.game_over(w, Some(1 - w), "You LOST the game!", &["They captured your flag!  Now that", "you have played for a while, reading", "the HELP sections are recommended."]);
     }

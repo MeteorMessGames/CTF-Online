@@ -411,6 +411,7 @@ pub fn demo_pics(app: &mut App) {
             let keep = app.scroll; app.pic = (w as i32, h as i32); app.view = if w == W { (VIEW, VIEW) } else { (h as i32 / TILE, (w as i32 - 160) / TILE) };
             if w != W { app.scroll = (keep.0.clamp(-1, ROWS - app.view.0), (keep.1 - 6).clamp(0, COLS - app.view.1)); }
             // a capture has its caption after the burst: show that
+            app.fill_t = None;
             let burst = (app.anim.take(), app.cap_show.take());
             let mut cv = Canvas { buf: vec![0; w * h], w, h }; draw(app, &mut cv, Filter::Off, false);
             (app.anim, app.cap_show) = burst; app.scroll = keep; app.view = (VIEW, VIEW); app.pic = (W as i32, H as i32);

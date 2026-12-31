@@ -82,6 +82,10 @@ thread_local!(static LATCH: std::cell::Cell<Option<(f32, f32)>> = const { std::c
 /// (sheet cells 108 / 109 blue, 132 / 133 red) for delay_ticks(1300) while the tune plays, and only then everything is normal again.
 struct CapShow { a: usize, d: usize, from: (i32, i32), at: (i32, i32), won: bool, sung: bool }
 const CAP_HOLD_MS: u128 = 1_275;
+/// A flag is taken: the runner on it, the view filling with flags (0.42 s), the full view before the box.
+const FILL_WAIT: u64 = 700;
+const FILL_MS: u64 = 420;
+const FILL_HOLD: u64 = 1_000;
 fn callout_min(id: u16) -> std::time::Duration { std::time::Duration::from_millis(if id == 10040 { CALLOUT_MOVING_MS } else { CALLOUT_WAIT_MS }) }
 const NAMES: &str = "ABCDEFGHIJKLMNOPQRSTUVWX";
 
@@ -443,7 +447,7 @@ struct App {
     pb_ask: u8,
     /// playback panel: last clicked button (0 PLAY, 1 REWIND, 2 CANCEL, 3 HELP; drawn with the thick outline), whether the menu bar has been enabled by a Help window, last person shown (slot, row, col)
     pb_btn: Option<usize>, pb_bar: bool, pb_last: Option<(usize, i32, i32)>, pb_trail: Vec<(i32, i32)>, pb_cap: Option<(i32, i32, u8, usize)>, pb_mark: u8, pb_focus: Option<(i32, i32)>,
-    letter_ask: bool, move_dlg: bool, gm_frame: Option<(i32, i32)>, gm_info: bool, won_fill: Option<usize>, flag_queue: Vec<u32>, panel_hold: Option<(usize, Person)>, held_scores: Option<scores::ScoresUi>, eog: u8, won_view: (i32, i32), eog_stats: (i32, i32, bool), eog_keep: Option<Vec<bool>>,
+    letter_ask: bool, move_dlg: bool, gm_frame: Option<(i32, i32)>, gm_info: bool, won_fill: Option<usize>, fill_t: Option<std::time::Instant>, flag_queue: Vec<u32>, panel_hold: Option<(usize, Person)>, held_scores: Option<scores::ScoresUi>, eog: u8, won_view: (i32, i32), eog_stats: (i32, i32, bool), eog_keep: Option<Vec<bool>>,
     /// mouse position in game pixels and button state, for button hover / pressed looks
     mpos: (i32, i32),
     mdown: bool,
@@ -740,6 +744,10 @@ impl App {
         for v in self.explored[side].iter_mut() { *v = true; }
         self.scroll = (self.mid_row(self.won_view.0), self.mid_col(self.won_view.1));
     }
+    /// How much of the view the captured flags fill: from the top row down once the runner has stood on the flag for a moment.
+    fn filled(&self) -> f32 { self.fill_t.map_or(1.0, |t| ((t.elapsed().as_millis() as f32 - FILL_WAIT as f32) / FILL_MS as f32).clamp(0.0, 1.0)) }
+    /// The flags are still filling in, or have just done so: the box waits.
+    fn filling(&self) -> bool { self.fill_t.map_or(false, |t| (t.elapsed().as_millis() as u64) < FILL_WAIT + FILL_MS + FILL_HOLD) }
     /// The box on screen is the one that ends an online game.
     fn end_box(&self) -> bool { self.mode == Mode::Won && self.ended.is_some() && self.eog == 0 && self.popup.is_some() }
     /// The score table after a game has closed. The original goes back to its title picture with the File menu open (0x1029A: the game-over
@@ -1342,7 +1350,7 @@ impl App {
                 self.start_slide(who, pos, (now.0 - pos.0, now.1 - pos.1), frames);
             }
             Some(true) => { self.hold = None; }
-            // a rescue, or a flag that has to be captured again: the same boxes as after a key step
+            // a rescue or a flag: the same as after a key step
             None => { self.hold = None; if let Some((d, ev)) = self.walk_ev.take() { self.step_result(who, d, pos, scroll0, before, ev); } }
         }
     }
@@ -1449,6 +1457,8 @@ impl App {
         self.step_now(d);
     }
 
+    /// (not while an online turn is played over from its kept moves)
+    fn fill_start(&mut self) { self.fill_t = (!self.mute).then(std::time::Instant::now); }
     fn step_now(&mut self, d: Dir) {
         if self.keep_waits() { return; }
         let who = self.sel;
@@ -1495,12 +1505,12 @@ impl App {
             Event::NoPoints { .. } => self.msg("No movement points left"),
             Event::FlagCaptured { side, result } => {
                 match result {
-                    FlagResult::Win => { self.sfx(sound::Sfx::Tune); let human = self.ai.as_ref().map(|a| 1 - a.side).or(self.online.as_ref().map(|_| side as usize)); self.game_over(side as usize, human, "You WON the game!", &["You captured the flag!"]); if let Some(online::Online::Game { id }) = self.online { self.ended = Some(online::Ended { id, lost: false }); } }
+                    FlagResult::Win => { self.sfx(sound::Sfx::Tune); self.fill_start(); let human = self.ai.as_ref().map(|a| 1 - a.side).or(self.online.as_ref().map(|_| side as usize)); self.game_over(side as usize, human, "You WON the game!", &["You captured the flag!"]); if let Some(online::Online::Game { id }) = self.online { self.ended = Some(online::Ended { id, lost: false }); } }
                     FlagResult::MoreNeeded { remaining } if self.g.opts.rules >= 2 => {
                         // original (file 0x22BB5..0x22E0A): the view fills with the captured flag, then message 440 names who comes back and when
                         self.sfx(sound::Sfx::Tune);
                         let turns = if let Status::Returning { turns } = self.g.persons[who].status { turns } else { 0 };
-                        self.won_fill = Some(side as usize);
+                        self.won_fill = Some(side as usize); self.fill_start();
                         self.msg(format!("Flag captured! {remaining} more time(s) to win"));
                         let nm = self.name(who);
                         self.pop_id(440, &[remaining.to_string(), nm, turns.to_string()]);
@@ -2267,7 +2277,8 @@ fn draw_field(app: &App, cv: &mut Canvas, side: usize, at: (i32, i32), shift: (i
         if let Some((x, y)) = on(g.0, g.1) { if g.2 >= 100 { app.atlas.blit(cv, 24 * ((g.2 - 100) % 20), 24 * ((g.2 - 100) / 20), x, y, true); } else { app.atlas.sprite(cv, g.2, x, y); } if app.pb_bar && app.viewer_log.first().map_or(false, |r| r[3] as usize == slot) { cv.frame(x, y, TILE, TILE, rgb(255, 255, 255)); } }
     }
     if let Some((r, c, t, cell)) = app.pb_cap.filter(|c| (0..ROWS).contains(&c.0) && (0..COLS).contains(&c.1) && app.explored[side][(c.1 * ROWS + c.0) as usize]) { if let Some((x, y)) = on(r, c) { if (20..=99).contains(&t) { app.atlas.tile(cv, t, x, y); } if !bursting || app.anim.map_or(true, |b| r != b.0 || !(b.1..=b.1 + 1).contains(&c)) { app.atlas.sprite(cv, cell, x, y); } } }
-    if let Some(fs) = app.won_fill { for r in 0..vr { for c in 0..vc { app.atlas.sprite(cv, app.fam(fs) + 5, c * TILE, r * TILE); } } }
+    if let (Some(fs), Some((w, _)), true) = (app.won_fill, &app.panel_hold, app.filled() == 0.0) { let f = app.g.flags[1 - fs]; if let Some((x, y)) = on(f.0, f.1) { app.atlas.sprite(cv, app.fam(app.g.side_of(*w) as usize) + 3, x, y); } } // (he is off the board already)
+    if let Some(fs) = app.won_fill { for r in 0..(vr as f32 * app.filled()).ceil() as i32 { for c in 0..vc { app.atlas.sprite(cv, app.fam(fs) + 5, c * TILE, r * TILE); } } }
 }
 fn record_at(r: &[u8; 10]) -> (i32, i32) { (u16::from_le_bytes([r[6], r[7]]) as i32, u16::from_le_bytes([r[4], r[5]]) as i32) }
 /// The square a step's record starts from (a stance change: where he is).
@@ -2558,7 +2569,7 @@ fn draw_boxes(app: &App, cv: &mut Canvas, wide: bool) {
     if !wide { draw_move_box(app, cv); }
     if app.letter_ask && app.popup.is_none() { if let Some(l) = app.etext.msg(10042) { callout_frame(app, cv, &l[0]); } }
     draw_callout(app, cv);
-    if let Some((t, l)) = &app.popup { if app.end_box() { online::end_box(app, cv, t, l); } else { online::message_box(app, cv, t, l, &[("OK", 1)]); } if let Some((co, ct)) = &app.popup_co { if ct == t { callout::draw(cv, *co); if matches!(*co, 319 | 505 | 506 | 507) { app.atlas.sprite(cv, app.fam(app.side()), 210, 132); } } } }
+    if let Some((t, l)) = app.popup.as_ref().filter(|_| !app.filling()) { if app.end_box() { online::end_box(app, cv, t, l); } else { online::message_box(app, cv, t, l, &[("OK", 1)]); } if let Some((co, ct)) = &app.popup_co { if ct == t { callout::draw(cv, *co); if matches!(*co, 319 | 505 | 506 | 507) { app.atlas.sprite(cv, app.fam(app.side()), 210, 132); } } } }
     if app.end_ask { menu::draw_end_ask(app, cv); }
     if app.pb_ask != 0 { online::message_box(app, cv, &app.etext.msg(if app.pb_ask == 1 { 10003 } else { 10001 }).and_then(|v| v.into_iter().next()).unwrap_or_default(), &[], &[("OK", 1), ("NO", 2)]); }
     options::draw_options(app, cv); sound::draw_sound_dialog(app, cv); if !wide { vision::draw_panel_text(app, cv); } vision::draw_dialog(app, cv);
@@ -2819,7 +2830,7 @@ fn main() {
     let (opts0, opts_err) = options::Opts::load_checked_in(dir);
     let save_name = if lower.ends_with(".md2") || lower.ends_with(".sv2") { std::path::Path::new(&map).file_stem().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default() } else { String::new() };
     let mut app = App { view: (VIEW, VIEW), fp: (-1, -1), pic: (W as i32, H as i32), edge: (0, 0), glide: Default::default(), active: true, auto: false, route_now: None, route_key: Default::default(), tip_at: Default::default(), way: None, bumped: Default::default(), auto_seen: vec![], walk_since: std::time::Instant::now(), last_pick: None, picked: false, mapedit: None, cap_show: None, end_offered: false, gm_mouse: None, leaving: None, name_of: std::array::from_fn(|i| i as u8), eog_keep: None, update: None, upd: update::UpdNet::new(), save_name, g: game, explored, flag_seen, sel: first, scroll: (0, 0), msgs: vec![], mode: Mode::Pass,
-        guide: None, guide_due: false, guide_then: None, ended: None, btn_tone: false, keep: None, mute: false, alerts: Default::default(), social: Default::default(), rng: Lcg(seed ^ 0x9e37), ai_seed: None, whistles: 0, whistle_at: None, ai_pref: 0, ai_step_ok: true, ai_forced_capture: false, ai_mp0: None, ai_mem2: Default::default(), ai_mem: Default::default(), confirm: None, folder_ask: None, file_dirs: [None, None, None], map_dir: None, popup: None, menu: None, menu_id: 1, bar_hold: None, alt: false, demo: None, sys: None, sys_info: sysmenu::Info::default(), sys_req: None, sys_drag: false, quit: false, picker: None, opts: opts0, opts_dlg: None, sound_dlg: None, vision_dlg: None, vision_pick: None, vision_cells: None, vision_on: false, settings_dlg: false, actions: vec![], start_snapshot: None, cheat: false, help: None, newgame: None, ng_prefs: None, pb_ask: 0, placing: None, scores_ui: None, scenario_idx: 0, after_pass: None, ai: None, ai_playback: false, gmap: false, ln: Default::default(), etext: exetext::Texts::load(&dir), popup_co: None, learn_queue: vec![], last_stance: (usize::MAX, 0), sound: None, anim: None, step_anim: None, pending_slide: None, flip_col: false, anim_pop: None, anim_rumble: 0, anim_frames: 40, hold: None, tmenu: None, title: if std::env::var_os("CTF_NOTITLE").is_some() || std::env::var_os("CTF_AITRACE").is_some() { None } else { load_title(&dir) }, last_seen: [vec![None; 50], vec![None; 50]], spotted: vec![], frame: 0, end_ask: false, letter_ask: false, move_dlg: false, gm_frame: None, gm_info: false, won_fill: None, flag_queue: vec![], after_more: vec![], panel_hold: None, held_scores: None, eog: 0, won_view: (0, 0), eog_stats: (0, 0, false), mpos: (-1, -1), mdown: false, mtile: std::cell::Cell::new((0, 0)), msg_at: std::cell::Cell::new((0, std::time::Instant::now())), palette: palette(), atlas, base, views, map_name, dir: dir.clone(), player_name: String::new(),
+        fill_t: None, guide: None, guide_due: false, guide_then: None, ended: None, btn_tone: false, keep: None, mute: false, alerts: Default::default(), social: Default::default(), rng: Lcg(seed ^ 0x9e37), ai_seed: None, whistles: 0, whistle_at: None, ai_pref: 0, ai_step_ok: true, ai_forced_capture: false, ai_mp0: None, ai_mem2: Default::default(), ai_mem: Default::default(), confirm: None, folder_ask: None, file_dirs: [None, None, None], map_dir: None, popup: None, menu: None, menu_id: 1, bar_hold: None, alt: false, demo: None, sys: None, sys_info: sysmenu::Info::default(), sys_req: None, sys_drag: false, quit: false, picker: None, opts: opts0, opts_dlg: None, sound_dlg: None, vision_dlg: None, vision_pick: None, vision_cells: None, vision_on: false, settings_dlg: false, actions: vec![], start_snapshot: None, cheat: false, help: None, newgame: None, ng_prefs: None, pb_ask: 0, placing: None, scores_ui: None, scenario_idx: 0, after_pass: None, ai: None, ai_playback: false, gmap: false, ln: Default::default(), etext: exetext::Texts::load(&dir), popup_co: None, learn_queue: vec![], last_stance: (usize::MAX, 0), sound: None, anim: None, step_anim: None, pending_slide: None, flip_col: false, anim_pop: None, anim_rumble: 0, anim_frames: 40, hold: None, tmenu: None, title: if std::env::var_os("CTF_NOTITLE").is_some() || std::env::var_os("CTF_AITRACE").is_some() { None } else { load_title(&dir) }, last_seen: [vec![None; 50], vec![None; 50]], spotted: vec![], frame: 0, end_ask: false, letter_ask: false, move_dlg: false, gm_frame: None, gm_info: false, won_fill: None, flag_queue: vec![], after_more: vec![], panel_hold: None, held_scores: None, eog: 0, won_view: (0, 0), eog_stats: (0, 0, false), mpos: (-1, -1), mdown: false, mtile: std::cell::Cell::new((0, 0)), msg_at: std::cell::Cell::new((0, std::time::Instant::now())), palette: palette(), atlas, base, views, map_name, dir: dir.clone(), player_name: String::new(),
         facing: vec![true; 2 * PER_SIDE], log: vec![], pending: vec![], log_truth: None, started: vec![false; 2 * PER_SIDE], log_open: false, move_kind: 0, move_pending: None, warned: vec![false; 2 * PER_SIDE], pb_freed: false, pb_boxes: vec![], startup_boxes: vec![], boot_box: false, startup_up: false, pending_step: None, prisoner_done: false, callout_box: None, defer_end_turn: false, defer_run: false, defer_start: None, callout_since: std::time::Instant::now(), show_callouts: false, start_go: false,
         pb_btn: None, pb_bar: false, pb_last: None, pb_trail: vec![], pb_cap: None, pb_mark: 0, pb_focus: None,
         viewer_log: vec![], play_next: 0, full_texts: false, pb_tone: None, jail_seen: [false; 2], pb_announced: None, pb_run: false, pb_auto: false, walk_ev: None, pb_resume: false, sel_count: 0, ghosts: vec![None; 50], pre_turn, turn, ui: OnlineUi::load(), online: None };
@@ -3268,6 +3279,20 @@ fn main() {
           if app.popup.is_some() { let first = window.get_keys_pressed(KeyRepeat::No); keys.retain(|k| first.contains(k)); }
           lost_keys(active, &down, &mut keys); }
         LATCH.with(|l| l.set(None));
+        // the flags fill the view after a capture; a new key or click goes straight to the box and does nothing else
+        if app.demo.is_none() && app.filling() {
+            let down = window.get_mouse_down(MouseButton::Left) || window.get_mouse_down(MouseButton::Right);
+            let fresh = !window.get_keys_pressed(KeyRepeat::No).is_empty() || down && !tap_was;
+            if fresh && app.fill_t.map_or(false, |t| t.elapsed().as_millis() > 400) { app.fill_t = None; } // (the taps of the walk itself do not count)
+            tap_was = down; mouse_was_down = down; right_was_down = window.get_mouse_down(MouseButton::Right); locked = down; swallow = down;
+            app.hold = None; app.auto = false; app.step_anim = None;
+            app.keep_tick();
+            let crt = fit(&window, &settings, &mut app, &mut cv);
+            draw(&app, &mut cv, settings.filter, settings.integer_scale);
+            serve_shot(&app, &cv);
+            screen.show(&mut window, &crt, &cv, |w, h| sysmenu::part(w, h, app.opts.fullscreen, settings.res));
+            continue;
+        }
         // a press in a menu or box first shows on what it hits (row lit, button down), then acts
         let press = held(&window, locked, MouseButton::Left);
         app.btn_tone = false;
