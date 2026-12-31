@@ -8,6 +8,8 @@ use std::sync::mpsc::Receiver;
 #[derive(PartialEq, Clone, Copy)]
 pub enum Screen { Login, Lobby, NewGame, Browse, Combos, Friends, Chat }
 
+/// The server's scenarios, kept for a game folder that has none.
+fn scens_path() -> String { format!("{}/.config/ctf-remake-scenarios.dat", crate::home_dir()) }
 pub enum Reply {
     Token(String),
     Games(Vec<GameSummary>),
@@ -233,8 +235,12 @@ impl App {
     }
 
     pub fn refresh_games(&mut self) {
-        let c = self.ui.client.clone();
-        self.start("Loading games", move || c.list_games(), Reply::Games);
+        let (c, want) = (self.ui.client.clone(), self.scens().is_empty());
+        self.start("Loading games", move || {
+            // a game folder without scenarios (the shareware) gets the server's, once
+            if want { if let Ok(b) = c.scenarios() { if ctf_rules::scenario::parse(&b).is_some() { let _ = std::fs::create_dir_all(format!("{}/.config", crate::home_dir())); let _ = std::fs::write(scens_path(), b); } } }
+            c.list_games()
+        }, Reply::Games);
     }
 
     /// The one button of the login box: a new name gets an account, a known one is logged in.
@@ -272,6 +278,7 @@ impl App {
                 self.ui.screen = Screen::Lobby; self.ui.status = "Logged in".into(); self.refresh_games();
             }
             Ok(Reply::Games(mut g)) => {
+                if self.scens().is_empty() { self.ui.scens = Default::default(); } // (they may have come with the list)
                 self.alerts_saw(&g); self.social.now(); // (a new opponent, or one more turn: who can chat)
                 // a finished game is gone for the winner, and for the loser once the end was shown
                 self.drop_ended(&mut g);
@@ -410,8 +417,8 @@ impl App {
         u.opp = d.opp.clone(); u.open = d.opp.is_empty(); u.map = d.map.clone(); u.placement = d.placement; u.scen = d.scen; u.sw_rules = d.sw; u.opts = Options { shareware: false, ..Options::decode(&d.options) };
     }
 
-    /// The scenarios an online game can be played with (a folder without the scenario file has none).
-    fn scens(&self) -> &[ctf_rules::scenario::Scenario] { self.ui.scens.get_or_init(|| crate::newgame::load_scenarios(&self.dir)) }
+    /// The scenarios an online game can be played with: the game folder's, or else the ones the server gave.
+    fn scens(&self) -> &[ctf_rules::scenario::Scenario] { self.ui.scens.get_or_init(|| { let v = crate::newgame::load_scenarios(&self.dir); if v.is_empty() { std::fs::read(scens_path()).ok().and_then(|b| ctf_rules::scenario::parse(&b)).unwrap_or_default() } else { v } }) }
     fn open_scens(&mut self) { if self.scens().is_empty() { self.ui.status = "No scenarios found".into(); } else { self.ui.scen_ask = Some(self.ui.scen); self.ui.scen_typed = None; self.ui.scen = self.ui.scen.max(1); } }
     /// A digit or Backspace in the picker's number field; numbers beyond the last scenario are not taken.
     fn scen_type(&mut self, k: Key) {

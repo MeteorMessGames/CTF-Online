@@ -159,6 +159,10 @@ impl Client {
     pub fn list_games(&self) -> Result<Vec<GameSummary>, String> {
         serde_json::from_value(self.call("GET", "/games", None)?).map_err(|e| format!("bad reply: {e}"))
     }
+    /// The server's scenario file.
+    pub fn scenarios(&self) -> Result<Vec<u8>, String> {
+        STANDARD.decode(self.call("GET", "/scenarios", None)?["scenarios_b64"].as_str().unwrap_or("")).map_err(|_| "bad scenarios in reply".to_string())
+    }
     /// The current turn file of a game.
     pub fn get_game(&self, id: i64) -> Result<(GameSummary, GameData), String> {
         let v = self.call("GET", &format!("/games/{id}"), None)?;
