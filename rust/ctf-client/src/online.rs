@@ -304,7 +304,7 @@ impl App {
                 self.ui.status = if g.is_empty() { "No games yet".into() } else { format!("{} game(s)", g.len()) };
                 let at = self.ui.games.get(self.ui.sel).map(|g| g.id);
                 self.ui.have = crate::newgame::list_maps(&self.dir);
-                self.ui.games = g; self.draft_row(); self.tell_ends(); self.ui.sel = at.and_then(|id| self.ui.games.iter().position(|g| g.id == id)).unwrap_or(0);
+                self.ui.games = g; self.draft_row(); self.guide_list(); self.tell_ends(); self.ui.sel = at.and_then(|id| self.ui.games.iter().position(|g| g.id == id)).unwrap_or(0);
                 if let Some(k) = self.ui.again_id.take().and_then(|id| self.ui.games.iter().position(|g| g.id == id)) {
                     self.ui.sel = k; self.rematch_picked();
                 }
@@ -678,6 +678,7 @@ impl App {
             }
             Screen::Lobby => {
                 if self.ui.busy.is_none() && in_rect(LOG_OUT, (x, y)) { self.ui.out_ask = true; return; }
+                if self.ui.busy.is_none() && in_rect(crate::guide::AGAIN, (x, y)) { self.open_guide(); return; }
                 if self.ui.busy.is_none() && in_rect(crate::stats::MY_STATS, (x, y)) { let n = self.ui.name.clone(); self.open_stats(&n); return; }
                 if self.ui.busy.is_none() { if let Some(g) = self.ui.games.get(self.ui.sel).cloned() {
                     if over(&g) && in_rect(AGAIN_BTN, (x, y)) { self.ask_rematch(); return; }
@@ -1076,7 +1077,7 @@ fn screen_buttons(app: &App, s: Screen) -> Vec<((i32, i32, i32, i32), &'static s
         Screen::Combos => vec![(crate::newgame::CB_OK, "OK", 1, Key::Enter), (crate::newgame::CB_CANCEL, "Cancel", 2, Key::Escape)],
         Screen::Friends | Screen::Chat => crate::social::buttons(app, s),
         Screen::Browse => vec![((104, 376, 82, 42), "Join", 1, Key::Enter), ((210, 386, 90, 23), "Refresh", 0, Key::R), ((465, 375, 71, 44), "Back", 2, Key::Escape)],
-        Screen::Lobby => vec![((64, 392, 116, 23), "Play", 0, Key::Enter), ((188, 392, 116, 23), "Chat", 0, Key::F6), ((312, 392, 116, 23), "Refresh", 0, Key::R), ((64, 423, 72, 23), "Invite", 0, Key::N), ((144, 423, 98, 23), "Open game", 0, Key::O), ((250, 423, 74, 23), "Browse", 0, Key::J), ((332, 423, 96, 23), "Friends", 0, Key::F), if app.board_behind() { ((505, 402, 71, 44), "Back", 2, Key::Escape) } else { ((470, 423, 106, 23), "Single player", 0, Key::Escape) }],
+        Screen::Lobby => vec![((64, 392, 116, 23), "Play", 0, Key::Enter), ((188, 392, 116, 23), "Chat", 0, Key::F6), ((312, 392, 116, 23), "Refresh", 0, Key::R), ((64, 423, 72, 23), "Invite", 0, Key::N), ((144, 423, 98, 23), "Open game", 0, Key::O), ((250, 423, 74, 23), "Browse", 0, Key::J), ((332, 423, 96, 23), "Friends", 0, Key::F), if app.board_behind() { ((505, 402, 71, 44), "Back", 2, Key::Escape) } else { ((505, 402, 71, 44), "Close", 2, Key::Escape) }],
     }
 }
 
@@ -1148,7 +1149,7 @@ pub fn draw_online(app: &App, cv: &mut Canvas) {
             // an open game of your own: Withdraw stands in its row
             for (k, g) in u.games.iter().enumerate().skip(first).take(LOBBY_ROWS) { if g.status == "open" { row_button(app, cv, withdraw_rect(k - first), "Withdraw"); } }
             for (k, g) in u.games.iter().enumerate().skip(first).take(LOBBY_ROWS) { if g.id != DRAFT && g.status != "open" { let foe = foe_of(g, &u.name); crate::stats::name_at(app, cv, 72, 104 + 16 * (k - first) as i32, foe, foe, Some(k), if k == u.sel { PINK } else { 0xFF_00_00_00 }); } }
-            a.gtext(cv, 64, 354, "Move within 14 days, or your opponent can claim the win.", MAROON);
+            a.gtext(cv, 64, 354, "Move within 14 days, or your opponent can claim the win.", MAROON); row_button(app, cv, crate::guide::AGAIN, "How to play");
             // new messages, at the newest game with that player
             for (k, g) in u.games.iter().enumerate().skip(first).take(LOBBY_ROWS) {
                 let foe = foe_of(g, &u.name); let n = app.social.unread(foe);

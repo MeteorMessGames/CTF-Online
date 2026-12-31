@@ -52,15 +52,17 @@ pub const NOSEL: usize = usize::MAX;
 /// The menus side by side as in the original (Left / Right switch between them): 0 File, 1 Capture, 2 Help.
 fn geom(id: u8) -> (i32, i32) { match id { 0 => (0, 192), 1 => (48, 136), _ => (128, 160) } }
 /// The Help menu lists the help topics in order (label, underlined letter as the original draws it).
-pub const HELP_ITEMS: [(&str, char, &str); 14] = [
+pub const HELP_ITEMS: [(&str, char, &str); 15] = [
     ("Quick Start", 'Q', ""), ("Movement", 'M', ""), ("Mouse Commands", 'O', ""), ("Modem", 'E', ""), ("Keyboard Commands", 'B', ""), ("Map", 'A', ""),
     ("Misc", 'M', ""), ("Control Panel", 'C', ""), ("Hints", 'H', ""), ("Vision Mode", 'V', ""), ("Detail Info", 'D', ""), ("Commercial Options", 'C', ""), ("Terrain", 'T', ""),
     // ours, about the optional modern controls (modernhelp.rs)
     ("Modern Controls", 'N', ""),
+    // ours: the guide for online play (guide.rs)
+    ("Playing Online", 'P', ""),
 ];
 /// The letters that pick a Help row (tested on the original: M is Movement, C is Commercial Options, I is Misc, O Mouse, E Modem, B Keyboard, A Map, D Detail;
 /// U and K do nothing; Control Panel has no letter we could find).
-const HELP_KEYS: [char; 14] = ['Q', 'M', 'O', 'E', 'B', 'A', 'I', ' ', 'H', 'V', 'D', 'C', 'T', 'N'];
+const HELP_KEYS: [char; 15] = ['Q', 'M', 'O', 'E', 'B', 'A', 'I', ' ', 'H', 'V', 'D', 'C', 'T', 'N', 'P'];
 /// The shareware's Help menu: no Modem (v1.01: no Commercial Options either), and other underlined letters for Keyboard Commands and Misc. Gives (row, letter that picks it, Help topic).
 fn help_rows(sw: Option<Sw>) -> Vec<((&'static str, char, &'static str), char, usize)> {
     (0..HELP_ITEMS.len()).filter(|&k| sw.is_none() || k != 3 && !(k == 11 && sw == Some(Sw::V101))).map(|k| {

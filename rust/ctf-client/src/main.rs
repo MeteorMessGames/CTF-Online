@@ -41,7 +41,7 @@ mod replaytest;
 mod update;
 mod addrseal;
 mod mapedit; mod keep; mod alerts; mod glide;
-mod social;
+mod social; mod guide;
 mod stats;
 use online::{Online, OnlineUi};
 use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
@@ -424,6 +424,8 @@ struct App {
     /// the title picture shown until a key or click
     title: Option<Vec<u32>>,
     tmenu: Option<titlemenu::TitleMenu>,
+    /// the guide for online play; it is to come up; what its last page leads to (a key of the games window)
+    guide: Option<guide::Guide>, guide_due: bool, guide_then: Option<Key>,
     /// where each viewer last saw each enemy person (drawn as a "?" once it is out of sight): [viewer side][person]
     last_seen: [Vec<Option<(i32, i32)>>; 2],
     /// The computer player's memory of the opponent's people (the original's person fields P.4/P.6, P.8/P.10, P.12).
@@ -1076,7 +1078,7 @@ impl App {
             // the original centres the view on the very first sighting before its box
             if self.play_next == 0 { self.scroll = ((row - 12).clamp(-1, ROWS - self.view.0), self.mid_col(col)); }
             // (only the very first sighting is drawn behind its box; later ones appear when the box is closed)
-            if self.play_next == 0 && r[0] < 20 {
+            if self.play_next == 0 && r[0] < 20 && self.foe_start(r[3] as usize).is_none() {
                 // a capture or an escape (code < 50) shows a plain standing person (sheet cell 0) at the spot; a move shows the marker's own sprite
                 // (not over the one it is about: he is still on the board)
                 if r[2] < 50 { if self.g.persons.get(r[2] as usize).map_or(true, |_| self.pb_place(r[2] as usize).flatten().is_none() && self.g.person_at(row, col) != Some(r[2] as usize)) { self.ghosts[r[3] as usize % 50] = Some((row, col, 0)); } }
@@ -1085,7 +1087,9 @@ impl App {
             self.pop(&format!("{n} is the next person you saw move"), &[]);
             return;
         }
-        self.play_next += 1; self.pb_cap = None;
+        // (who made a capture stays in view after it)
+        if let (Some(c), Some(a)) = (self.pb_cap.take(), prev) { if self.demo.is_none() { self.ghosts[a as usize % 50] = Some((c.0, c.1, c.3)); } }
+        self.play_next += 1;
         let (code, actor) = (r[2], r[3] as usize);
         let col = u16::from_le_bytes([r[4], r[5]]) as i32;
         let row = u16::from_le_bytes([r[6], r[7]]) as i32;
@@ -1119,7 +1123,7 @@ impl App {
         if captured {
             self.ghosts[slot] = None; self.ghosts[actor % 50] = None; // (the first sighting drawn behind the box goes)
             // the capturing person is drawn where he stands, on the ground under him (his own square, one beside the record)
-            if let Some(p) = self.g.persons.get(actor) { let sp = self.base.as_ref().and_then(|b| b.persons.get(actor)).map(|q| q[17] as usize).filter(|&v| v < 20).unwrap_or_else(|| self.cell(actor)); self.pb_cap = Some((p.row, p.col, self.g.tile(p.row, p.col), sp)); }
+            if let Some(p) = self.g.persons.get(actor) { let sp = self.base.as_ref().and_then(|b| b.persons.get(actor)).map(|q| q[17] as usize).filter(|&v| v < 20).unwrap_or_else(|| self.cell(actor)); let at = self.captor_at(self.play_next - 1).unwrap_or((p.row, p.col)); self.pb_cap = Some((at.0, at.1, self.g.tile(at.0, at.1), sp)); }
             self.sfx(sound::Sfx::Noise);
             self.start_anim(row, col); self.pb_tone = Some(sound::Sfx::Fail);
             self.msg(format!("{} was captured by {} at row {row}, col {col}", name(slot), name(actor)));
@@ -1140,7 +1144,7 @@ impl App {
                 if actor != slot { self.ghosts[actor % 50] = None; } // (the sighting stood-in goes)
                 // message 105 (0x25C9A)
                 if self.demo.is_none() { self.anim_pop = Some((format!("{} ESCAPED capture!", self.name(slot)), vec![])); }
-                if let Some(p) = self.g.persons.get(actor) { let sp = self.base.as_ref().and_then(|b| b.persons.get(actor)).map(|q| q[17] as usize).filter(|&v| v < 20).unwrap_or_else(|| self.cell(actor)); self.pb_cap = Some((p.row, p.col, self.g.tile(p.row, p.col), sp)); }
+                if let Some(p) = self.g.persons.get(actor) { let sp = self.base.as_ref().and_then(|b| b.persons.get(actor)).map(|q| q[17] as usize).filter(|&v| v < 20).unwrap_or_else(|| self.cell(actor)); let at = self.captor_at(self.play_next - 1).unwrap_or((p.row, p.col)); self.pb_cap = Some((at.0, at.1, self.g.tile(at.0, at.1), sp)); }
                 self.start_anim(row, col); self.pb_tone = Some(sound::Sfx::Success);
             }
             else if let Some((or, oc)) = match code {
@@ -1209,7 +1213,14 @@ impl App {
     /// The enemies drawn on the maps: the seen ones, plus all of them with the "people visible" option (rules >= 3; the original only draws them).
     /// The ground drawn for `side`: what it has uncovered, or in Vision Mode only what is lit there.
     fn ground(&self, side: usize) -> &Vec<bool> { if self.vision_on { if let Some(v) = &self.vision_cells { return v; } } &self.explored[side] }
-    fn drawn_enemies(&self) -> Vec<usize> { if self.reviewing() { return (0..self.g.persons.len()).filter(|&i| self.g.side_of(i) as usize != self.side() && self.g.persons[i].status == Status::Free).collect(); } let mut v = self.g.drawn_persons(self.side(), &self.visible_enemies()); v.retain(|&e| !self.playback_hides(e)); v }
+    fn drawn_enemies(&self) -> Vec<usize> { if self.reviewing() { return (0..self.g.persons.len()).filter(|&i| self.g.side_of(i) as usize != self.side() && self.g.persons[i].status == Status::Free).collect(); } let mut v = self.g.drawn_persons(self.side(), &self.enemies_then()); v.retain(|&e| !self.playback_hides(e)); v }
+    /// The opponents in view; during a playback without those only somebody sees who came back when the turn began (he is not there yet, see `pb_place`).
+    fn enemies_then(&self) -> Vec<usize> {
+        let mut v = self.visible_enemies();
+        if self.mode != Mode::Playback || self.demo.is_some() || v.is_empty() { return v; }
+        let there: Vec<usize> = self.mine().filter(|&i| self.g.persons[i].status == Status::Free && self.pre_turn.as_ref().and_then(|p| p.get(i)).map_or(true, |p| p.status == Status::Free)).collect();
+        v.retain(|e| there.iter().any(|&i| self.seen_from(i).contains(e))); v
+    }
     /// "Look At Other Side?" was answered OK: everybody on the board shows, on the maps too.
     fn reviewing(&self) -> bool { self.mode == Mode::Won && (self.eog == 2 || self.eog == 4) }
     /// During a playback the opponents it is about are not drawn where they ended up (0x2763B clears their +38 and the board drawing 0xEB6C then
@@ -1223,6 +1234,24 @@ impl App {
         if self.g.side_of(i) as usize == self.side() && self.ghosts[i % 50].is_some() { return Some(None); } // the playback has its own picture of him (arms up after an escape)
         playback_place(&self.g, self.pre_turn.as_deref(), &self.viewer_log, self.play_next, self.side(), i)
             .map(|q| q.map(|(r, c)| (r, c, if self.g.side_of(i) as usize == self.side() { self.cell(i) } else { self.fam(1 - self.side()) + 4 })))
+            .or_else(|| self.foe_start(i).map(Some))
+    }
+    /// An opponent whose first entry in the playback is a capture (or a try): it was seen, but no step to it, so he stood there all along, in view of the watching team.
+    /// He is on the board from the start, not only after his fight. (Of a first step the file does not tell where the turn began: he may have come from the dark.)
+    fn foe_start(&self, i: usize) -> Option<(i32, i32, usize)> {
+        let side = self.side();
+        if self.mode != Mode::Playback || self.demo.is_some() || self.g.side_of(i) as usize == side || self.ghosts[i % 50].is_some() { return None; }
+        let k = self.viewer_log.iter().position(|r| r[3] as usize == i || r[2] < 50 && r[2] as usize == i)?;
+        let r = self.viewer_log[k];
+        if k < self.play_next || r[3] as usize != i || r[2] >= 50 { return None; }
+        let at = self.captor_at(k)?;
+        self.explored[side].get((at.1 * ROWS + at.0) as usize).copied().unwrap_or(false).then(|| (at.0, at.1, self.fam(1 - side)))
+    }
+    /// Where the one who tried the capture of record `k` stood: his next step starts there, else he is still there. None: not known.
+    fn captor_at(&self, k: usize) -> Option<(i32, i32)> {
+        let r = self.viewer_log.get(k)?; let a = r[3] as usize; let v = record_at(r);
+        let at = self.viewer_log[k + 1..].iter().find(|q| q[3] == r[3] && q[2] >= 0x45 && !matches!(q[0], 9 | 19)).map(step_from).or_else(|| self.g.persons.get(a).map(|p| (p.row, p.col)))?;
+        ((at.0 - v.0).abs().max((at.1 - v.1).abs()) <= 1).then_some(at)
     }
 
     /// During a playback a question mark waits until the last sighting of its person has been shown (the original draws all of them from the start;
@@ -1371,6 +1400,8 @@ impl App {
     }
     fn stacked_notice(&mut self) { let n = self.name(self.sel); self.pop_id(311, &[n]); }
     /// Whether the play screen takes keys itself (no box, menu or dialog open).
+    /// The end-of-game review with nothing over the board.
+    fn review_free(&self) -> bool { self.mode == Mode::Won && self.eog == 2 && !self.gmap && !self.dialog_up() && self.menu.is_none() && self.sys.is_none() && self.confirm.is_none() }
     fn play_free(&self) -> bool {
         self.mode == Mode::Play && self.title.is_none() && self.popup.is_none() && self.confirm.is_none() && self.menu.is_none() && !self.end_ask && self.opts_dlg.is_none() && self.sound_dlg.is_none()
             && self.vision_dlg.is_none() && !self.settings_dlg && self.help.is_none() && self.newgame.is_none() && !self.gmap && !self.letter_ask && !self.move_dlg && self.picker.is_none()
@@ -1916,9 +1947,9 @@ impl App {
     /// The pointer is on Rematch in the review; it works with the whole map open too, OK does not (as in the original).
     fn again_under(&self, p: (i32, i32)) -> bool { self.mode == Mode::Won && self.eog == 2 && self.ended.is_some() && online::in_rect(online::REVIEW_AGAIN, p) }
     /// Under the whole map of the original controls and beside a box: the buttons of the panel beside it do nothing until it is answered.
-    fn board_box(&self) -> bool { self.mapedit.is_none() && self.title.is_none() && self.mode != Mode::Online && (self.popup.is_some() || self.confirm.is_some() || self.letter_ask || self.pb_ask != 0 || self.end_ask || self.demo_asks() || (self.mode == Mode::Won && self.eog == 1) || (self.gmap && !self.vision_on && !(self.opts.modern && self.mode == Mode::Won))) }
+    fn board_box(&self) -> bool { self.guide.is_none() && self.mapedit.is_none() && self.title.is_none() && self.mode != Mode::Online && (self.popup.is_some() || self.confirm.is_some() || self.letter_ask || self.pb_ask != 0 || self.end_ask || self.demo_asks() || (self.mode == Mode::Won && self.eog == 1) || (self.gmap && !self.vision_on && !(self.opts.modern && self.mode == Mode::Won))) }
     fn dialog_up(&self) -> bool {
-        self.popup.is_some() || self.confirm.is_some() || self.letter_ask || self.pb_ask != 0 || self.end_ask || self.opts_dlg.is_some() || self.sound_dlg.is_some() || self.vision_dlg.is_some()
+        self.guide.is_some() || self.popup.is_some() || self.confirm.is_some() || self.letter_ask || self.pb_ask != 0 || self.end_ask || self.opts_dlg.is_some() || self.sound_dlg.is_some() || self.vision_dlg.is_some()
             || self.settings_dlg || self.help.is_some() || self.newgame.is_some() || self.scores_ui.is_some() || self.picker.is_some() || self.folder_ask.is_some() || self.update.is_some() || self.demo.is_some()
             || (self.gmap && !self.vision_on)
     }
@@ -1929,7 +1960,7 @@ impl App {
         if w == W as i32 { return p; }
         let mid = (p.0 - (w - W as i32) / 2, p.1 - (h - H as i32) / 2);
         let mid = if (0..W as i32).contains(&mid.0) && (0..H as i32).contains(&mid.1) { mid } else { (-1, -1) };
-        if self.mapedit.is_some() || self.mode == Mode::Online || self.sys.is_some() { mid }
+        if self.guide_up() || self.mapedit.is_some() || self.mode == Mode::Online || self.sys.is_some() { mid }
         else if self.menu.is_some() { p }
         else if self.boxed() { mid }
         else if p.0 >= w - 160 { (p.0 - (w - W as i32), p.1) }
@@ -1985,6 +2016,7 @@ fn draw(app: &App, cv: &mut Canvas, filter: Filter, integer: bool) {
 }
 
 fn draw_game(app: &App, cv: &mut Canvas, filter: Filter, integer: bool) {
+    if let Some(g) = app.guide.as_ref().filter(|_| app.guide_up()) { guide::draw(app, cv, g); return; }
     if app.boot_box { cv.buf.iter_mut().for_each(|p| *p = 0xFF_00_00_00); boot_box_frame(cv); return; }
     if app.mapedit.is_some() { mapedit::draw(app, cv); return; } // (before the title picture: it can be opened from there)
     if let Some(t) = &app.title { cv.buf[..W * H].copy_from_slice(t); if app.newgame.is_none() && !app.startup_up { titlemenu::draw(app, cv); } options::draw_options(app, cv); sound::draw_sound_dialog(app, cv); scores::draw_scores(app, cv); filedlg::draw(app, cv); demo::draw(app, cv); newgame::draw_new_game(app, cv); help::draw_help(app, cv); update::draw(app, cv); if let Some((t, l)) = &app.popup { online::message_box(app, cv, t, l, &[("OK", 1)]); } draw_callout(app, cv); if app.sys.is_none() { tips::draw(app, cv); } return; }
@@ -2029,7 +2061,7 @@ fn draw_won(app: &App, cv: &mut Canvas) {
 /// The board in a picture of any size: the field fills it up to the side panel at the right edge; boxes sit in the middle of the field.
 fn draw_wide(app: &App, cv: &mut Canvas) {
     let (w, h) = (cv.w as i32, cv.h as i32);
-    let board = app.mapedit.is_none() && app.title.is_none() && app.mode != Mode::Online && !app.boot_box;
+    let board = !app.guide_up() && app.mapedit.is_none() && app.title.is_none() && app.mode != Mode::Online && !app.boot_box;
     let mut l = Canvas { buf: vec![0; W * H], w: W, h: H };
     if !board {
         // the 640 x 480 screens stay as they are, in the middle of dimmed meadow
@@ -2232,9 +2264,12 @@ fn draw_field(app: &App, cv: &mut Canvas, side: usize, at: (i32, i32), shift: (i
         if app.mode == Mode::Playback && app.demo.is_none() && !app.explored[side][(g.1 * ROWS + g.0) as usize] { continue; } // nobody on black ground
         if let Some((x, y)) = on(g.0, g.1) { if g.2 >= 100 { app.atlas.blit(cv, 24 * ((g.2 - 100) % 20), 24 * ((g.2 - 100) / 20), x, y, true); } else { app.atlas.sprite(cv, g.2, x, y); } if app.pb_bar && app.viewer_log.first().map_or(false, |r| r[3] as usize == slot) { cv.frame(x, y, TILE, TILE, rgb(255, 255, 255)); } }
     }
-    if let Some((r, c, t, cell)) = app.pb_cap.filter(|c| (0..ROWS).contains(&c.0) && (0..COLS).contains(&c.1) && app.explored[side][(c.1 * ROWS + c.0) as usize]) { if let Some((x, y)) = on(r, c) { if (20..=99).contains(&t) { app.atlas.tile(cv, t, x, y); } if !bursting { app.atlas.sprite(cv, cell, x, y); } } }
+    if let Some((r, c, t, cell)) = app.pb_cap.filter(|c| (0..ROWS).contains(&c.0) && (0..COLS).contains(&c.1) && app.explored[side][(c.1 * ROWS + c.0) as usize]) { if let Some((x, y)) = on(r, c) { if (20..=99).contains(&t) { app.atlas.tile(cv, t, x, y); } if !bursting || app.anim.map_or(true, |b| r != b.0 || !(b.1..=b.1 + 1).contains(&c)) { app.atlas.sprite(cv, cell, x, y); } } }
     if let Some(fs) = app.won_fill { for r in 0..vr { for c in 0..vc { app.atlas.sprite(cv, app.fam(fs) + 5, c * TILE, r * TILE); } } }
 }
+fn record_at(r: &[u8; 10]) -> (i32, i32) { (u16::from_le_bytes([r[6], r[7]]) as i32, u16::from_le_bytes([r[4], r[5]]) as i32) }
+/// The square a step's record starts from (a stance change: where he is).
+fn step_from(r: &[u8; 10]) -> (i32, i32) { let (row, col) = record_at(r); if (0x46..=0x5C).contains(&r[2]) { let k = r[2] as i32 - 0x46; (row - (k % 10 - 1), col - (k / 10 - 1)) } else { (row, col) } }
 /// See `App::pb_place`. `pre`: everybody just before the watching team's turn began (also in the turn file).
 fn playback_place(g: &Game, pre: Option<&[Person]>, log: &[[u8; 10]], next: usize, side: usize, i: usize) -> Option<Option<(i32, i32)>> {
     let own = g.side_of(i) as usize == side;
@@ -2781,7 +2816,7 @@ fn main() {
     let (opts0, opts_err) = options::Opts::load_checked_in(dir);
     let save_name = if lower.ends_with(".md2") || lower.ends_with(".sv2") { std::path::Path::new(&map).file_stem().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default() } else { String::new() };
     let mut app = App { view: (VIEW, VIEW), fp: (-1, -1), pic: (W as i32, H as i32), edge: (0, 0), glide: Default::default(), active: true, auto: false, route_now: None, route_key: Default::default(), tip_at: Default::default(), way: None, bumped: Default::default(), auto_seen: vec![], walk_since: std::time::Instant::now(), last_pick: None, picked: false, mapedit: None, cap_show: None, end_offered: false, gm_mouse: None, leaving: None, name_of: std::array::from_fn(|i| i as u8), eog_keep: None, update: None, upd: update::UpdNet::new(), save_name, g: game, explored, flag_seen, sel: first, scroll: (0, 0), msgs: vec![], mode: Mode::Pass,
-        ended: None, btn_tone: false, keep: None, mute: false, alerts: Default::default(), social: Default::default(), rng: Lcg(seed ^ 0x9e37), ai_seed: None, whistles: 0, whistle_at: None, ai_pref: 0, ai_step_ok: true, ai_forced_capture: false, ai_mp0: None, ai_mem2: Default::default(), ai_mem: Default::default(), confirm: None, folder_ask: None, file_dirs: [None, None, None], map_dir: None, popup: None, menu: None, menu_id: 1, bar_hold: None, alt: false, demo: None, sys: None, sys_info: sysmenu::Info::default(), sys_req: None, sys_drag: false, quit: false, picker: None, opts: opts0, opts_dlg: None, sound_dlg: None, vision_dlg: None, vision_pick: None, vision_cells: None, vision_on: false, settings_dlg: false, actions: vec![], start_snapshot: None, cheat: false, help: None, newgame: None, ng_prefs: None, pb_ask: 0, placing: None, scores_ui: None, scenario_idx: 0, after_pass: None, ai: None, ai_playback: false, gmap: false, ln: Default::default(), etext: exetext::Texts::load(&dir), popup_co: None, learn_queue: vec![], last_stance: (usize::MAX, 0), sound: None, anim: None, step_anim: None, pending_slide: None, flip_col: false, anim_pop: None, anim_rumble: 0, anim_frames: 40, hold: None, tmenu: None, title: if std::env::var_os("CTF_NOTITLE").is_some() || std::env::var_os("CTF_AITRACE").is_some() { None } else { load_title(&dir) }, last_seen: [vec![None; 50], vec![None; 50]], spotted: vec![], frame: 0, end_ask: false, letter_ask: false, move_dlg: false, gm_frame: None, gm_info: false, won_fill: None, flag_queue: vec![], after_more: vec![], panel_hold: None, held_scores: None, eog: 0, won_view: (0, 0), eog_stats: (0, 0, false), mpos: (-1, -1), mdown: false, mtile: std::cell::Cell::new((0, 0)), msg_at: std::cell::Cell::new((0, std::time::Instant::now())), palette: palette(), atlas, base, views, map_name, dir: dir.clone(), player_name: String::new(),
+        guide: None, guide_due: false, guide_then: None, ended: None, btn_tone: false, keep: None, mute: false, alerts: Default::default(), social: Default::default(), rng: Lcg(seed ^ 0x9e37), ai_seed: None, whistles: 0, whistle_at: None, ai_pref: 0, ai_step_ok: true, ai_forced_capture: false, ai_mp0: None, ai_mem2: Default::default(), ai_mem: Default::default(), confirm: None, folder_ask: None, file_dirs: [None, None, None], map_dir: None, popup: None, menu: None, menu_id: 1, bar_hold: None, alt: false, demo: None, sys: None, sys_info: sysmenu::Info::default(), sys_req: None, sys_drag: false, quit: false, picker: None, opts: opts0, opts_dlg: None, sound_dlg: None, vision_dlg: None, vision_pick: None, vision_cells: None, vision_on: false, settings_dlg: false, actions: vec![], start_snapshot: None, cheat: false, help: None, newgame: None, ng_prefs: None, pb_ask: 0, placing: None, scores_ui: None, scenario_idx: 0, after_pass: None, ai: None, ai_playback: false, gmap: false, ln: Default::default(), etext: exetext::Texts::load(&dir), popup_co: None, learn_queue: vec![], last_stance: (usize::MAX, 0), sound: None, anim: None, step_anim: None, pending_slide: None, flip_col: false, anim_pop: None, anim_rumble: 0, anim_frames: 40, hold: None, tmenu: None, title: if std::env::var_os("CTF_NOTITLE").is_some() || std::env::var_os("CTF_AITRACE").is_some() { None } else { load_title(&dir) }, last_seen: [vec![None; 50], vec![None; 50]], spotted: vec![], frame: 0, end_ask: false, letter_ask: false, move_dlg: false, gm_frame: None, gm_info: false, won_fill: None, flag_queue: vec![], after_more: vec![], panel_hold: None, held_scores: None, eog: 0, won_view: (0, 0), eog_stats: (0, 0, false), mpos: (-1, -1), mdown: false, mtile: std::cell::Cell::new((0, 0)), msg_at: std::cell::Cell::new((0, std::time::Instant::now())), palette: palette(), atlas, base, views, map_name, dir: dir.clone(), player_name: String::new(),
         facing: vec![true; 2 * PER_SIDE], log: vec![], pending: vec![], log_truth: None, started: vec![false; 2 * PER_SIDE], log_open: false, move_kind: 0, move_pending: None, warned: vec![false; 2 * PER_SIDE], pb_freed: false, pb_boxes: vec![], startup_boxes: vec![], boot_box: false, startup_up: false, pending_step: None, prisoner_done: false, callout_box: None, defer_end_turn: false, defer_run: false, defer_start: None, callout_since: std::time::Instant::now(), show_callouts: false, start_go: false,
         pb_btn: None, pb_bar: false, pb_last: None, pb_trail: vec![], pb_cap: None, pb_mark: 0, pb_focus: None,
         viewer_log: vec![], play_next: 0, full_texts: false, pb_tone: None, jail_seen: [false; 2], pb_announced: None, pb_run: false, pb_auto: false, walk_ev: None, pb_resume: false, sel_count: 0, ghosts: vec![None; 50], pre_turn, turn, ui: OnlineUi::load(), online: None };
@@ -3336,7 +3371,7 @@ fn main() {
             let ks = std::mem::take(&mut keys); app.picker_keys(&ks);
         }
         // F12 opens the Esc menu on the online screens as well (there Esc means back)
-        if app.sys.is_none() && (app.title.is_some() || app.mode == Mode::Online) && app.demo.is_none() && app.popup.is_none() && app.picker.is_none() && keys.contains(&Key::F12) { app.open_sys(); keys.clear(); }
+        if app.sys.is_none() && app.guide.is_none() && (app.title.is_some() || app.mode == Mode::Online) && app.demo.is_none() && app.popup.is_none() && app.picker.is_none() && keys.contains(&Key::F12) { app.open_sys(); keys.clear(); }
         if app.sys.is_some() {
             let down = held(&window, locked, MouseButton::Left);
             let pt = pointer(&window, &settings, &mut app);
@@ -3372,6 +3407,19 @@ fn main() {
         let front = alerts::in_front(&mut window);
         let said = app.social_tick(front);
         if let Some(t) = app.alerts_tick(front).or(said) { alerts::notify(&window, &t); }
+        if app.guide_up() {
+            // the guide has the screen, the mouse and the keys to itself; the network goes on
+            let (down, pt) = (held(&window, locked, MouseButton::Left), pointer(&window, &settings, &mut app));
+            app.mpos = pt.unwrap_or((-1, -1)); app.mdown = down;
+            app.guide_input(&keys, pt.filter(|_| down && !mouse_was_down));
+            mouse_was_down = down; swallow = down; right_was_down = held(&window, locked, MouseButton::Right);
+            app.online_poll(); app.update_poll();
+            let crt = fit(&window, &settings, &mut app, &mut cv);
+            draw(&app, &mut cv, settings.filter, settings.integer_scale);
+            serve_shot(&app, &cv);
+            screen.show(&mut window, &crt, &cv, |w, h| sysmenu::part(w, h, app.opts.fullscreen, settings.res));
+            continue;
+        }
         if app.banner_up() && held(&window, locked, MouseButton::Left) && !mouse_was_down {
             pointer(&window, &settings, &mut app);
             if app.banner_click() { mouse_was_down = true; swallow = true; }
@@ -3424,7 +3472,7 @@ fn main() {
         if keys.contains(&Key::F12) && !app.letter_ask && !app.move_dlg && app.popup.is_none() && app.confirm.is_none() && app.menu.is_none() && !app.end_ask && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && app.help.is_none() && app.newgame.is_none() && !app.gmap && app.placing.is_none() && app.scores_ui.is_none() && app.mode != Mode::Playback && app.mode != Mode::Online { app.open_sys(); keys.clear(); }
         // Esc opens the Esc menu while playing, F10 the File menu (in the original both open File)
         if (keys.contains(&Key::Escape) || keys.contains(&Key::F10)) && !app.letter_ask && !app.move_dlg && app.popup.is_none() && app.confirm.is_none() && app.menu.is_none() && !app.end_ask && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() && !app.settings_dlg && app.help.is_none() && app.newgame.is_none() && !app.gmap && app.placing.is_none() && app.scores_ui.is_none() && app.mode != Mode::Playback && app.mode != Mode::Online && app.mode == Mode::Play && app.title.is_none() && app.sys.is_none() { if keys.contains(&Key::F10) { app.open_file_menu(); } else { app.open_sys(); } keys.clear(); }
-        app.online_poll();
+        app.online_poll(); app.guide_tick();
         app.text_tick();
         app.update_poll();
         let shift = key_down(&window, Key::LeftShift) || key_down(&window, Key::RightShift);
@@ -3566,7 +3614,7 @@ fn main() {
         if app.popup.is_none() && app.help.is_none() && !app.learn_queue.is_empty() { let (t, l, co) = app.learn_queue.remove(0); app.popup_co = co.map(|c| (c, t.clone())); app.popup = Some((t, l)); app.sfx(sound::Sfx::Intro); }
         app.learn_tick();
         if app.mode == Mode::Play { let cur = (app.sel, app.g.persons[app.sel].stance); if cur.0 == app.last_stance.0 && cur.1 != app.last_stance.1 { app.sfx(sound::Sfx::Stance); app.learn_stance(cur.1); } app.last_stance = cur; }
-        if app.opts.modern { let e = if app.play_free() { app.edge } else { (0, 0) }; app.glide_on(e); }
+        if app.opts.modern { let e = if app.play_free() || app.review_free() { app.edge } else { (0, 0) }; app.glide_on(e); }
         else if app.opts.edge && app.mode == Mode::Play && app.frame % app.opts.scroll_frames() == 0 && app.popup.is_none() && app.menu.is_none() && !app.end_ask && app.opts_dlg.is_none() && app.sound_dlg.is_none() && app.vision_dlg.is_none() {
             // the original's edges are the field's; the modern controls use the window's (glide.rs)
             let (px, py) = app.fp; let (x1, y1) = (app.pic.0 - 160, app.pic.1 - 30);
@@ -3628,6 +3676,8 @@ fn main() {
         else if app.mode == Mode::Won && app.popup.is_some() { if down && !mouse_was_down { let n = app.popup.as_ref().map_or(0, |p| p.1.len()); if app.end_box() { if online::in_rect(online::again_rect(n), app.mpos) { app.rematch_here(); } else if online::in_rect(online::box_geometry(n, 2).4[0], app.mpos) { app.popup = None; app.sfx(sound::Sfx::Click); } } else if online::in_rect(online::box_geometry(n, 1).4[0], app.mpos) { app.popup = None; app.sfx(sound::Sfx::Click); } } }
         else if app.mode == Mode::Won && app.popup.is_none() && (app.eog == 1 || app.eog == 2) {
             if app.gmap && !app.opts.modern && !app.again_under(app.mpos) { if down && !mouse_was_down { app.gm_info = !app.gm_info; } else if held(&window, locked, MouseButton::Right) && !right_was_down { app.gmap_close(); } }
+            // Modern controls: a click on the whole map goes there, as during the game
+            else if down && !mouse_was_down && app.gmap && dialogs::on_gmap(app.mpos) { app.gmap_click(app.mpos); }
             else if down && !mouse_was_down { app.eog_click(app.mpos); }
             // the review (0x17B06): a right click shows the whole map, or closes it
             else if app.eog == 2 && held(&window, locked, MouseButton::Right) && !right_was_down { app.gmap = !app.gmap; }
@@ -3726,24 +3776,28 @@ fn main() {
         if wanted.is_none() || app.route_key != key || app.route_now.as_ref().map(|r| r.0) != wanted { app.route_now = wanted.map(|q| (q, app.route(app.sel, q))); app.route_key = key; }
         if app.hold.is_none() { app.way = None; }
         draw(&app, &mut cv, settings.filter, settings.integer_scale);
-        // parity checks: while CTF_SHOTDIR is set, the existence of <dir>/req makes the raw 640x480 frame appear as <dir>/shot.ppm
-        if let Some(d) = std::env::var_os("CTF_SHOTDIR") {
-            let req = std::path::Path::new(&d).join("req");
-            if req.exists() {
-                let mut f = format!("P6\n{} {}\n255\n", cv.w, cv.h).into_bytes();
-                for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
-                let _ = std::fs::write(std::path::Path::new(&d).join("shot.ppm"), f); let _ = std::fs::remove_file(req);
-                // the terrain ids (row-major, ROWS x COLS) and the scroll position, so a capture can be matched to the map
-                let mut m = vec![app.scroll.0 as u8, app.scroll.1 as u8]; for r in 0..ROWS { for c in 0..COLS { m.push(app.g.tile(r, c)); } }
-                let _ = std::fs::write(std::path::Path::new(&d).join("map.bin"), m);
-            }
-        }
+        serve_shot(&app, &cv);
         screen.show(&mut window, &crt, &cv, |w, h| sysmenu::part(w, h, app.opts.fullscreen, settings.res));
         // work that waited for its callout box to be on screen
         if app.callout_box.is_some() && app.callout_since.elapsed() >= callout_min(app.callout_box.unwrap_or(0)) {
             if app.defer_end_turn { app.defer_end_turn = false; app.defer_run = true; app.end_turn(); app.callout_box = None; }
             else if let Some(n) = app.defer_start.take() { app.start_go = true; app.newgame = Some(n); app.start_pick(); app.start_go = false; app.callout_box = None; }
             else { app.callout_box = None; }
+        }
+    }
+}
+
+/// Parity checks: while CTF_SHOTDIR is set, the existence of <dir>/req makes the raw 640x480 frame appear as <dir>/shot.ppm.
+fn serve_shot(app: &App, cv: &Canvas) {
+    if let Some(d) = std::env::var_os("CTF_SHOTDIR") {
+        let req = std::path::Path::new(&d).join("req");
+        if req.exists() {
+            let mut f = format!("P6\n{} {}\n255\n", cv.w, cv.h).into_bytes();
+            for &c in &cv.buf { f.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]); }
+            let _ = std::fs::write(std::path::Path::new(&d).join("shot.ppm"), f); let _ = std::fs::remove_file(req);
+            // the terrain ids (row-major, ROWS x COLS) and the scroll position, so a capture can be matched to the map
+            let mut m = vec![app.scroll.0 as u8, app.scroll.1 as u8]; for r in 0..ROWS { for c in 0..COLS { m.push(app.g.tile(r, c)); } }
+            let _ = std::fs::write(std::path::Path::new(&d).join("map.bin"), m);
         }
     }
 }

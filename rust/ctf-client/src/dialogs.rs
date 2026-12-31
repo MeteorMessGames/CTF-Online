@@ -109,6 +109,8 @@ impl App {
     }
 }
 
+pub fn on_gmap(p: (i32, i32)) -> bool { online::in_rect((GM.0, GM.1, 2 * COLS, 2 * ROWS), p) }
+
 pub fn draw_gmap(app: &App, cv: &mut Canvas) {
     if !app.gmap { return; }
     let side = app.side();

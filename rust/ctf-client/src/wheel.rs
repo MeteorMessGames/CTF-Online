@@ -7,6 +7,7 @@ impl App {
         if dy == 0 { return; }
         self.social.active = std::time::Instant::now();
         if self.update.is_some() { self.update_wheel(dy); return; }
+        if self.guide_up() { self.guide_wheel(dy); return; }
         if let Some(e) = self.mapedit.as_mut() { e.wheel(dy); return; }
         if let Some(filedlg::Dlg::File(d)) = self.picker.as_mut() { d.wheel(dy); return; }
         if self.picker.is_some() { return; }

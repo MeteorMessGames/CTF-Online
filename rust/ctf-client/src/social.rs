@@ -87,12 +87,17 @@ pub struct Social {
     /// unread messages (friend, newest id) and requests that were put off or announced
     later: Vec<(String, i64)>,
     told: Vec<(String, i64)>,
+    /// per chat: the newest message the player has had on the screen, and what the server knows of that
+    read: std::collections::HashMap<String, i64>,
+    acked: std::collections::HashMap<String, i64>,
+    /// the chat part of the request under way
+    asked: Option<(String, i64, i64)>,
     /// last sound with the window in use, last desktop notification
     rang: [Option<Instant>; 2],
 }
 impl Default for Social {
     fn default() -> Social {
-        Social { friends: vec![], foes: vec![], incoming: vec![], outgoing: vec![], hidden: false, want_hidden: None, sent_hidden: None, loaded: false, missing: false, chat: None, sel: 0, top: Default::default(), adding: None, removing: None, blocking: false, token: None, rx: None, sent: None, now: true, hold: None, fails: 0, refused: false, active: Instant::now(), mouse: (-1, -1), later: vec![], told: vec![], rang: [None; 2] }
+        Social { friends: vec![], foes: vec![], incoming: vec![], outgoing: vec![], hidden: false, want_hidden: None, sent_hidden: None, loaded: false, missing: false, chat: None, sel: 0, top: Default::default(), adding: None, removing: None, blocking: false, token: None, rx: None, sent: None, now: true, hold: None, fails: 0, refused: false, active: Instant::now(), mouse: (-1, -1), later: vec![], told: vec![], read: Default::default(), acked: Default::default(), asked: None, rang: [None; 2] }
     }
 }
 
@@ -122,6 +127,9 @@ impl Social {
     fn take(&mut self, mut r: Roster) {
         let at = self.name_at(self.sel).cloned();
         r.friends.sort_by_key(|f| match f.state.as_str() { "online" => 0, "idle" => 1, _ => 2 }); // (the server gives them by name)
+        // read here is read, also while the server does not know it yet
+        let read = |n: &String, id: i64| self.read.get(n).map_or(false, |&k| id <= k);
+        for f in &mut r.friends { if read(&f.name, f.last_id) { f.unread = 0; } } for f in &mut r.foes { if read(&f.name, f.last_id) { f.unread = 0; } }
         self.friends = r.friends; self.foes = r.foes; self.incoming = r.incoming; self.outgoing = r.outgoing; self.loaded = true; self.missing = false;
         if self.want_hidden.is_none() { self.hidden = r.hidden; }
         let news = self.news(); self.later.retain(|l| news.contains(l));
@@ -431,9 +439,19 @@ impl App {
         let c = self.ui.client.clone(); let Some(ch) = &self.social.chat else { return };
         let shown = view(self, ch).iter().filter(|b| b.m.is_some()).count(); let n = ch.msgs.len(); let most = n.saturating_sub(1);
         let at_top = shown + ch.up >= n;
+        // the messages in view before and after overlap, or at least meet: none is skipped
+        let part = |app: &App, up: usize| { let c = app.social.chat.as_ref().unwrap(); let k = view(app, c).iter().filter(|b| b.m.is_some()).count(); let end = c.msgs.len() - up; (end - k.min(end), end) };
+        let was = part(self, ch.up);
+        if d < 0 {
+            for _ in 0..d.unsigned_abs() {
+                let up = self.social.chat.as_ref().unwrap().up; if up == 0 { break; }
+                self.social.chat.as_mut().unwrap().up = up - 1;
+                if part(self, up - 1).0 > was.1 { self.social.chat.as_mut().unwrap().up = up; break; }
+            }
+            return;
+        }
         let ch = self.social.chat.as_mut().unwrap();
-        if d < 0 { ch.up = ch.up.saturating_sub(d.unsigned_abs() as usize); return; }
-        if !at_top { ch.up = (ch.up + d as usize).min(most); }
+        if !at_top { ch.up = (ch.up + (d as usize).min((was.1 - was.0).max(1))).min(most); }
         // not past the point where the first message comes into view
         while !at_top { let c = self.social.chat.as_mut().unwrap(); if c.up == 0 { break; } c.up -= 1; let c = self.social.chat.as_ref().unwrap(); let n1 = view(self, c).iter().filter(|b| b.m.is_some()).count(); if n1 + c.up < c.msgs.len() { self.social.chat.as_mut().unwrap().up += 1; break; } }
         let ch = self.social.chat.as_mut().unwrap();
@@ -553,12 +571,14 @@ impl App {
             match r {
                 Err(e) => { let s = &mut self.social; s.fails += 1; s.refused = e.contains("invalid token"); s.missing = e.contains("server said 404"); s.hold = Some(Instant::now() + if s.missing { SLOWEST } else { (EVERY[2] * 2u32.pow(s.fails.min(8) - 1)).min(SLOWEST).min(ms("CTF_SOCIAL_MS").map_or(SLOWEST, |m| m * 4)) }); }
                 Ok(mut r) => {
+                    let asked = self.social.asked.take(); if let Some(a) = &asked { let k = self.social.acked.entry(a.0.clone()).or_insert(0); *k = a.2.max(*k); }
                     let news = r.chat.take(); let first = !self.social.loaded;
                     { let s = &mut self.social; s.fails = 0; s.hold = None; if s.sent_hidden.is_some() && s.want_hidden == s.sent_hidden { s.want_hidden = None; } else if s.want_hidden.is_some() { s.now = true; } }
                     let was_friend = self.social.chat.as_ref().map_or(false, |c| self.social.is_friend(&c.with));
                     self.social.take(r);
                     if let Some(c) = self.social.chat.as_mut() {
-                        match news { Some(n) if n.with == c.with => c.news(n), _ => {} }
+                        // (an answer to a question of an earlier chat window lacks the messages before it)
+                        match news { Some(n) if n.with == c.with => if asked.as_ref().map_or(false, |a| a.0 == c.with && a.1 == c.got) { c.news(n) } else { self.social.now = true; }, _ => {} }
                         let n = c.with.clone();
                         if !self.social.can_chat(&n) && in_chat { self.close_chat(); self.ui.status = if was_friend { format!("{n} is not on your friends list any more") } else { format!("The chat with {n} is closed") }; }
                     }
@@ -576,11 +596,19 @@ impl App {
             }
         }
         // a message that comes into view is seen; the next request says so
-        let unseen = looks && self.social.chat.as_ref().map_or(false, |c| c.up == 0 && c.loaded) && self.social.chat.as_ref().map_or(false, |c| self.social.unread(&c.with) > 0);
+        // (also in a window that is not the one in use, when the wheel or the pointer moves over it)
+        if in_chat && (front || self.social.active.elapsed() < Duration::from_secs(5)) { if let Some(c) = self.social.chat.as_ref().filter(|c| c.loaded) {
+            let id = c.msgs.get((c.msgs.len() - c.up.min(c.msgs.len())).wrapping_sub(1)).map_or(0, |m| m.id).min(c.got); let n = c.with.clone();
+            let k = self.social.read.entry(n.clone()).or_insert(0);
+            if id > *k { *k = id; for f in self.social.friends.iter_mut().filter(|f| f.name == n && f.last_id <= id) { f.unread = 0; } for f in self.social.foes.iter_mut().filter(|f| f.name == n && f.last_id <= id) { f.unread = 0; } }
+        } }
+        let late = self.social.read.iter().find(|(n, id)| self.social.acked.get(*n).map_or(0, |a| *a) < **id).map(|(n, id)| (n.clone(), *id));
+        let unseen = late.is_some();
         let due = self.social.now || unseen || self.social.sent.map_or(true, |t| t.elapsed() >= self.social_every());
         if due && self.social.rx.is_none() && !self.social.refused && self.social.hold.map_or(true, |h| Instant::now() >= h) {
             let idle = self.social.active.elapsed();
-            let ask = Ask { idle: idle > ms("CTF_IDLE_MS").unwrap_or(IDLE), secs: idle.as_secs(), hidden: self.social.want_hidden, chat: self.social.chat.as_ref().filter(|_| in_chat).map(|c| (c.with.clone(), c.got, if looks && c.up == 0 { c.got } else { 0 })) };
+            let ask = Ask { idle: idle > ms("CTF_IDLE_MS").unwrap_or(IDLE), secs: idle.as_secs(), hidden: self.social.want_hidden, chat: self.social.chat.as_ref().filter(|_| in_chat).map(|c| (c.with.clone(), c.got, self.social.read.get(&c.with).copied().unwrap_or(0))).or(late.map(|(n, id)| (n, id, id))) };
+            self.social.asked = ask.chat.clone();
             let c = self.ui.client.clone();
             self.social.sent_hidden = ask.hidden; self.social.now = false; self.social.sent = Some(Instant::now());
             self.social.rx = Some(net::spawn(move || c.social(&ask)));

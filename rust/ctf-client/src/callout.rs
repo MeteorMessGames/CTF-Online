@@ -43,7 +43,14 @@ fn ellipse(cv: &mut Canvas, cx: i32, cy: i32, rx: i32, ry: i32) {
     }
 }
 
-fn ring(cv: &mut Canvas, cx: i32, cy: i32, rx: i32, ry: i32) { for k in 0..4 { ellipse(cv, cx, cy, rx - k, ry - k); } }
+pub fn ring(cv: &mut Canvas, cx: i32, cy: i32, rx: i32, ry: i32) { for k in 0..4 { ellipse(cv, cx, cy, rx - k, ry - k); } }
+
+/// An arrow in any direction (guide.rs): the head's strokes lie 45 degrees off the line.
+pub fn point(cv: &mut Canvas, from: (i32, i32), to: (i32, i32), head: i32) {
+    thick_line(cv, from, to, true);
+    let (dx, dy) = ((from.0 - to.0) as f32, (from.1 - to.1) as f32); let l = dx.hypot(dy).max(1.0); let (u, v) = (dx / l * head as f32, dy / l * head as f32);
+    for (a, b) in [(u - v, u + v), (u + v, v - u)] { thick_line(cv, to, (to.0 + a.round() as i32, to.1 + b.round() as i32), false); }
+}
 
 /// Draw the callout of message `id` (704 movement cost, 705 attribute bars, 706 and 418 team section, 707 selected person, 608 next person).
 pub fn draw(cv: &mut Canvas, id: u16) {

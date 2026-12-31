@@ -413,7 +413,7 @@ pub fn plays(app: &mut App) {
     let games: u32 = std::env::var("CTF_PLAYTEST").ok().and_then(|v| v.parse().ok()).unwrap_or(1).max(1);
     let seed: u32 = std::env::args().nth(3).and_then(|s| s.parse().ok()).unwrap_or(1);
     let maps = newgame::list_maps(&app.dir); let scens = newgame::load_scenarios(&app.dir);
-    let mut bad: std::collections::BTreeMap<&str, (usize, String)> = Default::default(); let (mut steps, mut plays, mut caps, mut unseen, mut loads, mut dark) = (0, 0, 0, 0, 0, 0);
+    let mut bad: std::collections::BTreeMap<&str, (usize, String)> = Default::default(); let (mut steps, mut plays, mut caps, mut unseen, mut loads, mut dark) = (0, 0, 0, 0, 0, 0); let (mut started, mut late, mut shifted) = (0, 0, 0);
     let app_cell = |p: &Person, i: usize| -> usize { (if i < PER_SIDE { 10 } else { 0 }) + p.stance as usize % 4 };
     for g in 0..games {
         let sd = seed * 1000 + g; let file = maps[sd as usize * 7 % maps.len()].clone();
@@ -430,7 +430,7 @@ pub fn plays(app: &mut App) {
             let l = load_save_with(&app.dir.clone(), &app.build_save(false), true, Some(app.g.terrain.clone()), Some(app.g.opts.clone())).unwrap_or_else(|e| panic!("load: {e}"));
             for next in [0, app.viewer_log.len() / 2] { for i in 0..app.g.persons.len() {
                 let q = playback_place(&l.game, l.pre_turn.as_deref(), &app.viewer_log, next, side, i); app.play_next = next;
-                loads += 1; if q != app.pb_place(i).map(|q| q.map(|q| (q.0, q.1))) || l.game.persons[i].stance != app.g.persons[i].stance { eprintln!("PLAYTEST FAILED {file} seed {sd} turn {}: person {i} from the turn file {q:?} stance {}, here {:?} stance {} {:?}", app.turn, l.game.persons[i].stance, app.pb_place(i), app.g.persons[i].stance, app.g.persons[i].status); std::process::exit(1); }
+                loads += 1; if app.foe_start(i).is_none() && q != app.pb_place(i).map(|q| q.map(|q| (q.0, q.1))) || l.game.persons[i].stance != app.g.persons[i].stance { eprintln!("PLAYTEST FAILED {file} seed {sd} turn {}: person {i} from the turn file {q:?} stance {}, here {:?} stance {} {:?}", app.turn, l.game.persons[i].stance, app.pb_place(i), app.g.persons[i].stance, app.g.persons[i].status); std::process::exit(1); }
             } }
             app.play_next = 0;
             for k in 0..=app.viewer_log.len() {
@@ -445,6 +445,10 @@ pub fn plays(app: &mut App) {
                     let at = (q.0, q.1);
                     if vis.contains(&slot) { note("drawn twice", slot, at); }
                     if black(at) { note(if matches!(q.2, 9 | 19) { "mark on black ground" } else { "person on black ground" }, slot, at); }
+                    // the computer's people who end on one square (or their own flag) are moved apart without an entry, as in the original (`ai_unstack`)
+                    let apart = k > 0 && app.viewer_log[..k].iter().rposition(|r| r[3] as usize == slot && r[2] >= 0x45).map_or(false, |j| { let t = &truth[j]; (t[slot].row, t[slot].col) == at && real[slot].mp == 0
+                        && (app.g.flags[1 - side] == at || (0..t.len()).any(|o| o != slot && t[o].status == Status::Free && (t[o].row, t[o].col) == at)) });
+                    if apart && at != (real[slot].row, real[slot].col) { shifted += 1; continue; }
                     if !matches!(q.2, 9 | 19) && q.2 < 20 && at != (real[slot].row, real[slot].col) && !(k > 0 && app.viewer_log[k - 1][2] == 0x44) { note("sighting out of date", slot, at); }
                 }
                 if let Some((r0, c0, ..)) = app.pb_cap { let rec = app.viewer_log[k - 1]; let a = rec[3] as usize; caps += 1;
@@ -452,6 +456,13 @@ pub fn plays(app: &mut App) {
                     if (r0, c0) != (real[a].row, real[a].col) { note("captor not where he was", a, (r0, c0)); }
                     if (0..ROWS).contains(&r0) && black((r0, c0)) { note("captor on black ground", a, (r0, c0)); } }
                 for &e in &vis { let p = &app.g.persons[e]; if (p.row, p.col) != (real[e].row, real[e].col) || real[e].status != Status::Free { note("opponent already at the end", e, (p.row, p.col)); } }
+                // the opponents on the board from the start are those the team had in view
+                if k == 0 {
+                    let mut g = app.g.clone(); g.persons = before.clone(); let known = app.known_for(side);
+                    let had: std::collections::HashSet<usize> = app.mine().filter(|&o| before[o].status == Status::Free).flat_map(|o| g.visible_persons_known(o, Some(&known))).collect();
+                    for e in 0..before.len() { if app.g.side_of(e) as usize != side { match (app.foe_start(e), had.contains(&e) && app.viewer_log.iter().any(|r| r[3] as usize == e && r[2] >= 0x45 || r[2] < 50 && r[3] as usize == e)) {
+                        (Some(q), false) => note("opponent nobody had in view", e, (q.0, q.1)), (Some(_), true) => started += 1, (None, true) => late += 1, _ => {} } } }
+                }
                 // everybody else as the board draws him
                 let now = |i: usize| -> Option<(i32, i32)> { let p = &app.g.persons[i]; app.pb_place(i).map_or((p.status == Status::Free || p.status == Status::Jailed).then_some((p.row, p.col)), |q| q.map(|q| (q.0, q.1))) };
                 for i in 0..app.g.persons.len() {
@@ -479,7 +490,7 @@ pub fn plays(app: &mut App) {
         app.stop_demo();
     }
     for (w, (n, e)) in &bad { eprintln!("  {w}: {n} times, first {e}"); }
-    eprintln!("PLAYTEST {}: {games} games, {plays} playbacks, {steps} sightings, {caps} captures, {loads} places from turn files, {dark} sightings on black ground left out, {unseen} boards without somebody whose capture nobody saw", if bad.is_empty() { "ok" } else { "FAILED" });
+    eprintln!("PLAYTEST {}: {games} games, {plays} playbacks, {steps} sightings, {caps} captures, {loads} places from turn files, {dark} sightings on black ground left out, {unseen} boards without somebody whose capture nobody saw, {started} opponents in view from the start, {late} only from their first sighting, {shifted} boards with somebody moved off a shared square", if bad.is_empty() { "ok" } else { "FAILED" });
     if !bad.is_empty() { std::process::exit(1); }
 }
 

@@ -4,7 +4,7 @@ use super::*;
 
 const WIN: (i32, i32, i32, i32) = (30, 33, 426, 438);
 const BOX: (i32, i32, i32, i32) = (45, 73, 396, 336);
-const LINES: usize = 21;
+pub const LINES: usize = 21;
 const B_PAGEDOWN: (i32, i32, i32, i32) = (206, 415, 71, 23);
 const B_PAGEUP: (i32, i32, i32, i32) = (106, 415, 71, 23);
 const B_LINEDOWN: (i32, i32, i32, i32) = (206, 442, 71, 23);
@@ -12,6 +12,8 @@ const B_LINEUP: (i32, i32, i32, i32) = (106, 442, 71, 23);
 const B_CANCEL: (i32, i32, i32, i32) = (306, 419, 71, 44);
 /// the Terrain page is a picture page of its own (0x13DDF); topic number of the Help menu
 pub const TERRAIN: usize = 12;
+/// Playing Online: the guide (guide.rs), after the Modern Controls.
+pub const ONLINE: usize = 14;
 
 /// `last`: the scroll button used last (0 PageDown, 1 PageUp, 2 LineDown, 3 LineUp); the original draws it with the black ring (PageDown when the window opens), hovering changes nothing.
 pub struct Help { pub lines: Vec<String>, pub topic: usize, pub top: usize, pub starts: Vec<usize>, pub last: u8, /** the window's title */ pub title: &'static str }
@@ -60,7 +62,13 @@ impl Help {
 }
 
 impl App {
+    /// The text of Help > Quick Start (empty when the program file is missing).
+    pub fn quick_start(&self) -> Vec<String> {
+        let Some(mut t) = self.etext.full.as_ref().map(|f| f.topics.clone()).or_else(|| load_topics(&self.dir)) else { return vec![] };
+        modernhelp::weave(&mut t, self.opts.modern); if t.is_empty() { vec![] } else { t.swap_remove(0) }
+    }
     pub fn open_help(&mut self, topic: usize) {
+        if topic == ONLINE { self.open_guide(); return; }
         if topic == modernhelp::TOPIC { self.help = Some(Help { topic, ..Help::new(vec![modernhelp::page()], 0) }); return; }
         if topic == TERRAIN { self.help = Some(Help { lines: vec![], topic, top: 0, starts: vec![], last: 0, title: "Help" }); return; }
         // (an online game by the full rules: the full game's topics, from the server)
@@ -137,13 +145,15 @@ impl Help {
     pub(crate) fn contains(p: (i32, i32)) -> bool { online::in_rect(WIN, p) }
 }
 
+/// A line of the Help's text: '<' a heading in red, '~' a sub-heading in blue.
+pub fn text_line(app: &App, cv: &mut Canvas, x: i32, y: i32, l: &str) {
+    let (txt, col) = match l.chars().next() { Some('<') => (&l[1..], 0xFF_FF_00_00), Some('~') => (&l[1..], 0xFF_00_00_FF), _ => (l, 0xFF_00_00_00) };
+    app.atlas.gtext(cv, x, y, txt, col);
+}
 pub(crate) fn draw_window(app: &App, cv: &mut Canvas, h: &Help) {
     online::dialog_ex(app, cv, WIN.0, WIN.1, WIN.2, WIN.3, h.title, (0, 1));
     cv.rect(BOX.0, BOX.1, BOX.2, BOX.3, online::PINK); online::bevel(cv, BOX.0, BOX.1, BOX.2, BOX.3, false);
-    for (k, l) in h.lines.iter().skip(h.top).take(LINES).enumerate() {
-        let (txt, col) = match l.chars().next() { Some('<') => (&l[1..], 0xFF_FF_00_00), Some('~') => (&l[1..], 0xFF_00_00_FF), _ => (&l[..], 0xFF_00_00_00) };
-        app.atlas.gtext(cv, 66, 83 + 15 * k as i32, txt, col);
-    }
+    for (k, l) in h.lines.iter().skip(h.top).take(LINES).enumerate() { text_line(app, cv, 66, 83 + 15 * k as i32, l); }
     // the button used last carries the original's 2 px ring: a body one pixel smaller on every side, label 1 px lower
     let btn = |cv: &mut Canvas, r: (i32, i32, i32, i32), label: &str, ring: bool, lab: Option<(i32, i32)>| {
         let (lx, ly) = lab.unwrap_or(((r.2 - app.atlas.text_width(label)) / 2, (r.3 - 15) / 2));
