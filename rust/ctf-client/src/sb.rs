@@ -104,8 +104,8 @@ impl Sb {
 
     pub fn trigger(&mut self, fx: Fx) {
         match fx {
-            Fx::Tune => { self.c100b = 0; self.t1009 = 0; self.t105d = true; }
-            Fx::Intro => { self.v1077 = 0; self.c100b = 0; }
+            Fx::Tune => { self.free_tune_channel(); self.c100b = 0; self.t1009 = 0; self.t105d = true; }
+            Fx::Intro => { self.free_tune_channel(); self.v1077 = 0; self.c100b = 0; }
             Fx::Fail => { self.c107f = 0; self.v1079 = 0; }
             Fx::Success => { self.c1081 = 0; self.v107b = 0; }
             Fx::FlagLost => { self.c1089 = 0; self.v1087 = 0; }
@@ -119,7 +119,16 @@ impl Sb {
         }
     }
 
+    /// A channel holds two notes. Two short effects cut off by a tune (a whistle and a click) kept both, and the whole tune was silent.
+    fn free_tune_channel(&mut self) {
+        for (on, count, note) in [(&mut self.f1a1, &mut self.v1085, 0x5a), (&mut self.f1a0, &mut self.v1065, 0x3c), (&mut self.f1a2, &mut self.v108f, 0x46), (&mut self.f1a3, &mut self.v108d, 0x56)] {
+            if std::mem::take(on) { *count = IDLE; if let Some(s) = self.slots[5].iter_mut().find(|s| s.0 == note) { s.0 = 0; self.in_use[s.1] = false; self.opl.write(0xb0 + s.1, self.key_b0[s.1] & !0x20); } }
+        }
+    }
+
     pub fn stop_noise(&mut self) { self.f106b = false; }
+    #[cfg(test)]
+    pub fn sounding(&self, ch: usize) -> i32 { if self.t105d { self.slots[ch].iter().filter(|s| s.0 == self.n180).map(|s| s.0).sum() } else { 0 } }
 
     /// One (duration, note) effect on a channel (0x4E46..): the previous note is ended after the next one starts.
     fn seq(&mut self, which: u8, ch: usize, vol: i32, minus: i32, active: &mut bool) {

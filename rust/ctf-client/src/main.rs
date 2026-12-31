@@ -18,6 +18,7 @@ mod sb;
 mod vision;
 mod online;
 mod menu;
+mod welcome;
 mod titlemenu;
 mod demo;
 mod sysmenu;
@@ -3259,6 +3260,7 @@ fn main() {
     let mut swallow = false; // a click that closed a dialog must not also act on the board underneath
     let mut locked = false;
     let mut tap_was = false;
+    if args.len() < 3 && std::env::var_os("CTF_NOTITLE").is_none() { welcome::play(&mut app, &mut window, &mut screen, &settings, &mut cv); }
     while window.is_open() {
         let mut keys = window.get_keys_pressed(KeyRepeat::Yes);
         { let (active, down) = (window.is_active(), window.get_keys()); app.active = active;

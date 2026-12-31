@@ -253,3 +253,25 @@ mod timeline {
         }
     }
 }
+
+#[cfg(test)]
+mod tune_is_heard {
+    use crate::speaker::Fx;
+    /// Whatever was heard just before (random mixes of the other effects), the flag tune plays its notes.
+    #[test]
+    fn after_any_other_sounds() {
+        let Ok(dir) = std::env::var("CTF_GAME_DIR") else { return }; let m = crate::lzexe::unpack(&std::fs::read(crate::gamefiles::exe_path(&dir)).unwrap()).unwrap();
+        let all = [Fx::Click, Fx::Beep, Fx::Whistle, Fx::Stance, Fx::Success, Fx::Fail, Fx::FlagLost, Fx::Intro, Fx::Rumble, Fx::Noise];
+        let mut x = 12345u32; let mut r = |n: usize| { x = x.wrapping_mul(1664525).wrapping_add(1013904223); (x >> 16) as usize % n };
+        for rest in [0usize, 100, 1000] { let (mut quiet, mut why) = (0, vec![]);
+            for _ in 0..400 {
+                let mut v = crate::sb::Sb::from_module(&m).unwrap(); let mut h = vec![];
+                for _ in 0..40 { let f = all[r(10)]; let g = r(30); h.push((f, g)); v.trigger(f); for _ in 0..g { v.tick(); } if r(3) == 0 { v.stop_noise(); } }
+                v.stop_noise(); for _ in 0..rest { v.tick(); }
+                v.trigger(Fx::Tune); let mut n = 0; let mut last = 0; for _ in 0..500 { v.tick(); let c = v.sounding(5); if c != last { n += 1; last = c; } }
+                if n < 10 { quiet += 1; if why.len() < 2 { why.push(h[37..].to_vec()); } }
+            }
+            assert_eq!(quiet, 0, "silent after {why:?}, {rest} ticks later");
+        }
+    }
+}
