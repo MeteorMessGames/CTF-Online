@@ -10,6 +10,9 @@ use std::time::{Duration, Instant};
 pub const NAMES: [&str; 3] = ["Off", "Banner", "Banner + Desktop"];
 const EVERY: Duration = Duration::from_secs(60);
 const SLOWEST: Duration = Duration::from_secs(15 * 60);
+/// A FlagBot answers within seconds: the list is looked at this often while one is to move, for so long (then its program is probably not there).
+const BOT: Duration = Duration::from_secs(3);
+const BOT_FOR: Duration = Duration::from_secs(120);
 /// A click this soon after the banner came up was meant for what it covered.
 const SETTLE: Duration = Duration::from_millis(400);
 /// Just after the start (or a login) the player is there, even if the window is not in use yet: the banner alone will do.
@@ -23,6 +26,18 @@ pub struct Wait { pub id: i64, pub turn: i64, pub foe: String, /** an invitation
 pub fn waiting(games: &[GameSummary], me: &str) -> Vec<Wait> {
     games.iter().filter(|g| g.your_turn && g.status == "active")
         .map(|g| Wait { id: g.id, turn: g.turn_no, invite: g.invite, foe: if g.blue.eq_ignore_ascii_case(me) { g.red.clone() } else { g.blue.clone() } }).collect()
+}
+
+/// The turns of FlagBots that the player called `me` waits for.
+fn bot_turns(games: &[GameSummary], me: &str) -> Vec<Turn> {
+    games.iter().filter(|g| !g.your_turn && g.status == "active" && crate::bots::find(if g.blue.eq_ignore_ascii_case(me) { &g.red } else { &g.blue }).is_some()).map(|g| (g.id, g.turn_no)).collect()
+}
+/// The FlagBots' turns that are waited for, and since when.
+#[derive(Default)]
+struct Bots(Vec<Turn>, Option<Instant>);
+impl Bots {
+    fn list(&mut self, t: Vec<Turn>) { if t != self.0 { self.1 = if t.is_empty() { None } else { Some(Instant::now()) }; self.0 = t; } }
+    fn soon(&self) -> bool { self.1.is_some_and(|t| t.elapsed() < BOT_FOR) }
 }
 
 /// Which turns were announced and which the banner names.
@@ -108,11 +123,12 @@ pub struct Alerts {
     /// a sound is due when the banner comes up
     pub ring: bool,
     every: Duration,
+    bots: Bots,
 }
 impl Default for Alerts {
     fn default() -> Alerts {
         let every = std::env::var("CTF_ALERT_MS").ok().and_then(|v| v.parse().ok()).map_or(EVERY, |ms: u64| Duration::from_millis(ms.max(100)));
-        Alerts { news: News::default(), token: None, rx: None, next: Instant::now(), since: Instant::now(), fails: 0, refused: false, up: None, cur: None, ring: false, every }
+        Alerts { news: News::default(), token: None, rx: None, next: Instant::now(), since: Instant::now(), fails: 0, refused: false, up: None, cur: None, ring: false, every, bots: Bots::default() }
     }
 }
 
@@ -208,12 +224,16 @@ impl App {
     /// Once a frame. `front`: the game's window is the one in use. Gives the text of a desktop notification to show.
     pub fn alerts_tick(&mut self, front: bool) -> Option<String> {
         let mut note = None;
-        if self.opts.alerts == 0 || self.ui.client.token.is_none() || self.ui.client.base.is_empty() {
+        let lobby = self.mode == Mode::Online && self.ui.screen == online::Screen::Lobby && self.ui.busy.is_none();
+        if lobby { let t = bot_turns(&self.ui.games, &self.ui.name); self.alerts.bots.list(t); }
+        // (with the alerts off the list is still looked at while a FlagBot is to move, without a banner or a sound)
+        let off = self.opts.alerts == 0;
+        if off && !(lobby && self.alerts.bots.soon()) || self.ui.client.token.is_none() || self.ui.client.base.is_empty() {
             if self.alerts.token.is_some() { self.alerts = Alerts::default(); }
             return None;
         }
         if self.alerts.token != self.ui.client.token {
-            self.alerts = Alerts { token: self.ui.client.token.clone(), news: News::from_text(&std::fs::read_to_string(path()).unwrap_or_default(), &self.ui.name), ..Alerts::default() };
+            self.alerts = Alerts { token: self.ui.client.token.clone(), news: News::from_text(&std::fs::read_to_string(path()).unwrap_or_default(), &self.ui.name), bots: std::mem::take(&mut self.alerts.bots), ..Alerts::default() };
         }
         let got = match self.alerts.rx.as_ref().map(|r| r.try_recv()) { Some(Ok(r)) => Some(r), Some(Err(TryRecvError::Disconnected)) => Some(Err("worker stopped".into())), _ => None };
         if let Some(r) = got {
@@ -223,7 +243,7 @@ impl App {
                 Ok(games) => {
                     self.alerts.fails = 0;
                     let open = match &self.online { Some(online::Online::Game { id }) => Some(*id), _ => None };
-                    let w = waiting(&games, &self.ui.name);
+                    let w = waiting(&games, &self.ui.name); let t = bot_turns(&games, &self.ui.name); self.alerts.bots.list(t);
                     if self.alerts.news.list(&w, open) {
                         self.alerts.ring = true;
                         if !front && self.opts.alerts == 2 && self.alerts.since.elapsed() > STARTING && !self.alerts.news.shown.is_empty() { note = Some(text(&self.alerts.news.shown)); }
@@ -232,17 +252,19 @@ impl App {
                     if self.mode == Mode::Online && self.ui.screen == online::Screen::Lobby && self.ui.busy.is_none() {
                         let at = self.ui.games.get(self.ui.sel).map(|g| g.id);
                         let mut games = games; self.drop_ended(&mut games); self.ui.games = games; self.draft_row(); self.tell_ends(); self.ui.sel = at.and_then(|id| self.ui.games.iter().position(|g| g.id == id)).unwrap_or(0); self.alerts.news.saw(&w);
-                        if std::mem::take(&mut self.alerts.ring) { self.sfx(sound::Sfx::Intro); }
+                        if std::mem::take(&mut self.alerts.ring) && !off { self.sfx(sound::Sfx::Intro); }
                     }
                     self.alerts_save();
                 }
             }
             self.alerts.next = Instant::now() + pause(self.alerts.every, self.alerts.fails);
         }
+        if self.alerts.bots.soon() && self.alerts.fails == 0 { self.alerts.next = self.alerts.next.min(Instant::now() + BOT); }
         if self.alerts.rx.is_none() && !self.alerts.refused && Instant::now() >= self.alerts.next {
             let c = self.ui.client.clone();
             self.alerts.rx = Some(net::spawn(move || c.list_games()));
         }
+        if off { return None; }
         let ban = self.ban();
         if ban != self.alerts.cur { self.alerts.cur = ban.clone(); if self.alerts.up.is_some() { self.alerts.up = Some(Instant::now()); } } // (new words: a click meant for the old ones does nothing)
         if ban.is_none() { self.alerts.up = None; self.alerts.ring &= note.is_some(); }

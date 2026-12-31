@@ -6,7 +6,7 @@ use crate::net::{self, Client, GameSummary};
 use std::sync::mpsc::Receiver;
 
 #[derive(PartialEq, Clone, Copy)]
-pub enum Screen { Login, Lobby, NewGame, Browse, Combos, Friends, Chat }
+pub enum Screen { Login, Lobby, NewGame, Browse, Combos, Friends, Chat, Bots }
 
 /// The server's scenarios, kept for a game folder that has none.
 fn scens_path() -> String { format!("{}/.config/ctf-remake-scenarios.dat", crate::home_dir()) }
@@ -20,6 +20,7 @@ pub enum Reply {
     Cancelled,
     Sent(GameSummary),
     Declined,
+    Bots(Vec<net::BotInfo>),
     /// a finished game to be played again, and a game whose map is wanted
     Again(GameSummary, net::GameData),
     Map(GameSummary, net::GameData),
@@ -75,6 +76,8 @@ pub struct OnlineUi {
     /// open games from other players (Browse screen)
     pub open_games: Vec<GameSummary>,
     pub open_sel: usize,
+    /// the FlagBots window (bots.rs)
+    pub bots: Vec<net::BotInfo>, pub bot_sel: usize,
     pub placement: bool,
     /// scenario of a new online game (0 = none: 13 people a side with rolled skills), and what it was when the picker opened (None: closed)
     pub scen: usize,
@@ -114,6 +117,8 @@ fn cfg_path() -> String { format!("{}/.config/ctf-remake-online.txt", crate::hom
 
 impl OnlineUi {
     /// A status that needs the player's eye (a failure or a refusal); plain progress and counts are not shown.
+    /// New game: the FlagBot that was picked in its window.
+    pub fn bot(&self) -> Option<&'static crate::bots::Bot> { if !self.open && self.new_from == Screen::Bots { crate::bots::find(&self.opp) } else { None } }
     pub fn alert(&self) -> Option<&str> {
         if self.busy.is_none() { if let Some(n) = &self.notice { return Some(n); } }
         let t = self.status.as_str();
@@ -141,7 +146,7 @@ impl OnlineUi {
         let mut client = Client::new(&server);
         client.token = token.filter(|t| !t.is_empty());
         let screen = if client.token.is_some() { Screen::Lobby } else { Screen::Login };
-        let ui = OnlineUi { again_ask: None, again_id: None, again_row: None, stats: vec![], end_ask: None, over_box: None, have: vec![], ask_new: false, prev: None, to_title: false, opening: false, out_ask: false, client, screen, name, password: String::new(), field: 0, games: vec![], sel: 0, opp: String::new(), open: false, open_games: vec![], open_sel: 0, placement: false, scen: 0, scen_ask: None, scen_typed: None, unsent: None, draft: None, invite_ask: None, scens: Default::default(), sw_rules: true, opts: Options::default(), opts_backup: Options::default(), map: "BADLAND1.MAP".into(), status: String::new(), busy: None, back: Mode::Pass, new_from: Screen::Lobby, foe: String::new(), top: Default::default(), notice: None, bg: None };
+        let ui = OnlineUi { again_ask: None, again_id: None, again_row: None, stats: vec![], end_ask: None, over_box: None, have: vec![], ask_new: false, prev: None, to_title: false, opening: false, out_ask: false, client, screen, name, password: String::new(), field: 0, games: vec![], sel: 0, opp: String::new(), open: false, open_games: vec![], open_sel: 0, bots: vec![], bot_sel: 0, placement: false, scen: 0, scen_ask: None, scen_typed: None, unsent: None, draft: None, invite_ask: None, scens: Default::default(), sw_rules: true, opts: Options::default(), opts_backup: Options::default(), map: "BADLAND1.MAP".into(), status: String::new(), busy: None, back: Mode::Pass, new_from: Screen::Lobby, foe: String::new(), top: Default::default(), notice: None, bg: None };
         if legacy && !ui.client.base.is_empty() { ui.save_cfg(); }
         ui
     }
@@ -337,6 +342,7 @@ impl App {
             Ok(Reply::Player(p)) => self.took_player(p),
             Ok(Reply::Matches(y, b, l)) => self.took_matches(y, b, l),
             Ok(Reply::Ended(g)) => self.match_ended(g),
+            Ok(Reply::Bots(b)) => { self.ui.status.clear(); self.ui.bot_sel = self.ui.bot_sel.min(b.len().saturating_sub(1)); self.ui.bots = b; }
             Ok(Reply::Declined) => self.refresh_games(),
             Ok(Reply::Roster(r)) => { self.ui.status.clear(); self.took_roster(r); }
             Ok(Reply::Cancelled) => { self.ui.status = "Open game withdrawn".into(); self.refresh_games(); }
@@ -575,7 +581,7 @@ impl App {
         let picked = self.scens().get(d.scen.wrapping_sub(1)).cloned();
         let scenario = picked.as_ref().or(d.sw.then_some(&sw_scenario));
         // only the invited side arranges its team, so only its layout is the fixed column
-        self.begin_board(d.terrain.clone(), &d.map, Options::decode(&d.options), d.seed, [7, 7], scenario, [false, d.placement], [None; 2]);
+        self.begin_board(d.terrain.clone(), &d.map, Options::decode(&d.options), d.seed, [7, 7], scenario, [false, d.placement && crate::bots::find(&d.opp).is_none()], [None, crate::bots::find(&d.opp).map(|b| b.setup)]);
         self.scenario_idx = d.scen.saturating_sub(1) as u16;
         // the server replays the opening turn from this layout, with a seed derived from it
         let start = self.build_save(false);
@@ -644,6 +650,7 @@ impl App {
         if let Some(b) = screen_buttons(self, self.ui.screen).into_iter().find(|b| in_rect(b.0, (x, y))) { self.online_keys(&[b.3], false); return; }
         match self.ui.screen {
             Screen::Friends | Screen::Chat => self.social_click((x, y)),
+            Screen::Bots => self.bot_click((x, y)),
             Screen::Login => {
                 if hit(274, 165, 198, 24) { self.ui.field = 0; }
                 if hit(274, 201, 198, 24) { self.ui.field = 1; }
@@ -739,7 +746,7 @@ impl App {
         if self.ui.alert().is_some() { if keys.iter().any(|k| matches!(k, Key::Enter | Key::Space | Key::Escape)) { self.ui.status.clear(); self.ui.notice = None; } return; }
         for &k in keys {
             if matches!(self.ui.screen, Screen::Friends | Screen::Chat) { self.social_keys(k, shift); continue; }
-            if k == Key::Escape { if self.ui.screen == Screen::Combos { self.ui.opts = self.ui.opts_backup.clone(); self.ui.screen = Screen::NewGame; } else if self.ui.screen == Screen::NewGame { self.ui.screen = if self.ui.new_from == Screen::Chat && self.social.chat.is_none() { Screen::Friends } else { self.ui.new_from }; self.social.now(); } else if self.ui.screen == Screen::Browse { self.ui.screen = Screen::Lobby; } else { self.leave_online(); } continue; }
+            if k == Key::Escape { if self.ui.screen == Screen::Combos { self.ui.opts = self.ui.opts_backup.clone(); self.ui.screen = Screen::NewGame; } else if self.ui.screen == Screen::NewGame { self.ui.screen = if self.ui.new_from == Screen::Chat && self.social.chat.is_none() { Screen::Friends } else { self.ui.new_from }; self.social.now(); } else if matches!(self.ui.screen, Screen::Browse | Screen::Bots) { self.ui.screen = Screen::Lobby; } else { self.leave_online(); } continue; }
             let busy = self.ui.busy.is_some();
             match self.ui.screen {
                 Screen::Login => {
@@ -766,6 +773,7 @@ impl App {
                     } },
                     Key::F => self.open_friends(),
                     Key::F6 => self.lobby_chat(),
+                    Key::F7 => if !busy { self.open_bots() },
                     Key::D => if !busy { if let Some(g) = self.ui.games.get(self.ui.sel).filter(|g| g.invite) { let id = g.id; self.decline_invite(id); } },
                     Key::Enter => if !busy { if let Some(g) = self.ui.games.get(self.ui.sel).cloned() {
                         if g.id == DRAFT { if let Some(d) = crate::keep::Draft::read(&self.ui.name) { self.ui_of(&d); } self.gated(crate::update::Gate::New); }
@@ -781,6 +789,7 @@ impl App {
                 },
                 // the opening turn is played: only the name can still be put right
                 Screen::NewGame if self.ui.locked() && matches!(k, Key::Tab | Key::Left | Key::Right | Key::Up | Key::Down | Key::F2 | Key::F3 | Key::F4 | Key::F6) => self.ui.status = LOCKED.into(),
+                Screen::NewGame if self.ui.bot().is_some() && (k == Key::Tab || k == Key::Backspace || typed(k, shift).is_some()) => {}
                 Screen::NewGame => match k {
                     Key::Tab => self.ui.open = !self.ui.open,
                     Key::Left | Key::Up => self.cycle_map(false),
@@ -807,6 +816,12 @@ impl App {
                     Key::Enter => if !busy { if let Some(g) = self.ui.open_games.get(self.ui.open_sel).cloned() {
                         self.gated(crate::update::Gate::Join(g.id));
                     } },
+                    _ => {}
+                },
+                Screen::Bots => match k {
+                    Key::Up => self.ui.bot_sel = self.ui.bot_sel.saturating_sub(1),
+                    Key::Down => if self.ui.bot_sel + 1 < self.bot_rows().len() { self.ui.bot_sel += 1 },
+                    Key::Enter => self.bot_play(),
                     _ => {}
                 },
                 Screen::Friends | Screen::Chat => {}
@@ -1076,8 +1091,9 @@ fn screen_buttons(app: &App, s: Screen) -> Vec<((i32, i32, i32, i32), &'static s
         Screen::NewGame => vec![((142, 348, 82, 42), "Start", 1, Key::Enter), ((380, 347, 71, 44), "Cancel", 2, Key::Escape)],
         Screen::Combos => vec![(crate::newgame::CB_OK, "OK", 1, Key::Enter), (crate::newgame::CB_CANCEL, "Cancel", 2, Key::Escape)],
         Screen::Friends | Screen::Chat => crate::social::buttons(app, s),
+        Screen::Bots => vec![(crate::bots::PLAY, "Play", 1, Key::Enter), (crate::bots::BACK, "Back", 2, Key::Escape)],
         Screen::Browse => vec![((104, 376, 82, 42), "Join", 1, Key::Enter), ((210, 386, 90, 23), "Refresh", 0, Key::R), ((465, 375, 71, 44), "Back", 2, Key::Escape)],
-        Screen::Lobby => vec![((64, 392, 116, 23), "Play", 0, Key::Enter), ((188, 392, 116, 23), "Chat", 0, Key::F6), ((312, 392, 116, 23), "Refresh", 0, Key::R), ((64, 423, 72, 23), "Invite", 0, Key::N), ((144, 423, 98, 23), "Open game", 0, Key::O), ((250, 423, 74, 23), "Browse", 0, Key::J), ((332, 423, 96, 23), "Friends", 0, Key::F), if app.board_behind() { ((505, 402, 71, 44), "Back", 2, Key::Escape) } else { ((505, 402, 71, 44), "Close", 2, Key::Escape) }],
+        Screen::Lobby => vec![((64, 392, 85, 23), "Play", 0, Key::Enter), ((157, 392, 85, 23), "FlagBots", 0, Key::F7), ((250, 392, 85, 23), "Chat", 0, Key::F6), ((343, 392, 85, 23), "Refresh", 0, Key::R), ((64, 423, 72, 23), "Invite", 0, Key::N), ((144, 423, 98, 23), "Open game", 0, Key::O), ((250, 423, 74, 23), "Browse", 0, Key::J), ((332, 423, 96, 23), "Friends", 0, Key::F), if app.board_behind() { ((505, 402, 71, 44), "Back", 2, Key::Escape) } else { ((505, 402, 71, 44), "Close", 2, Key::Escape) }],
     }
 }
 
@@ -1097,11 +1113,12 @@ pub fn draw_online(app: &App, cv: &mut Canvas) {
             a.gtext(cv, 174, 275, "Have an account? Log in the same way.", MAROON);
         }
         Screen::NewGame => {
-            dialog_ex(app, cv, 100, 70, 440, 340, "New Online Game", (0, 1));
+            let bot = u.bot(); dialog_ex(app, cv, 100, 70, 440, 340, if bot.is_some() { "New Game Against a FlagBot" } else { "New Online Game" }, (0, 1));
             cv.rect(120, 110, 400, 222, PINK); bevel(cv, 120, 110, 400, 222, false);
-            button(app, cv, (136, 122, 368, 23), if u.open { "Open game: anyone can join" } else { "Invite a player by name" }, 0, in_rect((136, 122, 368, 23), app.mpos));
+            if let Some(b) = bot { a.gtext(cv, 136, 126, &format!("Opponent: {}  ({})", b.name, b.level), MAROON); a.gtext(cv, 136, 150, b.style, MAROON); }
+            else { button(app, cv, (136, 122, 368, 23), if u.open { "Open game: anyone can join" } else { "Invite a player by name" }, 0, in_rect((136, 122, 368, 23), app.mpos));
             if u.open { a.gtext(cv, 136, 156, "It shows up under Browse for every player.", MAROON); }
-            else { field(app, cv, 136, 152, "Invite:", &u.opp, true); }
+            else { field(app, cv, 136, 152, "Invite:", &u.opp, true); } }
             let sw_folder = crate::gamefiles::is_shareware(&app.dir); let mb = pick_btn(sw_folder);
             button(app, cv, mb, &format!("Map: {}", u.map), 0, in_rect(mb, app.mpos));
             button(app, cv, VIEW_BTN, "View", 0, in_rect(VIEW_BTN, app.mpos));
@@ -1114,7 +1131,7 @@ pub fn draw_online(app: &App, cv: &mut Canvas) {
             let sm = combo_summary(&u.opts);
             let (l1, l2) = sm.split_at(sm.find("  Flag").unwrap_or(sm.len()));
             a.gtext(cv, 136, 254, l1, MAROON); a.gtext(cv, 136, 270, l2.trim(), MAROON);
-            a.gtext(cv, 136, 294, if u.placement { "Your opponent arranges their team first." } else { "You play the opening turn first." }, MAROON);
+            a.gtext(cv, 136, 294, if u.placement && bot.is_some() { "The FlagBot arranges its team first." } else if u.placement { "Your opponent arranges their team first." } else { "You play the opening turn first." }, MAROON);
             button(app, cv, sb, &if u.scen == 0 { "Scenario: None".to_string() } else { format!("Scenario #{}", u.scen) }, 0, in_rect(sb, app.mpos));
             a.gtext(cv, 136, 310, &match app.scens().get(u.scen.wrapping_sub(1)) { Some(s) => format!("People: you {} (red), opponent {} (blue).", s.counts[0], s.counts[1]), None if sw_folder && u.sw_rules => "People: 8 a side.".to_string(), None => "Red and blue are set under Combinations.".to_string() }, MAROON);
         }
@@ -1133,6 +1150,7 @@ pub fn draw_online(app: &App, cv: &mut Canvas) {
             for (k, g) in u.open_games.iter().enumerate().skip(first).take(BROWSE_ROWS) { crate::stats::name_at(app, cv, 112, 130 + 16 * (k - first) as i32, &g.blue, &g.blue, Some(k), if k == u.open_sel { PINK } else { 0xFF_00_00_00 }); }
             if let Some(g) = u.open_games.get(u.open_sel) { rules_box(app, cv, (104, 252, 432, 114), g, None); }
         }
+        Screen::Bots => crate::bots::draw(app, cv),
         Screen::Friends => crate::social::draw_friends(app, cv),
         Screen::Chat => crate::social::draw_chat(app, cv),
         Screen::Lobby => {

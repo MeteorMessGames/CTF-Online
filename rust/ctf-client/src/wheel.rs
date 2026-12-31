@@ -18,7 +18,7 @@ impl App {
             if self.ui.over_box.is_some() || self.ui.end_ask.is_some() { return; }
             if self.ui.screen == online::Screen::NewGame && self.ui.prev.is_none() && self.ui.scen_ask.is_none() { self.cycle_map(dy < 0); }
             if self.ui.screen == online::Screen::Chat { self.chat_scroll(dy * 3); }
-            if matches!(self.ui.screen, online::Screen::Lobby | online::Screen::Browse | online::Screen::Friends) {
+            if matches!(self.ui.screen, online::Screen::Lobby | online::Screen::Browse | online::Screen::Friends | online::Screen::Bots) {
                 let k = if dy > 0 { Key::Up } else { Key::Down };
                 let ks = vec![k; dy.unsigned_abs() as usize];
                 self.online_keys(&ks, false);

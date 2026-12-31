@@ -43,6 +43,7 @@ mod addrseal;
 mod mapedit; mod keep; mod alerts; mod glide;
 mod social; mod guide;
 mod stats;
+mod bots;
 use online::{Online, OnlineUi};
 use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 
@@ -2427,7 +2428,7 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
     // the jails: a yellow frame of 13 x 13 px (six squares)
     for (r, c) in app.jails_on_maps(side) { let (x, y) = mm(r, c); let q = z(6); for k in 0..=q { for (px_, py_) in [(x + k, y), (x + k, y + q), (x, y + k), (x + q, y + k)] { if px_ >= mx && py_ >= my && px_ < mx + mw && py_ < my + mh { cv.rect(px_, py_, 1, 1, px(14)); } } } }
     let foe_c = if app.is_red(side) { rgb(0, 0, 255) } else { rgb(255, 0, 0) };
-    // (playback marks the logged people in the watcher's own colour: seen on a Blue team's playback, blue; Red's not checked)
+    // (playback marks the logged people in their own team's colour)
     // playback: an opponent the team once saw is marked by a hollow ring where it was last seen (the saved pair at +4/+6), unless the log shows it
     if pbm { if let Some(b) = &app.base { for i in 0..48usize { if app.g.side_of(i) as usize == side { continue; }
         let q = &b.persons[i]; let (lr, lc) = (u16::from_le_bytes([q[4], q[5]]) as i32, u16::from_le_bytes([q[6], q[7]]) as i32);
@@ -2436,8 +2437,8 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
         let (x, y) = mm(lr, lc);
         if x - 1 >= mx && y - 1 >= my && x + 4 < mx + mw && y + 4 < my + mh { let red = rgb(255, 0, 0); cv.rect(x - 1, y - 1, 5, 1, red); cv.rect(x - 1, y + 3, 5, 1, red); cv.rect(x - 1, y, 1, 3, red); cv.rect(x + 3, y, 1, 3, red); }
     } } }
-    if pbm { for g in app.pb_trail.iter() { let (x, y) = mm(g.0, g.1); if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, ds.min(mx + mw - 2 - x), ds.min(my + mh - 2 - y), team_c); } }
-        for g in app.ghosts.iter().flatten().filter(|g| app.explored[side][(g.1 * ROWS + g.0) as usize]) { let (x, y) = mm(g.0, g.1); if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, ds.min(mx + mw - 2 - x), ds.min(my + mh - 2 - y), team_c); } }
+    if pbm { for g in app.pb_trail.iter() { let (x, y) = mm(g.0, g.1); if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, ds.min(mx + mw - 2 - x), ds.min(my + mh - 2 - y), foe_c); } }
+        for (i, g) in app.ghosts.iter().enumerate().filter_map(|(i, g)| g.as_ref().map(|g| (i, g))).filter(|(_, g)| app.explored[side][(g.1 * ROWS + g.0) as usize]) { let (x, y) = mm(g.0, g.1); if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, ds.min(mx + mw - 2 - x), ds.min(my + mh - 2 - y), if i < app.g.persons.len() && app.g.side_of(i) as usize == side { team_c } else { foe_c }); } }
         if let Some((r, c)) = app.pb_last.map(|l| (l.1, l.2)).or(app.pb_focus) { let (x, y) = mm(r, c); if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, ds.min(mx + mw - 2 - x), ds.min(my + mh - 2 - y), white); } } }
     for d in if pbm { vec![] } else if app.reviewing() { app.drawn_enemies() } else { app.visible_enemies() } { let p = &app.g.persons[d]; let (x, y) = mm(p.row, p.col);
         if x >= mx && y >= my && x < mx + mw - 2 && y < my + mh - 2 { cv.rect(x, y, ds.min(mx + mw - 2 - x), ds.min(my + mh - 2 - y), foe_c); } }
@@ -2739,7 +2740,8 @@ fn load_save_with(dir: &str, data: &[u8], is_turn_file: bool, terrain: Option<Ve
     let mover = game.side as usize * PER_SIDE;
     let score = |l: &Vec<bool>| (mover..mover + PER_SIDE).filter(|&i| { let p = &game.persons[i]; p.row < ROWS && p.col < COLS && l[(p.col * ROWS + p.row) as usize] }).count();
     // swap: layer A belongs to side 1
-    let a_is_mover = score(&la) >= score(&lb);
+    // (everybody of the mover may stand on ground both sides know: then the file's own word counts, layer A is the view of the side it names. A guess here once gave a player the opponent's map.)
+    let a_is_mover = match score(&la).cmp(&score(&lb)) { std::cmp::Ordering::Equal => (core.info.side & 1) as u8 == game.side, o => o.is_gt() };
     let swap = a_is_mover == (game.side == 1);
     let explored = if swap { [lb, la] } else { [la, lb] };
     let views = if swap { [Some(sv.layer_b.clone()), Some(sv.layer_a.clone())] } else { [Some(sv.layer_a.clone()), Some(sv.layer_b.clone())] };
@@ -3259,7 +3261,10 @@ fn main() {
     let mut tap_was = false;
     while window.is_open() {
         let mut keys = window.get_keys_pressed(KeyRepeat::Yes);
-        { let (active, down) = (window.is_active(), window.get_keys()); app.active = active; lost_keys(active, &down, &mut keys); }
+        { let (active, down) = (window.is_active(), window.get_keys()); app.active = active;
+          // the repeats of a key held down since before must not answer a box: Enter on the games list closed "Playback Mode empty" unseen
+          if app.popup.is_some() { let first = window.get_keys_pressed(KeyRepeat::No); keys.retain(|k| first.contains(k)); }
+          lost_keys(active, &down, &mut keys); }
         LATCH.with(|l| l.set(None));
         // a press in a menu or box first shows on what it hits (row lit, button down), then acts
         let press = held(&window, locked, MouseButton::Left);

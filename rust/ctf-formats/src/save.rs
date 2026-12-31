@@ -396,7 +396,11 @@ pub fn uncovered(data: &[u8]) -> Result<[Vec<bool>; 2], Error> {
     let (a, p) = mapcodec::decode_layer(data, team_offset(2) + 2 + OBJ_COUNT * OBJ_LEN + 32, &none)?;
     let (b, _) = mapcodec::decode_layer(data, p, &none)?;
     let f = |l: Vec<u8>| l.into_iter().map(|v| v != 72).collect::<Vec<_>>();
-    Ok(if side == 0 { [f(a), f(b)] } else { [f(b), f(a)] })
+    let v = if side == 0 { [f(a), f(b)] } else { [f(b), f(a)] };
+    // Programs up to 0.9.45 could mix the two views up. Everybody knows all of the own half: views that know all of the other half instead are the wrong way round.
+    let all = |v: &[bool], c0: usize| (c0..c0 + 98).all(|c| (1..99).all(|r| v[c * 100 + r]));
+    if !all(&v[0], 1) && !all(&v[1], 101) && all(&v[0], 101) && all(&v[1], 1) { let [x, y] = v; return Ok([y, x]); }
+    Ok(v)
 }
 
 /// Zero the plaintext password field of both team records. Call only on data that passed `inspect`.
@@ -433,5 +437,17 @@ mod tests {
         let b = &s.settings;
         let got = [0, 6, 7, 9, 11, 13, 30, 32, 33, 34, 36, 38, 40, 42, 50, 52, 54, 55, 56, 57, 58].map(|i| b[i]);
         assert_eq!(got, [0, 1, 50, 60, 2, 6, 4, 1, 0, 3, 4, 80, 90, 3, 0, 40, 1, 0, 1, 1, 0]);
+    }
+    /// Files of programs up to 0.9.45 can hold the two views the wrong way round.
+    #[test]
+    fn mixed_up_views_are_put_right() {
+        let view = |side: usize, extra: usize| -> Vec<u8> { (0..20000usize).map(|i| { let c = i / 100; let own = (c < 100) == (side == 0); let far = if side == 0 { c.wrapping_sub(100) } else { 99usize.wrapping_sub(c) }; if own || far < extra { 30 } else { 72 } }).collect() };
+        for side in 0..2usize { for swapped in [false, true] {
+            let mut s = Save::fresh("x.map", [100, 100], [100, 100]); s.set_side(side as u16);
+            let (mover, other) = (view(side, 20), view(1 - side, 55));
+            (s.layer_a, s.layer_b) = if swapped { (other, mover) } else { (mover, other) };
+            let v = uncovered(&s.write()).unwrap(); let n = |k: usize| v[k].iter().filter(|x| **x).count();
+            assert_eq!((n(side), n(1 - side)), (12000, 15500), "side {side} swapped {swapped}");
+        } }
     }
 }

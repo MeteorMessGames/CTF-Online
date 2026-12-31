@@ -413,7 +413,7 @@ impl App {
     pub fn lobby_chat(&mut self) {
         let Some(g) = self.ui.games.get(self.ui.sel) else { return }; let foe = online::foe_of(g, &self.ui.name).clone();
         if g.id >= 0 && g.status != "open" && self.social.can_chat(&foe) { return self.open_chat(&foe, Back::Lobby); }
-        self.ui.status = if g.status == "open" || g.id < 0 { "Nobody has joined this game yet".into() } else if g.invite { "You can chat after your first turn".into() }
+        self.ui.status = if crate::bots::find(&foe).is_some() { "FlagBots do not chat".into() } else if g.status == "open" || g.id < 0 { "Nobody has joined this game yet".into() } else if g.invite { "You can chat after your first turn".into() }
             else if g.status == "active" && g.turn_no <= 1 && !g.your_turn { format!("You can chat after {foe}'s first turn") } else { format!("The chat with {foe} is closed") };
     }
     /// New Online Game with the friend's name in it; Cancel comes back here.

@@ -54,6 +54,9 @@ pub struct Nums { pub captured: i64, pub rescued: i64, pub flags: i64, pub seen:
 /// A finished match of a player: `sides` = theirs, then the opponent's.
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct Match { pub id: i64, pub foe: String, pub map: String, pub turn_no: i64, pub ended: i64, pub won: bool, pub how: String, pub sides: [Nums; 2], pub blue: String, pub placement: bool, pub options: String }
+/// A FlagBot as the server tells it: its program runs, the caller's running games with it, games allowed at a time.
+#[derive(Deserialize, Clone, Debug)]
+pub struct BotInfo { pub name: String, pub online: bool, pub games: i64, pub most: i64 }
 #[derive(Deserialize, Clone, Debug)]
 pub struct Matches { pub matches: Vec<Match>, pub more: bool }
 /// This player against the one looked at.
@@ -208,6 +211,8 @@ impl Client {
     pub fn friend(&self, act: &str, name: &str) -> Result<Roster, String> { serde_json::from_value(self.call("POST", "/friends", Some(json!({"act": act, "name": name})))?).map_err(|e| format!("bad reply: {e}")) }
     pub fn say(&self, to: &str, text: &str) -> Result<Msg, String> { serde_json::from_value(self.call("POST", &format!("/chat/{to}"), Some(json!({"text": text})))?).map_err(|e| format!("bad reply: {e}")) }
     pub fn older(&self, with: &str, before: i64) -> Result<ChatNews, String> { serde_json::from_value(self.call("GET", &format!("/chat/{with}?before={before}"), None)?).map_err(|e| format!("bad reply: {e}")) }
+    /// The server's FlagBots; none from a server that does not know them.
+    pub fn bots(&self) -> Result<Vec<BotInfo>, String> { match self.call("GET", "/bots", None) { Ok(v) => serde_json::from_value(v).map_err(|e| format!("bad reply: {e}")), Err(e) if e == "server said 404" => Ok(vec![]), Err(e) => Err(e) } }
     pub fn cancel_game(&self, id: i64) -> Result<(), String> { self.call("POST", &format!("/games/{id}/cancel"), None).map(|_| ()) }
     /// Report moves of the turn being played; `at` = how many the server already has. Answers with how many it has now.
     pub fn save_progress(&self, id: i64, turn: i64, at: usize, actions: &[u8], start: &[u8]) -> Result<usize, String> {

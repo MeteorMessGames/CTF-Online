@@ -5,6 +5,19 @@ const ALL_DIRS: [Dir; 8] = [Dir::N, Dir::NE, Dir::E, Dir::SE, Dir::S, Dir::SW, D
 
 fn core(b: &[u8]) -> ctf_formats::save::Core { ctf_formats::save::parse_core(b).expect("core") }
 
+/// The opponent knows the whole field, so both views show the mover's people: each side still gets its own view back. (Up to 0.9.45 the mover got the opponent's.)
+fn views_stay_apart(app: &mut App, dir: &str) {
+    let (terrain, opts) = (app.g.terrain.clone(), app.g.opts.clone()); let mut b = app.build_save(false);
+    for _ in 0..2 {
+        let get = |app: &mut App, b: &[u8]| { let l = load_save_with(dir, b, true, Some(terrain.clone()), Some(opts.clone())).expect("load"); app.apply_loaded(l, true); app.online = None; app.mode = Mode::Play; };
+        get(app, &b); let me = app.side(); let far = move |i: usize| (i / 100 < 100) != (me == 0);
+        app.explored[me] = vec![true; 20000]; app.explored[1 - me] = (0..20000).map(far).collect(); app.actions.clear(); app.end_turn(); b = app.build_save(false);
+        get(app, &b); let me = app.side(); let n = |s: usize| (0..20000).filter(|&i| (i / 100 < 100) != (s == 0) && app.explored[s][i]).count();
+        assert!(n(me) < 5000 && n(1 - me) > 9000, "the views are mixed up: side {me} to move knows {} squares of the other half, its opponent {}", n(me), n(1 - me));
+    }
+    println!("views stay apart: ok");
+}
+
 pub fn run(app: &mut App, dir: &str) {
     if let Some(v) = std::env::var_os("CTF_REPLAYTEST_OPTS") { app.g.opts = Options::decode(&v.to_string_lossy()); app.g.flag_remaining = app.g.opts.flag_captures_needed; let m = app.g.opts.move_pct[0]; for p in app.g.persons.iter_mut().take(PER_SIDE).filter(|p| p.status == Status::Free) { p.mp = base_mp(p.attrs.movement) * m / 100; } }
     let terrain = app.g.terrain.clone();
@@ -116,6 +129,7 @@ pub fn run(app: &mut App, dir: &str) {
         if won { break; }
     }
     eprintln!("REPLAYTEST ok: {turns} turns, {total} actions, {caps} capture actions, {placed} people placed, {kept} turns gone on with");
+    views_stay_apart(app, dir);
 }
 
 /// `CTF_FOGTEST=1 ctf-client <dir> BADLAND1.MAP 7`: plays turns and checks that the wide picture gives nothing away. Its squares must look exactly as in
@@ -261,7 +275,7 @@ fn names(app: &mut App) {
     // and with no box to type in, no letter, digit or function key does anything
     let fkeys = [Key::F1, Key::F2, Key::F3, Key::F4, Key::F5, Key::F6, Key::F7, Key::F8, Key::F9, Key::Tab, Key::Delete, Key::Space, Key::Backspace];
     app.ui.open = true; app.ui.name = "x".into();
-    for s in [Screen::Lobby, Screen::Browse, Screen::NewGame, Screen::Combos, Screen::Friends] { for &k in keys.iter().chain(&fkeys) {
+    for s in [Screen::Lobby, Screen::Browse, Screen::NewGame, Screen::Combos, Screen::Friends, Screen::Bots] { for &k in keys.iter().chain(&fkeys) {
         let look = |app: &App| format!("{:?} {} {} {} {} {} {} {}", app.ui.opts.encode(), app.ui.map, app.ui.open, app.ui.placement, app.ui.status, app.ui.busy.is_some(), app.ui.prev.is_some() || app.ui.scen_ask.is_some() || app.ui.notice.is_some(), app.social.adding.is_some() || app.social.removing.is_some() || app.social.hidden);
         app.ui.screen = s; let before = look(app); app.online_typed(&[k], false);
         if app.ui.screen != s || look(app) != before { eprintln!("WAYTEST FAILED: {k:?} acts as a shortcut on an online screen"); std::process::exit(1); }
