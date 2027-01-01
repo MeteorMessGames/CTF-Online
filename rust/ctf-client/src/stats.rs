@@ -46,6 +46,8 @@ pub fn fit(app: &App, s: &str, w: i32) -> String {
 }
 fn pct(n: Option<i64>) -> String { n.map_or("-".into(), |n| format!("{n}%")) }
 fn turns(m: &Match) -> i64 { net::board_turn(m.turn_no, false) }
+/// "#12", for a match that was played with a scenario.
+fn scen(m: &Match) -> Option<String> { online::about(&m.options, "scen").map(|n| format!("#{n}")) }
 fn wl(won: bool) -> &'static str { if won { "WON" } else { "LOST" } }
 /// How a match ended, in a sentence. `me`: the player whose history it is.
 fn ending(m: &Match, me: &str) -> String {
@@ -121,9 +123,10 @@ fn draw_player(app: &App, cv: &mut Canvas, p: &Player) {
     } else { (104, 250, 432, 122) };
     online::group_box(app, cv, r.0, r.1, r.2, r.3, "Latest matches"); let wide = r.2 > 300;
     for (k, m) in p.matches.iter().take(5).enumerate() {
-        let y = r.1 + 29 + 18 * k as i32; let x = r.0 + if wide { 102 } else { 62 }; let foe = fit(app, &m.foe, if wide { 114 } else { 94 });
-        a.gtext(cv, r.0 + 12, y, &day(m.ended, wide), MAROON); a.gtext(cv, x, y, &foe, BLACK); name_at(app, cv, x, y, &foe, &m.foe, None, BLACK);
-        if wide { a.gtext(cv, r.0 + 220, y, &fit(app, &m.map.to_ascii_uppercase(), 102), BLACK); let t = turns(m); a.gtext(cv, r.0 + 326, y, &format!("{t} turn{}", if t == 1 { "" } else { "s" }), BLACK); }
+        let y = r.1 + 29 + 18 * k as i32; let x = r.0 + 62; let foe = fit(app, &m.foe, if wide { 86 } else { 72 });
+        a.gtext(cv, r.0 + 12, y, &day(m.ended, false), MAROON); a.gtext(cv, x, y, &foe, BLACK); name_at(app, cv, x, y, &foe, &m.foe, None, BLACK);
+        if let Some(n) = scen(m) { if wide { a.gtext(cv, r.0 + 244, y, &format!("Scenario {n}"), BLACK); } else { a.gtext(cv, r.0 + 136, y, &n, BLACK); } }
+        if wide { a.gtext(cv, r.0 + 154, y, &fit(app, &m.map.to_ascii_uppercase(), 88), BLACK); let t = turns(m); a.gtext(cv, r.0 + 332, y, &format!("{t} turn{}", if t == 1 { "" } else { "s" }), BLACK); }
         let t = wl(m.won); a.gtext(cv, r.0 + r.2 - 14 - a.text_width(t), y, t, BLACK);
     }
     if p.matches.is_empty() { a.gtext(cv, r.0 + 12, r.1 + 29, "No finished matches yet.", BLACK); }
@@ -153,9 +156,9 @@ pub fn draw(app: &App, cv: &mut Canvas) {
         View::History { name, head, you, list, sel, top, .. } => {
             online::dialog_ex(app, cv, 90, 40, 460, 400, &format!("Match History: {name}"), (0, 1));
             a.gtext(cv, 104, 78, &if *you { fit(app, &format!("{name}'s matches against you"), 432) } else { head.clone() }, MAROON);
-            let rows: Vec<(Vec<String>, bool)> = list.iter().enumerate().map(|(k, m)| (vec![day(m.ended, true), fit(app, &m.foe, 130), fit(app, &m.map.to_ascii_uppercase(), 106), turns(m).to_string(), wl(m.won).to_string()], k == *sel)).collect();
+            let rows: Vec<(Vec<String>, bool)> = list.iter().enumerate().map(|(k, m)| (vec![day(m.ended, true), fit(app, &m.foe, 92), fit(app, &m.map.to_ascii_uppercase(), 92), scen(m).unwrap_or("-".into()), turns(m).to_string(), wl(m.won).to_string()], k == *sel)).collect();
             let first = online::scrolled(top, *sel, ROWS_IN_VIEW).min(rows.len());
-            online::list_box(app, cv, 104, 100, 432, 238, &[(8, "Date"), (98, "Opponent"), (232, "Map"), (344, "Turns"), (390, "Result")], &rows[first..], "No finished matches yet.");
+            online::list_box(app, cv, 104, 100, 432, 238, &[(8, "Date"), (98, "Opponent"), (196, "Map"), (290, "Scenario"), (350, "Turns"), (392, "Result")], &rows[first..], "No finished matches yet.");
             for (k, r) in rows.iter().enumerate().skip(first).take(ROWS_IN_VIEW) { name_at(app, cv, 202, 130 + 16 * (k - first) as i32, &r.0[1], &list[k].foe, Some(k), if r.1 { PINK } else { BLACK }); }
             if let Some(m) = list.get(*sel) { a.gtext(cv, 104, 345, &ending(m, name), MAROON); }
         }
@@ -274,7 +277,7 @@ pub fn stat_test(app: &mut App) {
         login(app, foe); if app.ui.over_box.is_some() { app.over_done(false); } // (resigned on another computer)
         app.ui.sel = app.ui.games.iter().position(|g| g.invite).expect("no invitation"); app.online_keys(&[Key::Enter], false); wait(app); assert!(app.ui.invite_ask.is_some(), "{}", app.ui.status); pic(app, "invite");
         name(app, "Alice"); press(app, "Back"); assert!(app.ui.invite_ask.is_some());
-        app.ask_key(Key::Enter); wait(app); app.mode = Mode::Play; app.popup = None; let b = uncovered(app); app.end_turn(); for _ in 0..3 { wait(app); } app.mode = Mode::Online; (a, b)
+        app.ask_key(Key::Enter); wait(app); assert!(app.mode == Mode::Playback && app.popup.as_ref().map_or(false, |p| p.0 == "Playback Mode empty"), "{:?}", app.popup); app.mode = Mode::Play; app.popup = None; let b = uncovered(app); app.end_turn(); for _ in 0..3 { wait(app); } app.mode = Mode::Online; (a, b)
     };
     login(app, "Bob"); login(app, "Carol");
     // nobody has finished anything; the first turn alone cannot be resigned
@@ -292,7 +295,8 @@ pub fn stat_test(app: &mut App) {
     click(app, CLAIM); pic(app, "claimask"); click(app, ask[0]); assert!(app.ui.over_box.is_some(), "{}", app.ui.status); pic(app, "claimed"); click(app, one(2)); assert!(app.ui.games.is_empty());
     login(app, "Alice"); assert!(app.ui.over_box.as_ref().map_or(false, |g| g.your_turn)); pic(app, "idle");
     // Rematch in that box
-    app.over_done(true); for _ in 0..4 { wait(app); } assert!(matches!(&app.online, Some(online::Online::New { opponent, .. }) if opponent == "Bob"), "no rematch: {} {:?}", app.ui.status, app.ui.notice); app.online = None; app.drop_draft();
+    app.over_done(true); for _ in 0..4 { wait(app); } for _ in 0..3 { wait(app); } assert!(app.online.is_none() && app.ui.unsent.is_none() && app.ui.again_sent.as_ref().map_or(false, |a| a.1 == "Bob") && app.ui.games.get(app.ui.sel).map_or(false, |g| g.red == "Bob" && !g.your_turn && g.turn_no == 1), "no rematch: {} {:?}", app.ui.status, app.ui.notice); pic(app, "again");
+    sql("DELETE FROM turns WHERE game_id=(SELECT MAX(id) FROM games)"); sql("DELETE FROM games WHERE id=(SELECT MAX(id) FROM games)"); app.ui.again_sent = None; app.refresh_games(); wait(app);
     println!("STATTEST claim ok");
     // the opponent resigns while a turn is being played: with the turn sent, and with a move on its way
     for k in 0..2 {

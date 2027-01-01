@@ -57,6 +57,9 @@ pub struct OnlineUi {
     pub again_ask: Option<GameSummary>,
     /// Rematch was pressed on the board: it begins as soon as the list is there
     pub again_id: Option<i64>,
+    /// the rematch on its way to this player; once the server has it: its game, the player, and whether the list still has to pick it
+    pub again_to: Option<String>,
+    pub again_sent: Option<(i64, String, bool)>,
     /// that game stays in the list until its rematch has begun
     pub again_row: Option<i64>,
     /// stats.rs: the stats screens over this one, "Resign?" (false) or "Claim the win?" (true), and the box about a match that ended without a last turn
@@ -148,7 +151,7 @@ impl OnlineUi {
         let mut client = Client::new(&server);
         client.token = token.filter(|t| !t.is_empty());
         let screen = if client.token.is_some() { Screen::Lobby } else { Screen::Login };
-        let ui = OnlineUi { map_drop: None, map_top: 0, again_ask: None, again_id: None, again_row: None, stats: vec![], end_ask: None, over_box: None, have: vec![], ask_new: false, prev: None, to_title: false, opening: false, out_ask: false, client, screen, name, password: String::new(), field: 0, games: vec![], sel: 0, opp: String::new(), open: false, open_games: vec![], open_sel: 0, bots: vec![], bot_sel: 0, placement: false, scen: 0, scen_ask: None, scen_typed: None, unsent: None, draft: None, invite_ask: None, scens: Default::default(), sw_rules: true, opts: Options::default(), opts_backup: Options::default(), map: "BADLAND1.MAP".into(), status: String::new(), busy: None, back: Mode::Pass, new_from: Screen::Lobby, foe: String::new(), top: Default::default(), notice: None, bg: None };
+        let ui = OnlineUi { map_drop: None, map_top: 0, again_ask: None, again_id: None, again_to: None, again_sent: None, again_row: None, stats: vec![], end_ask: None, over_box: None, have: vec![], ask_new: false, prev: None, to_title: false, opening: false, out_ask: false, client, screen, name, password: String::new(), field: 0, games: vec![], sel: 0, opp: String::new(), open: false, open_games: vec![], open_sel: 0, bots: vec![], bot_sel: 0, placement: false, scen: 0, scen_ask: None, scen_typed: None, unsent: None, draft: None, invite_ask: None, scens: Default::default(), sw_rules: true, opts: Options::default(), opts_backup: Options::default(), map: "BADLAND1.MAP".into(), status: String::new(), busy: None, back: Mode::Pass, new_from: Screen::Lobby, foe: String::new(), top: Default::default(), notice: None, bg: None };
         if legacy && !ui.client.base.is_empty() { ui.save_cfg(); }
         ui
     }
@@ -310,7 +313,7 @@ impl App {
         match r {
             Err(e) if what == "Sending turn" && e.contains("game is over") => { if let Some((Online::Game { id }, ..)) = self.ui.unsent.take() { crate::keep::forget(id); } self.online = None; self.ui.status.clear(); self.refresh_games(); } // (resigned or claimed meanwhile: the list says so)
             Err(e) if matches!(what, "Sending turn" | "Creating game") && self.ui.unsent.is_some() => {
-                self.online = None; self.ui.again_id = None; self.draft_row();
+                self.online = None; self.ui.again_id = None; self.ui.again_to = None; self.draft_row();
                 let new = matches!(self.ui.unsent, Some((Online::New { .. }, ..))); let has = |l: &[&str]| l.iter().any(|t| e.contains(t));
                 match self.ui.unsent.as_ref().map(|u| &u.0) {
                     Some(Online::New { opponent, .. }) if has(&["no such opponent", "cannot play yourself", "cannot invite that player", "open games with that player"]) => {
@@ -339,6 +342,7 @@ impl App {
                 let at = self.ui.games.get(self.ui.sel).map(|g| g.id);
                 self.ui.have = crate::newgame::list_maps(&self.dir);
                 self.ui.games = g; self.draft_row(); self.guide_list(); self.tell_ends(); self.ui.sel = at.and_then(|id| self.ui.games.iter().position(|g| g.id == id)).unwrap_or(0);
+                if let Some((id, _, new)) = self.ui.again_sent.as_mut().filter(|a| a.2) { if let Some(k) = self.ui.games.iter().position(|g| g.id == *id) { self.ui.sel = k; *new = false; } }
                 if let Some(k) = self.ui.again_id.take().and_then(|id| self.ui.games.iter().position(|g| g.id == id)) {
                     self.ui.sel = k; self.rematch_picked();
                 }
@@ -359,7 +363,7 @@ impl App {
                     if sum.placement && sum.turn_no <= 2 && start.is_empty() { let a = if sum.turn_no == 1 { placement::After::SendTurn } else { placement::After::Play }; let s = self.side(); self.begin_placement(vec![s], a); } }
                 Err(e) => self.ui.status = format!("Cannot open that turn: {}", e.replace('\n', " ")),
             } },
-            Ok(Reply::Created(id)) => { self.online = None; self.ui.unsent = None; self.drop_draft(); self.ui.screen = Screen::Lobby; self.ui.status = if self.ui.open { format!("Open game {id} posted - waiting for someone to join") } else { format!("Game {id} created - waiting for your opponent") }; self.refresh_games(); }
+            Ok(Reply::Created(id)) => { self.online = None; self.ui.again_sent = self.ui.again_to.take().map(|n| (id, n, true)); self.ui.unsent = None; self.drop_draft(); self.ui.screen = Screen::Lobby; self.ui.status = if self.ui.open { format!("Open game {id} posted - waiting for someone to join") } else { format!("Game {id} created - waiting for your opponent") }; self.refresh_games(); }
             Ok(Reply::Open(g)) => {
                 self.ui.status = if g.is_empty() { "No open games right now".into() } else { format!("{} open game(s) - pick one and press Join", g.len()) };
                 self.ui.open_sel = self.ui.open_sel.min(g.len().saturating_sub(1));
@@ -558,9 +562,9 @@ impl App {
         self.ui.again_ask = Some(g);
     }
     fn again_lines(g: &GameSummary, me: &str) -> Vec<String> {
-        vec![format!("Play {} again", foe_of(g, me)), format!("on {} with the same rules?", g.map.to_ascii_uppercase()), if g.placement { "Your opponent arranges first." } else { "You play the opening turn first." }.into()]
+        vec![format!("Play {} again", foe_of(g, me)), format!("on {} with the same rules?", g.map.to_ascii_uppercase()), if g.placement { "Your opponent arranges first." } else { "Your opponent moves first." }.into()]
     }
-    /// The same map, scenario and options against the same player: from here on a new game like any other.
+    /// The same map, scenario and options against the same player. It goes out at once, without an opening turn: the opponent moves first.
     fn rematch(&mut self, sum: GameSummary, data: net::GameData) {
         let mut opts = Options::decode(&sum.options); let scen = about(&sum.options, "scen").and_then(|n| n.parse().ok()).unwrap_or(0);
         opts.rules = ctf_rules::game::RULES_VERSION; let sw = opts.shareware;
@@ -570,6 +574,7 @@ impl App {
         let options = opts.encode() + &if scen > 0 { format!(";scen={scen}") } else { String::new() };
         let map = self.find_map(&sum.map).unwrap_or_else(|| sum.map.to_ascii_uppercase()); self.ui.again_row = None;
         self.play_draft(crate::keep::Draft { opp: foe_of(&sum, &self.ui.name).clone(), placement: sum.placement, sw, scen, map, seed, options, terrain: data.terrain, ..Default::default() });
+        if matches!(self.online, Some(Online::New { .. })) { self.ui.again_to = Some(foe_of(&sum, &self.ui.name).clone()); if self.mode == Mode::Play { self.end_turn(); } }
     }
     /// Could the map of this game be kept in the game folder?
     fn map_wanted(&self, g: &GameSummary) -> bool { !g.map.eq_ignore_ascii_case(crate::gamefiles::BUILTIN_MAP) }
@@ -1075,7 +1080,7 @@ pub fn foe_of<'a>(g: &'a net::GameSummary, me: &str) -> &'a String { if g.blue.e
 /// Rows of Open Games in view.
 const BROWSE_ROWS: usize = 7;
 /// What the server says of a game besides its options: `scen` the scenario's number, `team` the size of the teams (red,blue).
-fn about<'a>(options: &'a str, key: &str) -> Option<&'a str> { options.split(';').find_map(|p| p.strip_prefix(key).and_then(|v| v.strip_prefix('='))) }
+pub fn about<'a>(options: &'a str, key: &str) -> Option<&'a str> { options.split(';').find_map(|p| p.strip_prefix(key).and_then(|v| v.strip_prefix('='))) }
 /// The rules of a game someone else started, for the player who may join: they play blue.
 pub fn rules_of(g: &GameSummary) -> (String, [[String; 2]; 5]) {
     let o = Options::decode(&g.options);
@@ -1237,7 +1242,7 @@ pub fn draw_online(app: &App, cv: &mut Canvas) {
             }
             if let Some(g) = u.games.get(u.sel) { if over(g) { row_button(app, cv, AGAIN_BTN, "Rematch"); } let claim = crate::stats::can_claim(g); if claim { row_button(app, cv, crate::stats::CLAIM, "Claim win"); } if crate::stats::can_resign(g) { row_button(app, cv, crate::stats::RESIGN, "Resign"); }
                 if !claim && app.map_button(g) { row_button(app, cv, map_btn(g), "Download this map"); } }
-            a.gtext(cv, 64, 372, &match u.games.get(u.sel) { Some(g) if g.invite => "Press Play to see the rules, then play or decline.".to_string(), Some(g) if g.id == DRAFT => "Not sent yet.  Press Play to go on.".to_string(), Some(g) if crate::stats::can_resign(g) => { let l = crate::stats::time_lines(g, &u.name); let room = if crate::stats::can_claim(g) { 266 } else if app.map_button(g) { 192 } else { 350 }; l.iter().find(|t| a.text_width(t) <= room).or(l.last()).cloned().unwrap_or_default() }, _ => format!("{} game(s)", u.games.len()) }, MAROON);
+            a.gtext(cv, 64, 372, &match u.games.get(u.sel) { Some(g) if g.invite => "Press Play to see the rules, then play or decline.".to_string(), Some(g) if g.id == DRAFT => "Not sent yet.  Press Play to go on.".to_string(), Some(g) if u.again_sent.as_ref().map_or(false, |a| a.0 == g.id) && g.turn_no < 2 && !g.your_turn => format!("Rematch sent to {}.  Your opponent moves first.", foe_of(g, &u.name)), Some(g) if crate::stats::can_resign(g) => { let l = crate::stats::time_lines(g, &u.name); let room = if crate::stats::can_claim(g) { 266 } else if app.map_button(g) { 192 } else { 350 }; l.iter().find(|t| a.text_width(t) <= room).or(l.last()).cloned().unwrap_or_default() }, _ => format!("{} game(s)", u.games.len()) }, MAROON);
         }
     }
     let news = app.social.count(); let friends = if news > 0 { format!("Friends {}", news.min(99)) } else { "Friends".into() }; let n = app.social.global.unread; let global = if n > 0 { format!("Global chat {}", n.min(99)) } else { "Global chat".into() };
@@ -1392,16 +1397,22 @@ pub fn again_test(app: &mut App) {
         assert!(app.won_fill.is_some() && app.filled() == 0.0 && app.filling(), "the flags do not fill in"); app.fill_t = None;
         assert!(app.mode == Mode::Won && app.end_box() && app.ended.as_ref().map_or(false, |e| !e.lost), "not won: {:?} {:?}", app.g.persons[who], app.popup); pic(app, "won");
         app.rematch_here(); for _ in 0..4 { wait(app); }
-        let Some(Online::New { opponent, terrain, .. }) = app.online.clone() else { panic!("no rematch after the win: {} {:?}", app.ui.status, app.ui.notice) }; assert!(opponent == "Carl" && terrain == t);
-        app.online = None; app.drop_draft(); app.mode = Mode::Online; app.ui.screen = Screen::Lobby; app.refresh_games(); wait(app); assert!(app.ui.games.is_empty(), "a won game is still listed"); app.alerts_look(); assert!(app.ui.games.is_empty(), "a won game came back"); app.ui.client.token = None; login(app, "Carl"); let g = app.ui.games[0].clone(); assert!(over(&g) && g.your_turn); pic(app, "list");
+        // one press: the won turn and the rematch are both with the server, and the list shows the new game
+        for _ in 0..3 { wait(app); }
+        let one = |app: &App, foe: &str| app.mode == Mode::Online && app.online.is_none() && app.ui.unsent.is_none() && crate::keep::Draft::read(&app.ui.name).is_none() && app.ui.games.iter().filter(|g| g.status == "active").count() == 1 && app.ui.games.get(app.ui.sel).map_or(false, |g| !over(g) && !g.your_turn && g.turn_no == 1 && foe_of(g, &app.ui.name) == foe) && app.ui.again_sent.as_ref().map_or(false, |a| a.1 == foe);
+        assert!(one(app, "Carl") && app.ui.games.len() == 1, "no rematch after the win: {} {:?} {:?}", app.ui.status, app.ui.notice, app.ui.games); pic(app, "sent");
+        app.alerts_look(); assert!(app.ui.games.len() == 1, "a won game came back"); app.ui.client.token = None; login(app, "Carl"); app.ui.sel = app.ui.games.iter().position(over).unwrap(); let g = app.ui.games[app.ui.sel].clone(); assert!(g.your_turn); pic(app, "list");
+        // the rematch opens, and the opponent makes the first real move
+        { let inv = app.ui.games.iter().find(|g| g.invite).unwrap().id; app.fetch_turn(inv); wait(app); assert!(app.ui.invite_ask.is_some()); pic(app, "invite"); app.ui.invite_ask = None; let c = app.ui.client.clone(); c.decline_game(inv).unwrap(); app.refresh_games(); wait(app); app.ui.sel = app.ui.games.iter().position(over).unwrap(); }
         for k in 0..2 {
-            app.ui.sel = 0; app.online_keys(&[Key::Enter], false); wait(app); assert!(app.mode == Mode::Playback && app.online.is_none(), "{}", app.ui.status);
+            app.ui.sel = app.ui.games.iter().position(over).unwrap(); app.online_keys(&[Key::Enter], false); wait(app); assert!(app.mode == Mode::Playback && app.online.is_none(), "{}", app.ui.status);
             app.popup = None; app.playback_cancel(); assert!(app.end_box() && app.ended.as_ref().map_or(false, |e| e.lost)); assert!(k == 0 || app.held_scores.as_ref().map_or(false, |s| s.queue.is_empty()), "the score is offered twice");
-            if k == 0 { pic(app, "lost"); app.popup = None; app.eog = 1; app.eog_keys(&[Key::Enter]); app.gmap = false; pic(app, "review"); app.eog_keys(&[Key::E]); app.scores_ui = None; app.leave_finished_game(); wait(app); assert!(app.mode == Mode::Online && app.ended.is_none() && app.ui.games.is_empty(), "a lost game that was seen is still listed"); app.alerts_look(); assert!(app.ui.games.is_empty(), "a lost game came back"); app.ui.again_row = Some(g.id); app.refresh_games(); wait(app); }
+            if k == 0 { pic(app, "lost"); app.popup = None; app.eog = 1; app.eog_keys(&[Key::Enter]); app.gmap = false; pic(app, "review"); app.eog_keys(&[Key::E]); app.scores_ui = None; app.leave_finished_game(); wait(app); assert!(app.mode == Mode::Online && app.ended.is_none() && !app.ui.games.iter().any(over), "a lost game that was seen is still listed"); app.alerts_look(); assert!(!app.ui.games.iter().any(over), "a lost game came back"); app.ui.again_row = Some(g.id); app.refresh_games(); wait(app); }
         }
-        app.rematch_here(); for _ in 0..3 { wait(app); }
-        assert!(matches!(&app.online, Some(Online::New { opponent, .. }) if opponent == "Dora"), "no rematch after the loss: {} {:?}", app.ui.status, app.ui.notice);
+        app.rematch_here(); for _ in 0..6 { wait(app); }
+        assert!(one(app, "Dora"), "no rematch after the loss: {} {:?} {:?}", app.ui.status, app.ui.notice, app.ui.games);
         // a rematch that cannot begin leaves the game in the list
+        app.play_draft(crate::keep::Draft { opp: "Dora".into(), map: "HILLFORT.MAP".into(), seed: 3, options: Options::default().encode(), terrain: t.clone(), ..Default::default() });
         app.mode = Mode::Online; app.online = None; app.ui.screen = Screen::Lobby; app.ui.again_row = Some(g.id); app.ui.again_id = Some(g.id); app.refresh_games(); wait(app); assert!(app.ui.notice.is_some() && app.ui.games.iter().any(over));
         println!("AGAINTEST step 3 ok"); return;
     }
@@ -1434,9 +1445,8 @@ pub fn again_test(app: &mut App) {
     let rects = box_geometry(3, 2).4;
     click(app, AGAIN_BTN); assert!(app.ui.again_ask.is_some()); click(app, rects[1]); assert!(app.ui.again_ask.is_none() && app.online.is_none());
     click(app, AGAIN_BTN); click(app, rects[0]);
-    let Some(Online::New { opponent, options, terrain, placement }) = app.online.clone() else { panic!("no new game: {}", app.ui.status) };
-    assert!(opponent == "Alice" && terrain == t && !placement && about(&options, "scen") == Some("2") && Options::decode(&options).encode() + ";scen=2" == opts && app.mode == Mode::Play);
-    app.end_turn(); wait(app); wait(app); assert!(app.ui.games.len() == 2, "{}", app.ui.status);
+    wait(app); wait(app); assert!(app.ui.games.len() == 2 && app.online.is_none() && app.ui.unsent.is_none(), "{}", app.ui.status);
+    let g = app.ui.games[app.ui.sel].clone(); assert!(app.ui.again_sent.as_ref().map(|a| (a.0, a.1.as_str(), a.2)) == Some((g.id, "Alice", false)) && !g.placement && about(&g.options, "scen") == Some("2") && Options::decode(&g.options).encode() == Options::decode(&opts).encode(), "{g:?}");
     // the other player asks for a rematch too: the invitation comes up, with its map to download
     app.ui.client.token = None; login(app, "Alice"); assert!(!app.ui.games.iter().any(over), "a won game is still listed"); app.ui.again_row = Some(1); app.refresh_games(); wait(app); app.ui.sel = app.ui.games.iter().position(over).unwrap();
     click(app, AGAIN_BTN); assert!(app.ui.invite_ask.is_some() && app.ui.ask_new && app.ui.again_ask.is_none());
