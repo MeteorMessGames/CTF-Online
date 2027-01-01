@@ -141,7 +141,15 @@ impl App {
     }
     /// Load game: choose one of the saves in the game folder.
     pub fn open_picker(&mut self) { self.picker = Some(Dlg::File(FileDlg { save: false, files: self.list_files(), typed: String::new(), scroll: 0 })); }
-    pub fn open_save(&mut self) { self.picker = Some(Dlg::File(FileDlg { save: true, files: self.list_files(), typed: if self.save_name.is_empty() { String::from("SAVE1") } else { self.save_name.clone() }, scroll: 0 })); }
+    /// Not in an online game: the server keeps it.
+    pub fn no_save(&mut self) -> bool {
+        let on = self.online.is_some() || self.ended.is_some();
+        if on { self.pop("Online games cannot be saved", &["Your moves are kept and count."]); } on
+    }
+    pub fn open_save(&mut self) {
+        if self.no_save() { return; }
+        self.picker = Some(Dlg::File(FileDlg { save: true, files: self.list_files(), typed: if self.save_name.is_empty() { String::from("SAVE1") } else { self.save_name.clone() }, scroll: 0 }));
+    }
 
     fn picker_accept(&mut self) {
         let Some(Dlg::File(d)) = self.picker.take() else { return };

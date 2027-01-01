@@ -1817,6 +1817,7 @@ impl App {
     pub fn finish_save(&mut self, name: String) {
         let name = name.trim().to_string();
         if name.is_empty() { return; }
+        if self.no_save() { return; }
         let file = if name.contains('.') { name } else { format!("{name}.SV2") };
         let path = filedlg::file_in(self.saves_dir(), &file.to_ascii_uppercase());
         if self.save_file(&path) { self.save_name = std::path::Path::new(&path).file_stem().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default(); }

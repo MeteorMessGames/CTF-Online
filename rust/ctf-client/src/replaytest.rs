@@ -281,6 +281,14 @@ fn names(app: &mut App) {
         if app.ui.screen != s || look(app) != before { eprintln!("WAYTEST FAILED: {k:?} acts as a shortcut on an online screen"); std::process::exit(1); }
     } }
     app.ui.opp.clear(); app.ui.name.clear(); app.mode = mode; app.ui.screen = screen;
+    // an online game, running or over, is not saved; any other is
+    for (on, over) in [(true, false), (false, true), (false, false)] {
+        let was = (app.online.take(), app.ended.take(), app.popup.take(), app.picker.take()); let f = crate::filedlg::file_in(app.saves_dir(), "ZZNOSAVE.SV2"); let _ = std::fs::remove_file(&f);
+        app.online = on.then_some(online::Online::Game { id: 0 }); app.ended = over.then_some(online::Ended { id: 0, lost: true });
+        app.open_save(); let dlg = app.picker.take().is_some(); let boxed = app.popup.take().is_some(); app.finish_save("ZZNOSAVE".into()); let file = std::fs::remove_file(&f).is_ok();
+        if (dlg, boxed, file) != if on || over { (false, true, false) } else { (true, false, true) } { eprintln!("WAYTEST FAILED: saving, online {on}, over {over}: {dlg} {boxed} {file}"); std::process::exit(1); }
+        (app.online, app.ended, app.popup, app.picker) = was;
+    }
     eprintln!("names ok");
 }
 
