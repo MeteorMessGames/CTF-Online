@@ -584,6 +584,8 @@ impl App {
         self.begin_board(d.terrain.clone(), &d.map, Options::decode(&d.options), d.seed, [7, 7], scenario, [false, d.placement && crate::bots::find(&d.opp).is_none()], [None, crate::bots::find(&d.opp).map(|b| b.setup)]);
         self.scenario_idx = d.scen.saturating_sub(1) as u16;
         // the server replays the opening turn from this layout, with a seed derived from it
+        // (the layout holds the place on the map that was shown at the time: a game that goes on starts from the same one)
+        if let Ok(c) = ctf_formats::save::parse_core(&d.start) { self.scroll = (c.mid[1] as i16 as i32, c.mid[0] as i16 as i32); }
         let start = self.build_save(false);
         if !d.start.is_empty() && d.start != start {
             self.drop_draft(); self.online = None; self.mode = Mode::Online; self.ui.back = Mode::Pass; self.ui.screen = Screen::Lobby;

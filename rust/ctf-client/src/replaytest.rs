@@ -262,6 +262,16 @@ fn sw_menus(app: &mut App) -> usize {
 fn names(app: &mut App) {
     use online::Screen;
     let (mode, screen) = (app.mode, app.ui.screen);
+    // a new game that was begun goes on from any place on the map and in a window of any size
+    if let Ok(terrain) = load_terrain(&app.dir.clone(), "BADLAND1.MAP") {
+        let (name, view, at) = (std::mem::replace(&mut app.ui.name, "zzbegun".into()), app.view, app.scroll);
+        app.play_draft(keep::Draft { opp: "ann".into(), map: "BADLAND1.MAP".into(), seed: 5, options: Options::default().encode(), terrain, ..Default::default() });
+        for (v, s) in [((VIEW, VIEW), (70, 150)), ((VIEW, VIEW), (0, 0)), ((40, 70), (30, 60)), ((22, 33), (-1, 100))] {
+            let d = keep::Draft::read("zzbegun").expect("the begun game"); let start = d.start.clone(); app.view = v; app.scroll = s; app.play_draft(d);
+            if app.ui.notice.is_some() || app.mode != Mode::Play || app.start_snapshot.as_ref() != Some(&start) { eprintln!("WAYTEST FAILED: a begun game does not go on with the view {v:?} at {s:?}: {:?}", app.ui.notice); std::process::exit(1); }
+        }
+        app.drop_draft(); app.online = None; app.start_snapshot = None; app.actions.clear(); app.popup = None; app.ui.name = name; app.view = view; app.scroll = at;
+    }
     app.mode = Mode::Online; app.ui.open = false; app.ui.field = 0; app.ui.status.clear(); app.ui.notice = None;
     let keys = [Key::A, Key::B, Key::C, Key::D, Key::E, Key::F, Key::G, Key::H, Key::I, Key::J, Key::K, Key::L, Key::M, Key::N, Key::O, Key::P, Key::Q, Key::R, Key::S, Key::T, Key::U, Key::V, Key::W, Key::X, Key::Y, Key::Z,
         Key::Key0, Key::Key1, Key::Key2, Key::Key3, Key::Key4, Key::Key5, Key::Key6, Key::Key7, Key::Key8, Key::Key9, Key::Minus];
@@ -341,7 +351,9 @@ pub fn ways(app: &mut App) {
             let had = p.mp; let mut n = 0;
             while app.hold.is_some() { if let Some(a) = app.step_anim.take() { if let Some(l) = a.sc_frames.last() { app.scroll = *l; } } let acts = app.actions.len(); app.hold_step(); if app.mode == Mode::Won { break 'game; }
                 let q = &app.g.persons[i]; if app.actions.len() == acts { break; } if q.status != Status::Free { break; }
-                steps += 1; if way.get(n).map(|w| (w.0, w.1)) != Some(((q.row, q.col), had - q.mp)) { fail(format!("step {n}: stands at {:?} after {} points, shown {:?}", (q.row, q.col), had - q.mp, way.get(n))); } n += 1; }
+                steps += 1; if way.get(n).map(|w| (w.0, w.1)) != Some(((q.row, q.col), had - q.mp)) { fail(format!("step {n}: stands at {:?} after {} points, shown {:?}", (q.row, q.col), had - q.mp, way.get(n))); } n += 1; 
+                // the dots still shown are the rest of the way, with what it costs from here
+                if app.hold.is_some() && app.sel == i { let left = app.walk_route().map_or(vec![], |w| w.1 .0); let want: Vec<_> = way[n..].iter().map(|w| (w.0, w.1 - way[n - 1].1)).collect(); if left != want { fail(format!("step {n}: dots {left:?}, the way {want:?}")); } } }
             let q = &app.g.persons[i];
             if q.status != Status::Free { other += 1; } else if n == way.len() { whole += 1; } else if way[n].1 > had { short += 1; } else if app.visible_enemies().len() > 0 && app.hold.is_none() && app.bumped.1.is_empty() { seen += 1; } else { over += 1; }
             let known = app.mine().any(|j| j != i && app.g.persons[j].status == Status::Free && (app.g.persons[j].row, app.g.persons[j].col) == (q.row, q.col)); // (somebody out of sight may stand there; the way must not tell)

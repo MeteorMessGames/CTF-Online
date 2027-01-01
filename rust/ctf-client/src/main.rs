@@ -1362,6 +1362,14 @@ impl App {
         let q = self.tile_under()?;
         if self.mine().any(|i| self.g.persons[i].status == Status::Free && (self.g.persons[i].row, self.g.persons[i].col) == q) { None } else { Some(q) }
     }
+    /// Modern controls, during a walk: the squares still to come with the points they cost from here, as `route` gives them.
+    fn walk_route(&self) -> Option<((i32, i32), (Vec<((i32, i32), i32)>, u8))> {
+        if !self.opts.modern || self.demo.is_some() || self.hold.is_none() { return None; }
+        let (who, goal, _, rest) = self.way.as_ref()?; let last = *rest.first()?; if *who != self.sel { return None; }
+        let st = match self.g.persons[*who].stance { 0 => 3, s => s }; let mut c = 0;
+        let way = rest.iter().rev().map(|&q| { c += ctf_rules::step_cost_rs(self.g.opts.shareware, st, ctf_rules::move_class(self.g.tile(q.0, q.1))) as i32; (q, c) }).collect();
+        Some((*goal, (way, if last == *goal { 0 } else { 2 })))
+    }
     fn movers_left(&self) -> usize { self.mine().filter(|&i| self.g.persons[i].status == Status::Free && self.g.persons[i].mp > 0).count() }
     /// The next person of the side with movement points left, after the selected one (or that one, while nobody is selected).
     fn next_mover(&self) -> Option<usize> {
@@ -3806,7 +3814,8 @@ fn main() {
         let crt = fit(&window, &settings, &mut app, &mut cv);
         let wanted = app.route_wanted();
         let p = &app.g.persons[app.sel]; let key = (app.sel, app.actions.len(), app.turn as i64, app.g.side, p.mp, p.stance, app.vision_on, (p.row, p.col));
-        if wanted.is_none() || app.route_key != key || app.route_now.as_ref().map(|r| r.0) != wanted { app.route_now = wanted.map(|q| (q, app.route(app.sel, q))); app.route_key = key; }
+        if let Some(w) = app.walk_route() { app.route_now = Some(w); app.route_key = Default::default(); }
+        else if wanted.is_none() || app.route_key != key || app.route_now.as_ref().map(|r| r.0) != wanted { app.route_now = wanted.map(|q| (q, app.route(app.sel, q))); app.route_key = key; }
         if app.hold.is_none() { app.way = None; }
         draw(&app, &mut cv, settings.filter, settings.integer_scale);
         serve_shot(&app, &cv);
