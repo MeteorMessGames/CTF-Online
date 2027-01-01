@@ -82,6 +82,8 @@ pub struct OnlineUi {
     /// scenario of a new online game (0 = none: 13 people a side with rolled skills), and what it was when the picker opened (None: closed)
     pub scen: usize,
     pub scen_ask: Option<usize>,
+    /// the list of maps under the Map button: the row marked in it
+    pub map_drop: Option<usize>, pub map_top: usize,
     /// the number being typed in the picker (None: the field shows the scenario in view)
     scen_typed: Option<String>,
     /// a finished turn the server has not taken yet, kept to be sent again
@@ -146,7 +148,7 @@ impl OnlineUi {
         let mut client = Client::new(&server);
         client.token = token.filter(|t| !t.is_empty());
         let screen = if client.token.is_some() { Screen::Lobby } else { Screen::Login };
-        let ui = OnlineUi { again_ask: None, again_id: None, again_row: None, stats: vec![], end_ask: None, over_box: None, have: vec![], ask_new: false, prev: None, to_title: false, opening: false, out_ask: false, client, screen, name, password: String::new(), field: 0, games: vec![], sel: 0, opp: String::new(), open: false, open_games: vec![], open_sel: 0, bots: vec![], bot_sel: 0, placement: false, scen: 0, scen_ask: None, scen_typed: None, unsent: None, draft: None, invite_ask: None, scens: Default::default(), sw_rules: true, opts: Options::default(), opts_backup: Options::default(), map: "BADLAND1.MAP".into(), status: String::new(), busy: None, back: Mode::Pass, new_from: Screen::Lobby, foe: String::new(), top: Default::default(), notice: None, bg: None };
+        let ui = OnlineUi { map_drop: None, map_top: 0, again_ask: None, again_id: None, again_row: None, stats: vec![], end_ask: None, over_box: None, have: vec![], ask_new: false, prev: None, to_title: false, opening: false, out_ask: false, client, screen, name, password: String::new(), field: 0, games: vec![], sel: 0, opp: String::new(), open: false, open_games: vec![], open_sel: 0, bots: vec![], bot_sel: 0, placement: false, scen: 0, scen_ask: None, scen_typed: None, unsent: None, draft: None, invite_ask: None, scens: Default::default(), sw_rules: true, opts: Options::default(), opts_backup: Options::default(), map: "BADLAND1.MAP".into(), status: String::new(), busy: None, back: Mode::Pass, new_from: Screen::Lobby, foe: String::new(), top: Default::default(), notice: None, bg: None };
         if legacy && !ui.client.base.is_empty() { ui.save_cfg(); }
         ui
     }
@@ -246,6 +248,33 @@ impl App {
     }
 
     /// New game screen: step through the .MAP files in the game folder.
+    /// The list of maps under the Map button.
+    fn open_maps(&mut self) {
+        if self.ui.locked() { self.ui.status = LOCKED.into(); return; }
+        let maps = crate::newgame::list_maps(&self.dir); if maps.is_empty() { self.ui.status = "No .MAP files in the game folder".into(); return; }
+        let at = maps.iter().position(|m| m.eq_ignore_ascii_case(&self.ui.map)).unwrap_or(0);
+        self.ui.map_drop = Some(at); self.ui.map_top = at.saturating_sub(DROP_ROWS / 2).min(maps.len().saturating_sub(DROP_ROWS));
+    }
+    /// The wheel and the bar: rows down (or up).
+    pub fn map_drop_scroll(&mut self, d: i32) { let n = crate::newgame::list_maps(&self.dir).len(); self.ui.map_top = (self.ui.map_top as i32 + d).clamp(0, n.saturating_sub(DROP_ROWS) as i32) as usize; }
+    fn map_drop_key(&mut self, k: Key) {
+        let maps = crate::newgame::list_maps(&self.dir); let Some(at) = self.ui.map_drop else { return };
+        let d = match k { Key::Up => -1, Key::Down => 1, Key::PageUp => -(DROP_ROWS as i32), Key::PageDown => DROP_ROWS as i32, Key::Home => -9999, Key::End => 9999,
+            Key::Enter | Key::NumPadEnter => { if let Some(m) = maps.get(at) { self.ui.map = m.clone(); } self.ui.map_drop = None; return; }
+            Key::Escape => { self.ui.map_drop = None; return; } _ => return };
+        let at = (at as i32 + d).clamp(0, maps.len() as i32 - 1) as usize; self.ui.map_drop = Some(at);
+        self.ui.map_top = self.ui.map_top.clamp((at + 1).saturating_sub(DROP_ROWS), at);
+    }
+    fn map_drop_click(&mut self, p: (i32, i32)) {
+        let maps = crate::newgame::list_maps(&self.dir); let r = drop_box(crate::gamefiles::is_shareware(&self.dir), maps.len()); let bar = maps.len() > DROP_ROWS;
+        if !in_rect(r, p) { self.ui.map_drop = None; return; } // (a click beside the list only closes it)
+        if bar && p.0 >= r.0 + r.2 - 18 {
+            let (top, h) = (r.1 + 18, r.3 - 36); let t = drop_thumb(r, self.ui.map_top, maps.len());
+            self.map_drop_scroll(if p.1 < top { -1 } else if p.1 >= top + h { 1 } else if p.1 < t { -(DROP_ROWS as i32) } else if p.1 >= t + 16 { DROP_ROWS as i32 } else { 0 }); return;
+        }
+        let k = self.ui.map_top + ((p.1 - r.1 - 4).max(0) / 16).min(DROP_ROWS as i32 - 1) as usize;
+        if let Some(m) = maps.get(k) { self.ui.map = m.clone(); self.ui.map_drop = None; }
+    }
     pub fn cycle_map(&mut self, fwd: bool) { if self.ui.locked() { return; }
         let maps = crate::newgame::list_maps(&self.dir);
         if maps.is_empty() { self.ui.status = "No .MAP files in the game folder".into(); return; }
@@ -640,6 +669,7 @@ impl App {
         if self.ui.again_ask.is_some() && self.ui.alert().is_none() { let r = box_geometry(3, 2).4; if in_rect(r[0], (x, y)) { self.online_keys(&[Key::Enter], false); } else if in_rect(r[1], (x, y)) { self.online_keys(&[Key::Escape], false); } return; }
         if self.ui.invite_ask.is_some() && self.ui.ask_new && self.ui.alert().is_none() && in_rect(ASK_MAP, (x, y)) { self.ask_key(Key::S); return; }
         if self.ui.invite_ask.is_some() { if self.name_click((x, y)) { return; } if let Some(b) = ASK_BTNS.iter().find(|b| in_rect(b.0, (x, y))) { self.ask_key(b.3); } return; }
+        if self.ui.map_drop.is_some() { self.map_drop_click((x, y)); return; }
         if self.ui.scen_ask.is_some() {
             if in_rect(crate::newgame::SC_ON_OK, (x, y)) { self.ui.scen_ask = None; }
             else if in_rect(crate::newgame::SC_ON_NONE, (x, y)) { self.ui.scen = 0; self.ui.scen_ask = None; }
@@ -662,7 +692,7 @@ impl App {
             Screen::NewGame => {
                 if hit(136, 122, 368, 23) { self.online_keys(&[Key::Tab], false); }
                 let sw = crate::gamefiles::is_shareware(&self.dir);
-                if in_rect(pick_btn(sw), (x, y)) { self.online_keys(&[Key::Right], false); }
+                if in_rect(pick_btn(sw), (x, y)) { self.open_maps(); return; }
                 if in_rect(VIEW_BTN, (x, y)) { self.online_keys(&[Key::F5], false); }
                 if sw && in_rect(SW_RULES_BTN, (x, y)) { self.online_keys(&[Key::F2], false); }
                 if in_rect(if sw { SW_PLACEMENT_BTN } else { PLACEMENT_BTN }, (x, y)) { self.online_keys(&[Key::F3], false); }
@@ -743,6 +773,7 @@ impl App {
             return;
         }
         if self.ui.invite_ask.is_some() && self.ui.alert().is_none() { if let Some(&k) = keys.first() { self.ask_key(k); } return; }
+        if self.ui.map_drop.is_some() { for &k in keys { self.map_drop_key(k); } return; }
         if let Some(was) = self.ui.scen_ask {
             for &k in keys { match k { Key::Enter | Key::NumPadEnter | Key::O => { self.ui.scen_ask = None; return; } Key::Escape => { self.ui.scen = was; self.ui.scen_ask = None; return; } k => { self.scen_type(k); self.scen_by(crate::newgame::scen_key(k)) } } }
             return;
@@ -995,6 +1026,27 @@ const SW_RULES_BTN: (i32, i32, i32, i32) = (136, 216, 112, 23);
 const SW_PLACEMENT_BTN: (i32, i32, i32, i32) = (256, 216, 112, 23);
 const SW_SCEN_BTN: (i32, i32, i32, i32) = (320, 186, 112, 23);
 fn pick_btn(sw: bool) -> (i32, i32, i32, i32) { (136, 186, if sw { 176 } else { 296 }, 23) }
+/// Rows of the list of maps in view; its box for `n` maps, and where the bar's thumb stands.
+const DROP_ROWS: usize = 11;
+fn drop_box(sw: bool, n: usize) -> (i32, i32, i32, i32) { let b = pick_btn(sw); (b.0, b.1 + b.3 + 1, b.2, 8 + 16 * n.min(DROP_ROWS) as i32) }
+fn drop_thumb(r: (i32, i32, i32, i32), top: usize, n: usize) -> i32 { r.1 + 18 + (r.3 - 52) * top as i32 / n.saturating_sub(DROP_ROWS).max(1) as i32 }
+fn draw_maps(app: &App, cv: &mut Canvas, at: usize) {
+    let maps = crate::newgame::list_maps(&app.dir); let r = drop_box(crate::gamefiles::is_shareware(&app.dir), maps.len()); let bar = maps.len() > DROP_ROWS; let k = 0xFF_00_00_00;
+    if in_rect(r, app.mpos) { ON_BTN.with(|b| b.set(false)); }
+    cv.rect(r.0 - 1, r.1 - 1, r.2 + 2, r.3 + 2, k); cv.rect(r.0, r.1, r.2, r.3, PINK); bevel(cv, r.0, r.1, r.2, r.3, false);
+    let w = r.2 - if bar { 20 } else { 4 };
+    let over = in_rect((r.0, r.1 + 4, w, r.3 - 8), app.mpos).then(|| app.ui.map_top + ((app.mpos.1 - r.1 - 4) / 16) as usize);
+    for (i, m) in maps.iter().enumerate().skip(app.ui.map_top).take(DROP_ROWS) {
+        let y = r.1 + 4 + 16 * (i - app.ui.map_top) as i32; let sel = i == over.unwrap_or(at);
+        if sel { cv.rect(r.0 + 4, y, w - 6, 16, MAROON); }
+        app.atlas.gtext(cv, r.0 + 10, y, m, if sel { PINK } else { k });
+    }
+    if bar {
+        let x = r.0 + r.2 - 18; cv.rect(x - 1, r.1 + 2, 1, r.3 - 4, k); cv.rect(x, r.1 + 2, 16, r.3 - 4, PINK);
+        bevel(cv, x, r.1 + 2, 16, 16, true); crate::newgame::arrow(cv, x, r.1 + 2, true); bevel(cv, x, r.1 + r.3 - 18, 16, 16, true); crate::newgame::arrow(cv, x, r.1 + r.3 - 18, false);
+        bevel(cv, x, drop_thumb(r, app.ui.map_top, maps.len()), 16, 16, true);
+    }
+}
 const COMBOS_BTN: (i32, i32, i32, i32) = (376, 216, 128, 23);
 
 // Game combinations screen (laid out like the original's "Choose games combinations"): per-side checkboxes, Red column then Blue.
@@ -1128,6 +1180,7 @@ pub fn draw_online(app: &App, cv: &mut Canvas) {
             else { field(app, cv, 136, 152, "Invite:", &u.opp, true); } }
             let sw_folder = crate::gamefiles::is_shareware(&app.dir); let mb = pick_btn(sw_folder);
             button(app, cv, mb, &format!("Map: {}", u.map), 0, in_rect(mb, app.mpos));
+            { let (x, y) = (mb.0 + mb.2 - 20, mb.1 + 9); cv.rect(x - 6, mb.1 + 4, 1, 15, SLATE); cv.rect(x - 5, mb.1 + 4, 1, 15, WHITE); for i in 0..5 { cv.rect(x + i, y + i, 9 - 2 * i, 1, 0xFF_00_00_00); } }
             button(app, cv, VIEW_BTN, "View", 0, in_rect(VIEW_BTN, app.mpos));
             if sw_folder {
                 button(app, cv, SW_RULES_BTN, if u.sw_rules { "Rules: Shareware" } else { "Rules: Full game" }, 0, in_rect(SW_RULES_BTN, app.mpos));
@@ -1206,6 +1259,7 @@ pub fn draw_online(app: &App, cv: &mut Canvas) {
         let mut list = ASK_BTNS.map(|b| (b.0, b.1, b.2)).to_vec(); if u.ask_new { list.push((ASK_MAP, "Download this map", 0)); }
         draw_buttons(app, cv, &list);
     }
+    if let Some(at) = u.map_drop.filter(|_| u.screen == Screen::NewGame) { draw_maps(app, cv, at); }
     if u.scen_ask.is_some() { crate::newgame::draw_scenario(app, cv, app.scens(), u.scen, Some(&app.scen_text())); }
     if u.out_ask { message_box(app, cv, "Log out?", &["You will need your password again.".to_string()], &[("OK", 1), ("NO", 2)]); }
     if let Some(g) = &u.again_ask { message_box(app, cv, "Rematch?", &App::again_lines(g, &u.name), &[("OK", 1), ("NO", 2)]); }

@@ -16,7 +16,7 @@ const SLOWEST: Duration = Duration::from_secs(15 * 60);
 /// No key and no mouse for this long: idle.
 const IDLE: Duration = Duration::from_secs(600);
 /// A chat in full swing rings once, not at every line.
-const RING_GAP: Duration = Duration::from_secs(20);
+const RING_GAP: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(20)];
 pub const MAX_TEXT: usize = 200;
 /// More than a chat ever holds: End goes to the newest message.
 const MAX_SCROLL: i32 = 100_000;
@@ -604,13 +604,15 @@ impl App {
                     }
                     let open = self.social.chat.as_ref().filter(|_| looks).map(|c| c.with.clone());
                     let now = self.social.news(); let fresh: Vec<_> = now.iter().filter(|n| !self.social.told.contains(n) && Some(&n.0) != open.as_ref()).cloned().collect();
-                    let away = !front && self.opts.alerts == 2; let gap = self.social.rang[away as usize].map_or(false, |t| t.elapsed() < RING_GAP);
+                    let away = !front && self.opts.alerts == 2 && !first; let gap = self.social.rang[away as usize].map_or(false, |t| t.elapsed() < RING_GAP[away as usize]); // (what waited at the start sounds too, without a notification)
                     // too soon after the last one: it stays new and has its turn at a later look
                     self.social.told = now.into_iter().filter(|n| !gap || !fresh.contains(n)).collect();
-                    if let Some((n, id)) = fresh.iter().rev().find(|n| !self.social.is_later(&n.0, n.1)).filter(|_| self.opts.alerts > 0 && !first && !gap) {
+                    if let Some((n, id)) = fresh.iter().rev().find(|n| !self.social.is_later(&n.0, n.1)).filter(|_| self.opts.alerts > 0 && !gap) {
                         self.social.rang[away as usize] = Some(Instant::now());
                         if away { note = Some(if *id == 0 { format!("{n} wants to be your friend") } else { format!("{n}: {}", self.social.unread_all().find(|u| u.0 == n).map_or("", |u| u.3)) }); }
-                        if away || self.mode == Mode::Online { self.sfx(sound::Sfx::Intro); } else { self.alerts.ring = true; } // (or with the banner)
+                        // a message beeps; a friend request has the jingle, also over a message of the same look
+                        let s = if fresh.iter().any(|n| n.1 == 0 && !self.social.is_later(&n.0, 0)) { sound::Sfx::Intro } else { sound::Sfx::Chat };
+                        if away || self.mode == Mode::Online { self.sfx(s); } else { self.alerts.ring = self.alerts.ring.filter(|r| *r == sound::Sfx::Intro).or(Some(s)); } // (or with the banner)
                     }
                 }
             }

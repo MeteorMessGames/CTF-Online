@@ -48,13 +48,18 @@ pub struct News {
     /// put off with Later, opened, or seen in the online list: no banner for them in this run
     seen: BTreeSet<Turn>,
     pub shown: Vec<Wait>,
+    /// a game list was there in this run
+    begun: bool,
 }
 impl News {
-    /// A fresh game list; `open` is the game on the board. True when it holds a turn that was never announced.
+    /// Does this list hold an invitation to sound for? One never announced, and once after a start any that still waits.
+    fn rings(&self, w: &[Wait]) -> bool { w.iter().any(|x| x.invite && (!self.begun || !self.told.contains(&(x.id, x.turn)))) }
+    /// A fresh game list; `open` is the game on the board. True when it holds a turn that was never announced, or an invitation to sound for.
     pub fn list(&mut self, w: &[Wait], open: Option<i64>) -> bool {
         let all: BTreeSet<Turn> = w.iter().map(|w| (w.id, w.turn)).collect();
         for x in w.iter().filter(|x| Some(x.id) == open) { self.told.insert((x.id, x.turn)); self.seen.insert((x.id, x.turn)); }
-        let new = all.iter().any(|t| !self.told.contains(t));
+        let new = all.iter().any(|t| !self.told.contains(t)) || !self.begun && w.iter().any(|x| x.invite && Some(x.id) != open);
+        self.begun = true;
         self.shown = w.iter().filter(|x| !self.seen.contains(&(x.id, x.turn))).cloned().collect();
         self.told = all;
         new
@@ -120,15 +125,15 @@ pub struct Alerts {
     up: Option<Instant>,
     /// what it said then
     cur: Option<Ban>,
-    /// a sound is due when the banner comes up
-    pub ring: bool,
+    /// the sound that is due when the banner comes up
+    pub ring: Option<sound::Sfx>,
     every: Duration,
     bots: Bots,
 }
 impl Default for Alerts {
     fn default() -> Alerts {
         let every = std::env::var("CTF_ALERT_MS").ok().and_then(|v| v.parse().ok()).map_or(EVERY, |ms: u64| Duration::from_millis(ms.max(100)));
-        Alerts { news: News::default(), token: None, rx: None, next: Instant::now(), since: Instant::now(), fails: 0, refused: false, up: None, cur: None, ring: false, every, bots: Bots::default() }
+        Alerts { news: News::default(), token: None, rx: None, next: Instant::now(), since: Instant::now(), fails: 0, refused: false, up: None, cur: None, ring: None, every, bots: Bots::default() }
     }
 }
 
@@ -210,7 +215,7 @@ impl App {
         true
     }
     /// The alerts take note of a game list that the player looks at.
-    pub fn alerts_saw(&mut self, games: &[GameSummary]) { if self.alerts.token.is_none() { return; } let w = waiting(games, &self.ui.name); self.alerts.news.saw(&w); self.alerts_save(); }
+    pub fn alerts_saw(&mut self, games: &[GameSummary]) { if self.alerts.token.is_none() { return; } let w = waiting(games, &self.ui.name); let ring = self.alerts.news.rings(&w); self.alerts.news.begun = true; self.alerts.news.saw(&w); self.alerts_save(); if ring && self.opts.alerts > 0 { self.sfx(sound::Sfx::Intro); } }
     fn alerts_save(&self) {
         let t = self.alerts.news.to_text(&self.ui.name);
         if std::fs::read_to_string(path()).ok().as_deref() != Some(&t) { let _ = std::fs::create_dir_all(format!("{}/.config", home_dir())); let _ = std::fs::write(path(), t); }
@@ -245,14 +250,14 @@ impl App {
                     let open = match &self.online { Some(online::Online::Game { id }) => Some(*id), _ => None };
                     let w = waiting(&games, &self.ui.name); let t = bot_turns(&games, &self.ui.name); self.alerts.bots.list(t);
                     if self.alerts.news.list(&w, open) {
-                        self.alerts.ring = true;
+                        self.alerts.ring = Some(sound::Sfx::Intro);
                         if !front && self.opts.alerts == 2 && self.alerts.since.elapsed() > STARTING && !self.alerts.news.shown.is_empty() { note = Some(text(&self.alerts.news.shown)); }
                     }
                     // the online list on the screen follows
                     if self.mode == Mode::Online && self.ui.screen == online::Screen::Lobby && self.ui.busy.is_none() {
                         let at = self.ui.games.get(self.ui.sel).map(|g| g.id);
                         let mut games = games; self.drop_ended(&mut games); self.ui.games = games; self.draft_row(); self.tell_ends(); self.ui.sel = at.and_then(|id| self.ui.games.iter().position(|g| g.id == id)).unwrap_or(0); self.alerts.news.saw(&w);
-                        if std::mem::take(&mut self.alerts.ring) && !off { self.sfx(sound::Sfx::Intro); }
+                        if let Some(s) = self.alerts.ring.take().filter(|_| !off) { self.sfx(s); }
                     }
                     self.alerts_save();
                 }
@@ -267,10 +272,10 @@ impl App {
         if off { return None; }
         let ban = self.ban();
         if ban != self.alerts.cur { self.alerts.cur = ban.clone(); if self.alerts.up.is_some() { self.alerts.up = Some(Instant::now()); } } // (new words: a click meant for the old ones does nothing)
-        if ban.is_none() { self.alerts.up = None; self.alerts.ring &= note.is_some(); }
+        if ban.is_none() { self.alerts.up = None; if note.is_none() { self.alerts.ring = None; } }
         else if self.alerts.up.is_none() && self.banner_room() && self.banner_calm() { self.alerts.up = Some(Instant::now()); }
         // the sound comes with the banner, or with the notification where the window is not in use
-        if self.alerts.ring && (note.is_some() || self.banner_up()) { self.alerts.ring = false; self.sfx(sound::Sfx::Intro); }
+        if note.is_some() || self.banner_up() { if let Some(s) = self.alerts.ring.take() { self.sfx(s); } }
         note
     }
 }
@@ -357,6 +362,14 @@ mod tests {
         assert!(!m.list(&w(&[(1, 3), (7, 2)]), None) && m.shown.len() == 2);
         assert!(News::from_text(&t, "other").list(&w(&[(1, 3)]), None), "another player's file does not count");
         assert!(News::from_text("rubbish\n1:x\n:", "me").told.is_empty());
+    }
+    #[test]
+    fn a_waiting_invitation_sounds_once_after_a_start() {
+        let inv = vec![Wait { id: 4, turn: 1, foe: "a".into(), invite: true }];
+        let mut n = News::default(); assert!(n.list(&inv, None) && !n.list(&inv, None) && !n.rings(&inv));
+        let mut m = News::from_text(&n.to_text("me"), "me"); assert!(m.rings(&inv) && m.list(&inv, None) && !m.list(&inv, None) && !m.rings(&inv), "once more in the next run");
+        let two = vec![inv[0].clone(), Wait { id: 5, turn: 1, foe: "b".into(), invite: true }]; assert!(m.rings(&two), "a new one");
+        assert!(!News::default().rings(&w(&[(1, 3)])), "turns in the online list stay quiet");
     }
     #[test]
     fn no_answer_makes_the_looks_rarer() {

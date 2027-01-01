@@ -9,7 +9,7 @@ const TICK_HZ: f32 = 1_193_182.0 / 8192.0;
 const RATE: u32 = 22050;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sfx { Foot, Stance, Click, Beep, Blip, Whistle, Noise, Rumble, Success, Fail, Error, Intro, Tune }
+pub enum Sfx { Foot, Stance, Click, Beep, Blip, Whistle, Noise, Rumble, Success, Fail, Error, Intro, Tune, /** a chat message: two quick beeps (an addition) */ Chat }
 
 /// One effect as a list of (frequency Hz, 0 = silence; duration in timer ticks).
 pub type Notes = Vec<(f32, u32)>;
@@ -68,7 +68,20 @@ impl Bank {
 /// PC speaker mode runs the original's interrupt handler (`speaker.rs`) live; Soundblaster mode plays rendered FM effects.
 pub struct Player { shared: Arc<Mutex<Mix>>, bank: Bank, pub mode: u8 }
 
-struct Mix { voice: Option<crate::speaker::Voice>, sb: Option<crate::sb::SbVoice>, mode: u8, volume: i32, feet: Vec<(u8, u32)>, foot_toggle: u8 }
+struct Mix { voice: Option<crate::speaker::Voice>, sb: Option<crate::sb::SbVoice>, mode: u8, volume: i32, feet: Vec<(u8, u32)>, foot_toggle: u8, /** samples since a chat message's first beep */ chat: Option<u32> }
+impl Mix {
+    /// The chosen driver's next sample.
+    fn driver(&mut self) -> i32 {
+        let mut up = 1;
+        if let Some(t) = self.chat {
+            if t == RATE / 5 { self.trigger(crate::speaker::Fx::Beep); }
+            if self.mode == 1 { up = 3; } // (the card's beep is far softer than its jingle)
+            self.chat = Some(t + 1).filter(|t| *t < RATE / 2);
+        }
+        match self.mode { 0 => self.voice.as_mut().map_or(0, |v| v.next() as i32), 1 => self.sb.as_mut().map_or(0, |v| v.next() as i32 * up), _ => 0 }
+    }
+    fn trigger(&mut self, fx: crate::speaker::Fx) { match self.mode { 0 => if let Some(v) = self.voice.as_mut() { v.sp.trigger(fx); }, 1 => if let Some(v) = self.sb.as_mut() { v.sb.trigger(fx); }, _ => {} } }
+}
 
 
 
@@ -80,9 +93,7 @@ impl Iterator for LiveSource {
             let mut m = self.shared.lock().ok()?;
             self.buf.clear(); self.pos = 0;
             for _ in 0..512 {
-                let mut x = 0i32;
-                if m.mode == 0 { if let Some(v) = m.voice.as_mut() { x += v.next() as i32; } }
-                if m.mode == 1 { if let Some(v) = m.sb.as_mut() { x += v.next() as i32; } }
+                let mut x = m.driver();
                 if m.mode < 2 { let mode = m.mode; let mut k = 0; while k < m.feet.len() { let (kind, age) = m.feet[k]; x += if mode == 1 { crate::foot::sb(kind, age, RATE) } else { crate::foot::spk(age, RATE) }; m.feet[k].1 += 1; if age as f32 * 1000.0 / RATE as f32 > crate::foot::len_ms(mode == 0) { m.feet.swap_remove(k); } else { k += 1; } } }
                 x = x * m.volume / 100;
                 self.buf.push(x.clamp(-32000, 32000) as i16);
@@ -101,7 +112,7 @@ impl rodio::Source for LiveSource {
 impl Player {
     pub fn new(bank: Bank) -> Player {
         let voice = bank.speaker.take_voice(); let sb = bank.sbslot.take_voice();
-        let shared = Arc::new(Mutex::new(Mix { voice, sb, mode: 0, volume: 100, feet: vec![], foot_toggle: 0 }));
+        let shared = Arc::new(Mutex::new(Mix { voice, sb, mode: 0, volume: 100, feet: vec![], foot_toggle: 0, chat: None }));
         let sh = shared.clone();
         std::thread::spawn(move || {
             let Ok((_stream, handle)) = rodio::OutputStream::try_default() else { return };
@@ -123,13 +134,10 @@ impl Player {
             return;
         }
         let fx = match s { Sfx::Foot => Fx::Stance, Sfx::Stance => Fx::Stance, Sfx::Click => Fx::Click, Sfx::Beep => Fx::Beep, Sfx::Blip => Fx::Blip, Sfx::Whistle => Fx::Whistle, Sfx::Noise => Fx::Noise, Sfx::Rumble => Fx::Rumble,
-            Sfx::Success => Fx::Success, Sfx::Fail => Fx::Fail, Sfx::Error => Fx::FlagLost, Sfx::Intro => Fx::Intro, Sfx::Tune => Fx::Tune };
+            Sfx::Success => Fx::Success, Sfx::Fail => Fx::Fail, Sfx::Error => Fx::FlagLost, Sfx::Intro => Fx::Intro, Sfx::Tune => Fx::Tune, Sfx::Chat => Fx::Beep };
+        m.chat = (s == Sfx::Chat).then_some(0).or(m.chat);
         // both drivers see the game's triggers; only the one the player chose is audible (the original runs the chosen one)
-        match self.mode {
-            0 => if let Some(v) = m.voice.as_mut() { v.sp.trigger(fx); },
-            1 => if let Some(v) = m.sb.as_mut() { v.sb.trigger(fx); },
-            _ => {}
-        }
+        m.trigger(fx);
     }
     /// The capture animation ended: the explosion noise stops looping.
     pub fn stop_noise(&self) { if let Ok(mut m) = self.shared.lock() { if let Some(v) = m.voice.as_mut() { v.sp.stop_noise(); } if let Some(v) = m.sb.as_mut() { v.sb.stop_noise(); } } }
@@ -209,6 +217,18 @@ mod tests {
         let f: Vec<f32> = b.notes(Sfx::Fail).iter().map(|n| n.0).collect();
         assert!(f.len() >= 7 && f.windows(2).all(|w| w[1] < w[0]), "{f:?}");
         assert_eq!(b.notes(Sfx::Whistle).len(), 15);
+    }
+    /// A chat message beeps twice, on the card about as loud as the jingle.
+    #[test]
+    fn a_chat_message_beeps_twice() {
+        let Some(m) = module() else { return };
+        for mode in 0..2u8 {
+            let render = |fx, chat| { let mut x = Mix { voice: Some(crate::speaker::Voice::new(crate::speaker::Speaker::from_module(&m).unwrap(), RATE as f64)), sb: Some(crate::sb::SbVoice::new(crate::sb::Sb::from_module(&m).unwrap(), RATE as f64)), mode, volume: 100, feet: vec![], foot_toggle: 0, chat }; x.trigger(fx); (0..RATE).map(|_| x.driver().abs()).collect::<Vec<_>>() };
+            let (a, j) = (render(crate::speaker::Fx::Beep, Some(0)), render(crate::speaker::Fx::Intro, None)); let (pa, pj) = (*a.iter().max().unwrap(), *j.iter().max().unwrap());
+            let loud: Vec<bool> = a.chunks(RATE as usize / 100).map(|c| c.iter().any(|x| *x > pa / 3)).collect(); let starts = loud.windows(2).filter(|w| !w[0] && w[1]).count() + loud[0] as usize;
+            assert!(starts == 2 && pa * 2 > pj && pa < pj * 2, "mode {mode}: {starts} beeps, peak {pa}, jingle {pj}");
+            if let Ok(d) = std::env::var("CTF_DUMP_SFX") { let _ = std::fs::write(format!("{d}/chat{mode}.raw"), a.iter().flat_map(|x| (*x as i16).to_le_bytes()).collect::<Vec<u8>>()); }
+        }
     }
     /// The Soundblaster path produces sound for every effect, and not the same sound as the speaker.
     #[test]

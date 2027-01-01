@@ -1314,7 +1314,7 @@ impl App {
         let bank = std::fs::read(crate::gamefiles::exe_path(&self.dir)).ok().and_then(|e| lzexe::unpack(&e).ok()).and_then(|m| sound::Bank::from_module(&gamefiles::with_full_sound_layout(m)));
         let (mode, vol) = (self.opts.sound, self.opts.volume); self.sound = bank.map(|b| { let mut p = sound::Player::new(b); p.set_mode(mode); p.set_volume(vol); p });
     }
-    pub fn sfx(&mut self, s: sound::Sfx) { if self.btn_tone && matches!(s, sound::Sfx::Click) { return; } if self.mute { return; } if std::env::var_os("CTF_SFXLOG").is_some() { eprintln!("sfx {}", if matches!(s, sound::Sfx::Click) { "click" } else { "other" }); } self.init_sound(); if let Some(p) = &self.sound { p.play(s); } }
+    pub fn sfx(&mut self, s: sound::Sfx) { if self.btn_tone && matches!(s, sound::Sfx::Click) { return; } if self.mute { return; } if std::env::var_os("CTF_SFXLOG").is_some() { eprintln!("sfx {}", match s { sound::Sfx::Click => "click", sound::Sfx::Chat => "chat", _ => "other" }); } self.init_sound(); if let Some(p) = &self.sound { p.play(s); } }
     pub fn open_sound(&mut self) { self.sound_dlg = Some(self.opts.sound as usize); }
     pub fn set_sound_mode(&mut self, m: u8) {
         self.opts.sound = m; let _ = self.opts.save();

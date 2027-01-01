@@ -16,6 +16,7 @@ impl App {
         if self.mode == Mode::Online {
             if !self.ui.stats.is_empty() { let k = if dy > 0 { Key::Up } else { Key::Down }; self.online_keys(&vec![k; dy.unsigned_abs() as usize], false); return; }
             if self.ui.over_box.is_some() || self.ui.end_ask.is_some() { return; }
+            if self.ui.map_drop.is_some() { self.map_drop_scroll(-dy * 3); return; }
             if self.ui.screen == online::Screen::NewGame && self.ui.prev.is_none() && self.ui.scen_ask.is_none() { self.cycle_map(dy < 0); }
             if self.ui.screen == online::Screen::Chat { self.chat_scroll(dy * 3); }
             if self.ui.screen == online::Screen::Global { self.global_scroll(dy * 2); }
