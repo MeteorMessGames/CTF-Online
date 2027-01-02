@@ -8,11 +8,11 @@ pub struct Info { pub size: &'static str, pub res: String, pub filter: &'static 
 pub enum Req { Size(i32), Res(i32), Filter(i32), Fullscreen }
 
 // the rows in the order the arrow keys take them; Resume and Quit are the two buttons at the bottom
-const SIZE: usize = 0; const RES: usize = 1; const FILTER: usize = 2; const FULL: usize = 3; const VOLUME: usize = 4; const SOUND: usize = 5; pub const CONTROLS: usize = 6; const SCROLL: usize = 7; const ALERTS: usize = 8; const RESUME: usize = 9; const QUIT: usize = 10;
+const SIZE: usize = 0; const RES: usize = 1; const FILTER: usize = 2; const FULL: usize = 3; const VOLUME: usize = 4; const SOUND: usize = 5; pub const CONTROLS: usize = 6; const SCROLL: usize = 7; const ALERTS: usize = 8; const GRAPHICS: usize = 9; const RESUME: usize = 10; const QUIT: usize = 11;
 const ROWS_: usize = RESUME;
-const LABELS: [&str; ROWS_] = ["Picture Size", "Resolution", "Filter", "Fullscreen", "Volume", "Sound", "Controls", "Scroll Speed", "Turn Alerts"];
+const LABELS: [&str; ROWS_] = ["Picture Size", "Resolution", "Filter", "Fullscreen", "Volume", "Sound", "Controls", "Scroll Speed", "Turn Alerts", "Graphics"];
 const X: i32 = 150; const Y: i32 = 6; const W_: i32 = 340; const H_: i32 = 467;
-const PX: i32 = X + 24; const PY: i32 = Y + 44; const PW: i32 = W_ - 48; const RH: i32 = 35;
+const PX: i32 = X + 24; const PY: i32 = Y + 44; const PW: i32 = W_ - 48; const RH: i32 = 34;
 const VX: i32 = PX + 120; const VW: i32 = PW - 134; // where a row's value stands
 const TRACK: (i32, i32) = (VX + 6, 104); // the sliders: x, width
 const BTN_RESUME: (i32, i32, i32, i32) = (X + 60, Y + H_ - 58, 90, 44);
@@ -28,10 +28,10 @@ pub fn draw(app: &App, cv: &mut Canvas) {
     let ph = ROWS_ as i32 * RH + 16;
     cv.rect(PX, PY, PW, ph, online::PINK); online::bevel(cv, PX, PY, PW, ph, false);
     let vals = [app.sys_info.size.to_string(), app.sys_info.res.clone(), app.sys_info.filter.to_string(), if app.sys_info.full { "On" } else { "Off" }.to_string(), format!("{}%", app.opts.volume),
-        ["PC Speaker", "Soundblaster", "Off"][app.opts.sound as usize % 3].to_string(), if app.opts.modern { "Modern" } else { "Original" }.to_string(), String::new(), alerts::NAMES[app.opts.alerts as usize % 3].to_string()];
+        ["PC Speaker", "Soundblaster", "Off"][app.opts.sound as usize % 3].to_string(), if app.opts.modern { "Modern" } else { "Original" }.to_string(), String::new(), alerts::NAMES[app.opts.alerts as usize % 3].to_string(), if app.opts.modern_graphics { "Modern" } else { "Classic" }.to_string()];
     for (i, t) in vals.iter().enumerate() {
         let (y, on) = (row_y(i), sel == i);
-        if on { cv.rect(PX + 6, y + 3, PW - 12, 32, online::MAROON); }
+        if on { cv.rect(PX + 6, y + 3, PW - 12, RH - 3, online::MAROON); }
         let (tc, vc) = if on { (online::WHITE, online::WHITE) } else { (online::MAROON, 0xFF_00_00_00) };
         app.atlas.gtext(cv, PX + 18, y + 12, LABELS[i], tc);
         let tw = app.atlas.text_width(t);
@@ -65,6 +65,7 @@ impl App {
             VOLUME => { self.opts.volume = (self.opts.volume as i32 + dir * 5).clamp(0, 100) as u8; self.apply_volume(); }
             SCROLL => { self.opts.scroll = (self.opts.scroll as i32 + dir).clamp(0, options::SCROLL_MAX as i32) as u8; let _ = self.opts.save(); self.sfx(sound::Sfx::Click); }
             ALERTS => { self.opts.alerts = (self.opts.alerts as i32 + dir).rem_euclid(3) as u8; let _ = self.opts.save(); self.sfx(sound::Sfx::Click); }
+            GRAPHICS => { self.opts.modern_graphics ^= true; let _ = self.opts.save(); self.sfx(sound::Sfx::Click); }
             CONTROLS => { self.opts.modern ^= true; let _ = self.opts.save(); self.sfx(sound::Sfx::Click); }
             SOUND => { let m = (self.opts.sound as i32 + dir).rem_euclid(3) as u8; self.set_sound_mode(m); }
             RESUME => { self.sys = None; self.sfx(sound::Sfx::Click); }
@@ -86,7 +87,7 @@ impl App {
             let Some(s) = self.sys else { return };
             match k {
                 Key::Escape | Key::F12 => { self.sys = None; self.sys_drag = false; return; }
-                Key::Up => self.sys = Some(match s { SIZE => RESUME, RESUME | QUIT => ALERTS, _ => s - 1 }),
+                Key::Up => self.sys = Some(match s { SIZE => RESUME, RESUME | QUIT => GRAPHICS, _ => s - 1 }),
                 Key::Down => self.sys = Some(match s { RESUME | QUIT => SIZE, _ => s + 1 }),
                 Key::Tab => self.sys = Some((s + 1) % (QUIT + 1)),
                 Key::Left | Key::Right if s >= RESUME => self.sys = Some(RESUME + QUIT - s),
@@ -331,5 +332,5 @@ mod tests {
         assert_eq!(inside((0, 0, 1920, 1080), (0, 32, 4480, 1408)), Some((2, 70, 1916, 1008)));
     }
     #[test]
-    fn rows_do_not_overlap_the_buttons() { assert!(row_y(ALERTS) + RH < BTN_RESUME.1 && Y + H_ <= H as i32 && VX + VW <= PX + PW && TRACK.0 + TRACK.1 < VX + VW - 30); }
+    fn rows_do_not_overlap_the_buttons() { assert!(row_y(GRAPHICS) + RH < BTN_RESUME.1 && Y + H_ <= H as i32 && VX + VW <= PX + PW && TRACK.0 + TRACK.1 < VX + VW - 30); }
 }

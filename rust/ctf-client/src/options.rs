@@ -2,13 +2,13 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Opts { pub sound: u8, pub learn: bool, pub grid: bool, pub edge: bool, pub slow: bool, pub mp_global: bool, pub local_live: bool, pub after: u8, pub volume: u8, pub fullscreen: bool, pub modern: bool, pub scroll: u8, /** turn alerts: 0 off, 1 banner, 2 banner and desktop */ pub alerts: u8, /** squares the small map shows across: index of `MINI` */ pub mini: u8 }
+pub struct Opts { pub sound: u8, pub learn: bool, pub grid: bool, pub edge: bool, pub slow: bool, pub mp_global: bool, pub local_live: bool, pub after: u8, pub volume: u8, pub fullscreen: bool, pub modern: bool, pub modern_graphics: bool, pub scroll: u8, /** turn alerts: 0 off, 1 banner, 2 banner and desktop */ pub alerts: u8, /** squares the small map shows across: index of `MINI` */ pub mini: u8 }
 /// The scroll speeds: frames (60 a second) from one square to the next at the screen edge, slowest first.
 const SCROLL_FRAMES: [u32; 9] = [20, 14, 10, 8, 6, 5, 4, 3, 2];
 pub const SCROLL_MAX: u8 = SCROLL_FRAMES.len() as u8 - 1;
 /// The zoom steps of the small map: squares across. 71 is the original's; 100 is the whole height of the field.
 pub const MINI: [i32; 5] = [100, 71, 47, 35, 24];
-impl Default for Opts { fn default() -> Opts { Opts { sound: 1, learn: false, grid: false, edge: false, slow: false, mp_global: false, local_live: true, after: 1, volume: 100, fullscreen: false, modern: false, scroll: 3, alerts: 2, mini: 1 } } }
+impl Default for Opts { fn default() -> Opts { Opts { sound: 1, learn: false, grid: false, edge: false, slow: false, mp_global: false, local_live: true, after: 1, volume: 100, fullscreen: false, modern: false, modern_graphics: false, scroll: 3, alerts: 2, mini: 1 } } }
 
 /// What the original's OPTIONS.FLG (file name matched without regard to case, like DOS) holds.
 pub enum Flg { Missing, Empty, WrongVersion, Good([u16; 7]) }
@@ -38,7 +38,7 @@ impl Opts {
         if let Some(t) = &own {
             for l in t.lines() { if let Some((k, v)) = l.split_once('=') {
                 let b = v.trim() == "1";
-                match k.trim() { "learn" => o.learn = b, "grid" => o.grid = b, "edge" => o.edge = b, "slow" => o.slow = b, "mp_global" => o.mp_global = b, "local_live" => o.local_live = b, "sound" => o.sound = v.trim().parse().unwrap_or(0).min(2), "after" => o.after = v.trim().parse().unwrap_or(1).min(2), "modern" => o.modern = b, "alerts" => o.alerts = v.trim().parse().unwrap_or(2).min(2), "mini" => o.mini = v.trim().parse().unwrap_or(1).min(MINI.len() as u8 - 1), "scroll" => o.scroll = v.trim().parse().unwrap_or(3).min(SCROLL_MAX), "volume" => o.volume = v.trim().parse().unwrap_or(100).min(100), "fullscreen" => o.fullscreen = b, _ => {} }
+                match k.trim() { "learn" => o.learn = b, "grid" => o.grid = b, "edge" => o.edge = b, "slow" => o.slow = b, "mp_global" => o.mp_global = b, "local_live" => o.local_live = b, "sound" => o.sound = v.trim().parse().unwrap_or(0).min(2), "after" => o.after = v.trim().parse().unwrap_or(1).min(2), "modern" => o.modern = b, "modern_graphics" => o.modern_graphics = b, "alerts" => o.alerts = v.trim().parse().unwrap_or(2).min(2), "mini" => o.mini = v.trim().parse().unwrap_or(1).min(MINI.len() as u8 - 1), "scroll" => o.scroll = v.trim().parse().unwrap_or(3).min(SCROLL_MAX), "volume" => o.volume = v.trim().parse().unwrap_or(100).min(100), "fullscreen" => o.fullscreen = b, _ => {} }
             } }
         }
         match flg {
@@ -51,7 +51,7 @@ impl Opts {
     }
     pub fn load_checked() -> (Opts, Option<u16>) { Opts::load_checked_in(".") }
     pub fn save(&self) -> bool {
-        let t = format!("sound={}\nlearn={}\ngrid={}\nedge={}\nslow={}\nmp_global={}\nlocal_live={}\nafter={}\nvolume={}\nfullscreen={}\nmodern={}\nscroll={}\nalerts={}\nmini={}\n", self.sound, self.learn as u8, self.grid as u8, self.edge as u8, self.slow as u8, self.mp_global as u8, self.local_live as u8, self.after, self.volume, self.fullscreen as u8, self.modern as u8, self.scroll, self.alerts, self.mini);
+        let t = format!("sound={}\nlearn={}\ngrid={}\nedge={}\nslow={}\nmp_global={}\nlocal_live={}\nafter={}\nvolume={}\nfullscreen={}\nmodern={}\nmodern_graphics={}\nscroll={}\nalerts={}\nmini={}\n", self.sound, self.learn as u8, self.grid as u8, self.edge as u8, self.slow as u8, self.mp_global as u8, self.local_live as u8, self.after, self.volume, self.fullscreen as u8, self.modern as u8, self.modern_graphics as u8, self.scroll, self.alerts, self.mini);
         std::fs::write(path(), t).is_ok()
     }
     pub fn scroll_frames(&self) -> u32 { SCROLL_FRAMES[self.scroll.min(SCROLL_MAX) as usize] }

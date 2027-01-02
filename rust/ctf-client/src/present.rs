@@ -5,12 +5,33 @@ use ctf_crt::Crt;
 use minifb::Window;
 use std::time::{Duration, Instant};
 
-pub struct Screen { gl: Option<Gl>, seen: Vec<u32>, how: Option<(usize, usize, (usize, usize, usize, usize), Crt)>, out: Vec<u32>, small: Vec<u32>, drawn: Instant }
+pub struct Screen { detail: Option<Canvas>, gl: Option<Gl>, seen: Vec<u32>, how: Option<(usize, usize, (usize, usize, usize, usize), Crt)>, out: Vec<u32>, small: Vec<u32>, drawn: Instant }
 
 impl Screen {
-    pub fn new(win: &Window) -> Screen { Screen { gl: Gl::new(win), seen: vec![], how: None, out: vec![], small: vec![], drawn: Instant::now() } }
+    pub fn new(win: &Window) -> Screen { Screen { detail: None, gl: Gl::new(win), seen: vec![], how: None, out: vec![], small: vec![], drawn: Instant::now() } }
     /// Let go of the window (before another one takes its place).
     pub fn close(&mut self) { self.gl = None; }
+    pub fn show_game(&mut self, win: &mut Window, crt: &Crt, cv: &Canvas, board: &crate::modern::Board, part: impl Fn(usize, usize) -> (usize, usize, usize, usize)) {
+        if board.active() {
+            let (dw, dh) = win.get_size();
+            let (_, _, w, h) = part(dw, dh);
+            let rect = crt.fit_rect(w as i32, h as i32, cv.w as i32, cv.h as i32);
+            if rect.h >= 2 * cv.h as i32 {
+                let mut hd = crt.clone();
+                hd.scale /= 2;
+                let fit = hd.fit_rect(w as i32, h as i32, 2 * cv.w as i32, 2 * cv.h as i32);
+                // Never shift the picture relative to the mouse on odd integer scales.
+                if fit.w == rect.w && fit.h == rect.h {
+                    let mut detail = self.detail.take().unwrap_or(Canvas { buf: Vec::new(), w: 0, h: 0 });
+                    board.detail(cv, &mut detail);
+                    self.show(win, &hd, &detail, part);
+                    self.detail = Some(detail);
+                    return;
+                }
+            }
+        }
+        self.show(win, crt, cv, part);
+    }
     /// `part` = the part of a window of this size that the picture gets (see `sysmenu::part`).
     pub fn show(&mut self, win: &mut Window, crt: &Crt, cv: &Canvas, part: impl Fn(usize, usize) -> (usize, usize, usize, usize)) {
         let (buf, w, h) = (&cv.buf[..], cv.w, cv.h);

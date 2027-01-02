@@ -518,13 +518,14 @@ const LABEL_AT: (i32, i32) = (6, 6);
 
 pub fn draw(app: &App, cv: &mut Canvas) {
     let Some(e) = &app.mapedit else { return };
+    let mut art = crate::modern::Board::icons(app.opts.modern_graphics);
     let a = &app.atlas;
     let (black, white) = (rgb(0, 0, 0), rgb(255, 255, 255));
     cv.rect(0, 0, W as i32, H as i32, rgb(0, 125, 0));
     // the map
     for vr in 0..e.vr() { for vc in 0..VC {
         let (r, c) = ((e.scroll.0 + vr) as usize, (e.scroll.1 + vc) as usize);
-        a.tile(cv, e.grid.get(c, r), vc * 24, 24 + vr * 24);
+        art.tile(a, cv, e.grid.get(c, r), vc * 24, 24 + vr * 24);
     } }
     if e.nums { for vr in 0..e.vr() { for vc in 0..VC {
         if let Some((t, c)) = woods_label(e.grid.get((e.scroll.1 + vc) as usize, (e.scroll.0 + vr) as usize)) { a.gtext(cv, vc * 24 + LABEL_AT.0, 24 + vr * 24 + LABEL_AT.1, t, c); }
@@ -547,7 +548,7 @@ pub fn draw(app: &App, cv: &mut Canvas) {
     cv.rect(495, 164, 146, 313, rgb(146, 198, 36));
     for (i, &t) in PAL.iter().enumerate() {
         let (x, y) = (PAL_ORIGIN.0 + (i as i32 % PAL_COLS) * 24, PAL_ORIGIN.1 + (i as i32 / PAL_COLS) * 24);
-        if x + 24 <= 640 && y < 480 { a.tile(cv, t, x, y); }
+        if x + 24 <= 640 && y < 480 { art.tile(a, cv, t, x, y); }
     }
     if e.nums { for (i, &t) in PAL.iter().enumerate() { if let Some((l, c)) = woods_label(t) { a.gtext(cv, PAL_ORIGIN.0 + (i as i32 % PAL_COLS) * 24 + LABEL_AT.0, PAL_ORIGIN.1 + (i as i32 / PAL_COLS) * 24 + LABEL_AT.1, l, c); } } }
     for k in 0..=PAL_COLS { cv.rect(PAL_ORIGIN.0 + k * 24, PAL_ORIGIN.1, 1, 313, rgb(69, 81, 89)); }
@@ -562,12 +563,12 @@ pub fn draw(app: &App, cv: &mut Canvas) {
         menu::tall_text(cv, x0 + 8, 4, label, c); cv.rect(x0 + 7, 17, 9, 1, c);
     }
     if let Some(f) = &e.flow {
-        a.tile(cv, e.cur, 205, 0); cv.rect(192, 4, 72, 15, white);
+        art.tile(a, cv, e.cur, 205, 0); cv.rect(192, 4, 72, 15, white);
         a.gtext(cv, 192, 4, &e.t(if f.trail { txt::TRAIL } else { txt::STREAM }), if f.trail { rgb(170, 138, 0) } else { rgb(0, 0, 255) });
     } else { match e.tool {
         Tool::Dup(_) => menu::tall_text(cv, 196, 4, "Duplicate", rgb(0, 170, 0)),
         Tool::Move(_) => menu::tall_text(cv, 196, 4, "Move", rgb(0, 170, 0)),
-        Tool::Paint => { a.tile(cv, e.cur, 205, 0); if e.picked { menu::tall_text(cv, 240, 4, &e.cur.to_string(), rgb(0, 125, 0)); } }
+        Tool::Paint => { art.tile(a, cv, e.cur, 205, 0); if e.picked { menu::tall_text(cv, 240, 4, &e.cur.to_string(), rgb(0, 125, 0)); } }
     }
     }
     let m = e.tile_at(app.mpos);

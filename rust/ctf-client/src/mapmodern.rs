@@ -170,7 +170,7 @@ fn outline(cv: &mut Canvas, e: &Editor, (c, r): (i32, i32), (w, h): (i32, i32)) 
 }
 fn ghost(app: &App, cv: &mut Canvas, e: &Editor, (c, r): (i32, i32), t: u8) {
     let (vc, vr) = (c - e.scroll.1, r - e.scroll.0);
-    if (0..VC).contains(&vc) && (0..e.vr()).contains(&vr) { app.atlas.tile(cv, t, vc * 24, 24 + vr * 24); }
+    if (0..VC).contains(&vc) && (0..e.vr()).contains(&vr) { crate::modern::Board::icons(app.opts.modern_graphics).tile(&app.atlas, cv, t, vc * 24, 24 + vr * 24); }
 }
 
 /// What the tool would do under the pointer, and the row of buttons.
@@ -209,9 +209,9 @@ pub(super) fn draw(app: &App, cv: &mut Canvas, e: &Editor) {
         cv.rect(x, y, w, h, rgb(0, 0, 0)); cv.rect(x + 1, y + 1, w - 2, h - 2, online::PINK); online::bevel(cv, x + 1, y + 1, w - 2, h - 2, true);
         for (k, &(key, label, bx, n)) in WOODS.iter().enumerate() {
             let (by, bw) = (y + 12, n * 24);
-            for vy in 0..4 { for vx in 0..n { a.tile(cv, ctf_formats::mapedit::GRASS, bx + vx * 24, by + vy * 24); } }
+            for vy in 0..4 { for vx in 0..n { crate::modern::Board::icons(app.opts.modern_graphics).tile(a, cv, ctf_formats::mapedit::GRASS, bx + vx * 24, by + vy * 24); } }
             let ox = if n == 4 { 24 } else { 0 };
-            for (dc, dr, t) in Editor::woods_cells(key) { a.tile(cv, t, bx + ox + dc * 24, by + 24 + dr * 24); }
+            for (dc, dr, t) in Editor::woods_cells(key) { crate::modern::Board::icons(app.opts.modern_graphics).tile(a, cv, t, bx + ox + dc * 24, by + 24 + dr * 24); }
             cv.frame(bx - 1, by - 1, bw + 2, 98, rgb(0, 0, 0));
             if online::in_rect(woods_rect(k), p) { cv.frame(bx - 3, by - 3, bw + 6, 102, online::MAROON); cv.frame(bx - 4, by - 4, bw + 8, 104, online::MAROON); }
             a.gtext(cv, bx + (bw - a.text_width(label)) / 2, by + 104, label, online::MAROON);

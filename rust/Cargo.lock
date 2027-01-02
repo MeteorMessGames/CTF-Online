@@ -260,6 +260,7 @@ dependencies = [
  "ctf-formats",
  "ctf-rules",
  "ctf-verify",
+ "flate2",
  "font8x8",
  "minifb",
  "raw-window-handle",

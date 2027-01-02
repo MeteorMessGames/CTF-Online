@@ -5,6 +5,7 @@ edition = "2021"
 description = "Desktop client for the Capture the Flag remake (hot-seat prototype on the verified rules engine)"
 
 [dependencies]
+flate2 = "1"
 ctf-crt = { path = "../ctf-crt" }
 ctf-formats = { path = "../ctf-formats" }
 ctf-rules = { path = "../ctf-rules" }

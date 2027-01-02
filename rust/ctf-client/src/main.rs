@@ -8,6 +8,7 @@ use ctf_rules::game::*;
 use ctf_rules::*;
 use font8x8::legacy::BASIC_LEGACY;
 mod gamelog;
+mod modern;
 mod net;
 mod gamefiles;
 mod sound;
@@ -455,6 +456,7 @@ struct App {
     mtile: std::cell::Cell<(i32, i32)>,
     palette: [u32; 256],
     atlas: Atlas,
+    board_art: std::cell::RefCell<modern::Board>,
     /// the save this game was loaded from (carries the fields the engine doesn't model)
     base: Option<ctf_formats::save::Save>,
     /// each side's view grid as last saved/loaded (terrain where uncovered, 72 black, person/flag markers); the side
@@ -1479,10 +1481,12 @@ impl App {
         let ev = self.step_core(who, d);
         self.step_result(who, d, from, scroll0, before, ev);
     }
-    /// Whether side `s`'s opponent knows where the jail of `s` is.
+    /// Legacy prisoner-arrival bit for save compatibility only.
     fn jail_known(&self, s: usize) -> bool { self.jail_seen[s] || self.g.opts.prison && self.g.persons[(1 - s) * PER_SIDE..(2 - s) * PER_SIDE].iter().any(|p| p.status == Status::Jailed) }
-    /// The jails `side` sees on the small map and the GLOBAL MAP (file 0x19872 / 0x11719): its own always, the other from the first arrival there. Top left corners.
-    fn jails_on_maps(&self, side: usize) -> Vec<(i32, i32)> { if self.g.opts.prison { [1usize, 0].into_iter().filter(|&s| s == side || self.jail_known(s)).map(|s| self.g.jails[s]).collect() } else { vec![] } }
+    fn jail_visible(&self, side: usize, owner: usize) -> bool {
+        self.g.opts.prison && (side == owner || jail_explored(&self.explored[side], self.g.jails[owner]))
+    }
+    fn jails_on_maps(&self, side: usize) -> Vec<(i32, i32)> { if self.g.opts.prison { [1usize, 0].into_iter().filter(|&s| self.jail_visible(side, s)).map(|s| self.g.jails[s]).collect() } else { vec![] } }
 
     /// What a step brings with it on the screen: boxes, sounds, records for the other side's playback, the next person.
     fn step_result(&mut self, who: usize, d: Dir, from: (i32, i32), scroll0: (i32, i32), before: Person, ev: Event) {
@@ -2029,7 +2033,35 @@ impl Canvas {
     }
 }
 
+// Use the viewer's exploration grid, never the legacy prisoner-arrival bit.
+fn jail_explored(grid: &[bool], (row, col): (i32, i32)) -> bool {
+    (0..=ROWS - JAIL_ROWS).contains(&row) && (0..=COLS - JAIL_COLS).contains(&col)
+        && (col..col + JAIL_COLS).all(|c| {
+            let start = (c * ROWS + row) as usize;
+            grid[start..start + JAIL_ROWS as usize].iter().all(|&seen| seen)
+        })
+}
+
+#[test]
+fn jail_requires_every_tile() {
+    let mut grid = vec![false; (ROWS * COLS) as usize];
+    for at @ (r, c) in [(3, 14), (ROWS - JAIL_ROWS, COLS - JAIL_COLS)] {
+        let cells: Vec<_> = (c..c + JAIL_COLS).flat_map(|x|
+            (r..r + JAIL_ROWS).map(move |y| (x * ROWS + y) as usize)).collect();
+        assert_eq!(cells.len(), 72);
+        for &i in &cells { grid[i] = true; }
+        assert!(jail_explored(&grid, at));
+        for &i in &cells {
+            grid[i] = false;
+            assert!(!jail_explored(&grid, at));
+            grid[i] = true;
+        }
+    }
+    assert!(!jail_explored(&grid, (ROWS - 1, COLS - 1)));
+}
+
 fn draw(app: &App, cv: &mut Canvas, filter: Filter, integer: bool) {
+    app.board_art.borrow_mut().clear();
     if cv.w != W { draw_wide(app, cv); return; }
     draw_game(app, cv, filter, integer);
     alerts::draw(app, cv);
@@ -2172,6 +2204,8 @@ fn off_board(p: &Person) -> bool { !(0..ROWS).contains(&p.row) || !(0..COLS).con
 /// `at`: the square at the top left; `shift`: how much further left and up the pointer's picture starts (glide.rs).
 /// The playing field, as many squares as the canvas holds left of the side panel (partly visible ones too).
 fn draw_field(app: &App, cv: &mut Canvas, side: usize, at: (i32, i32), shift: (i32, i32)) {
+    let mut art = app.board_art.borrow_mut();
+    art.begin(app.opts.modern_graphics, shift);
     let (fw, fh) = (cv.w as i32 - 160, cv.h as i32);
     let (vr, vc) = ((fh + TILE - 1) / TILE, (fw + TILE - 1) / TILE);
     let vis = app.drawn_enemies();
@@ -2182,9 +2216,9 @@ fn draw_field(app: &App, cv: &mut Canvas, side: usize, at: (i32, i32), shift: (i
             // any id is a cell of the tile sheet (column id % 20, row id / 20), as in the original
             // ids below 20 are the person cells of the sheet (keyed over meadow), 100..119 the animation cells; in the viewer's team colours (the original recolours cells 5, 6, 10..19 of the row)
             let id = app.shown_tile(r, c) as usize; let red = app.is_red(side);
-            if id < 20 { app.atlas.tile(cv, 46, x * TILE, y * TILE); app.atlas.blit_recolour(cv, 24 * id, 0, x * TILE, y * TILE, red, true); }
+            if id < 20 { art.tile(&app.atlas, cv, 46, x * TILE, y * TILE); app.atlas.blit_recolour(cv, 24 * id, 0, x * TILE, y * TILE, red, true); }
             else if (100..120).contains(&id) { let col = id % 20; app.atlas.blit_recolour(cv, 24 * col, 24 * (id / 20), x * TILE, y * TILE, red && matches!(col, 5 | 6 | 10..=19), false); }
-            else { app.atlas.tile(cv, id as u8, x * TILE, y * TILE); }
+            else { art.tile(&app.atlas, cv, id as u8, x * TILE, y * TILE); }
         } else { cv.rect(x * TILE, y * TILE, TILE, TILE, rgb(0, 0, 0)); }
     } }
     if app.opts.grid {
@@ -2196,13 +2230,13 @@ fn draw_field(app: &App, cv: &mut Canvas, side: usize, at: (i32, i32), shift: (i
     for s in 0..2 {
         let (fr, fc) = app.g.flags[s];
         if (s == side || app.explored[side][(fc * ROWS + fr) as usize] || (app.g.opts.rules >= 3 && app.flag_seen[s])) && !(s == side && app.carried() == Some(placement::Carry::Flag)) {
-            if let Some((x, y)) = on(fr, fc) { app.atlas.sprite(cv, app.fam(s) + 5, x, y); }
+            if let Some((x, y)) = on(fr, fc) { art.sprite(&app.atlas, cv, app.fam(s) + 5, x, y); }
         }
     }
     if app.g.opts.prison {
         for s in 0..2usize {
             let (jr, jc) = app.g.jails[s];
-            if s != side && !app.explored[side][(jc * ROWS + jr) as usize] { continue; }
+            if !app.jail_visible(side, s) { continue; }
             if let (Some((x0, y0)), Some((x1, y1))) = (on(jr.max(at.0), jc.max(at.1)), on((jr + JAIL_ROWS - 1).min(at.0 + vr - 1), (jc + JAIL_COLS - 1).min(at.1 + vc - 1))) {
                 cv.frame(x0, y0, x1 + TILE - x0, y1 + TILE - y0, rgb(255, 220, 0));
             }
@@ -2235,34 +2269,33 @@ fn draw_field(app: &App, cv: &mut Canvas, side: usize, at: (i32, i32), shift: (i
         // under a capture's burst its two people, and whoever stands right of the victim, are off the board
         if let Some(cs) = &app.cap_show { if i == cs.a || i == cs.d || (burst_on && (p.row, p.col) == (cs.at.0, cs.at.1 + 1)) { continue; } }
         if let Some(at) = app.pb_place(i) {
-            if let Some((r, c, cell)) = at { if app.explored[side][(c * ROWS + r) as usize] { if let Some((x, y)) = on(r, c) { app.atlas.sprite(cv, cell, x, y); } } }
+            if let Some((r, c, cell)) = at { if app.explored[side][(c * ROWS + r) as usize] { if let Some((x, y)) = on(r, c) { art.sprite(&app.atlas, cv, cell, x, y); } } }
             continue;
         }
         if p.status == Status::Jailed && (s == side || app.explored[side][(p.col * ROWS + p.row) as usize]) {
-            if let Some((x, y)) = on(p.row, p.col) { app.atlas.sprite(cv, app.fam(s) + 4, x, y); }
+            if let Some((x, y)) = on(p.row, p.col) { art.sprite(&app.atlas, cv, app.fam(s) + 4, x, y); }
             continue;
         }
         if p.status != Status::Free { continue; }
         if s != side && !vis.contains(&i) {
-            if let Some((r, c)) = app.last_seen[side][i].filter(|_| !app.mark_to_come(i)).filter(|&(r, c)| app.explored[side][(c * ROWS + r) as usize]).filter(|&q| !app.ghosts.iter().flatten().any(|g| (g.0, g.1) == q)) { if let Some((x, y)) = on(r, c) { app.atlas.sprite(cv, app.fam(s) + 9, x, y); } }
+            if let Some((r, c)) = app.last_seen[side][i].filter(|_| !app.mark_to_come(i)).filter(|&(r, c)| app.explored[side][(c * ROWS + r) as usize]).filter(|&q| !app.ghosts.iter().flatten().any(|g| (g.0, g.1) == q)) { if let Some((x, y)) = on(r, c) { art.sprite(&app.atlas, cv, app.fam(s) + 9, x, y); } }
             continue;
         }
         if app.step_anim.as_ref().map_or(false, |a| !a.ghost && a.who == i) { continue; }
         if let Some((x, y)) = on(p.row, p.col) {
-            app.atlas.sprite(cv, app.cell(i), x, y);
+            art.sprite(&app.atlas, cv, app.cell(i), x, y);
             if i == app.sel && app.mode != Mode::Playback && (!app.opts.modern || app.picked || app.placing.is_some()) { cv.frame(x, y, TILE, TILE, rgb(255, 255, 255)); }
         }
     }
     if let Some(item) = app.carried() {
         let (mx, my) = app.fp;
         let spr = match item { placement::Carry::Flag => app.fam(side) + 5, placement::Carry::Person(_) => app.fam(side) + 3 };
-        app.atlas.sprite(cv, spr, mx + shift.0 - TILE / 2, my + shift.1 - TILE / 2);
+        art.sprite(&app.atlas, cv, spr, mx + shift.0 - TILE / 2, my + shift.1 - TILE / 2);
     }
     if let Some(a) = &app.step_anim {
         // while the view scrolls the person is on no square at all (the original has already cleared its old square and not yet entered the new one)
         if !a.scrolling() {
-            let (sx, sy, red, ox, oy) = a.pose(a.slide_us());
-            if let Some((x, y)) = on(a.from.0, a.from.1) { app.atlas.blit_team(cv, sx, sy, x + ox, y + oy, red); }
+            if let Some((x, y)) = on(a.from.0, a.from.1) { art.step(&app.atlas, cv, a, x, y); }
         }
     }
     if let Some((ar, ac, t0)) = app.anim {
@@ -2283,11 +2316,11 @@ fn draw_field(app: &App, cv: &mut Canvas, side: usize, at: (i32, i32), shift: (i
         if app.step_anim.as_ref().map_or(false, |a| a.ghost && a.who == slot) { continue; }
         if bursting && g.2 >= 100 { continue; }
         if app.mode == Mode::Playback && app.demo.is_none() && !app.explored[side][(g.1 * ROWS + g.0) as usize] { continue; } // nobody on black ground
-        if let Some((x, y)) = on(g.0, g.1) { if g.2 >= 100 { app.atlas.blit(cv, 24 * ((g.2 - 100) % 20), 24 * ((g.2 - 100) / 20), x, y, true); } else { app.atlas.sprite(cv, g.2, x, y); } if app.pb_bar && app.viewer_log.first().map_or(false, |r| r[3] as usize == slot) { cv.frame(x, y, TILE, TILE, rgb(255, 255, 255)); } }
+        if let Some((x, y)) = on(g.0, g.1) { if g.2 >= 100 { app.atlas.blit(cv, 24 * ((g.2 - 100) % 20), 24 * ((g.2 - 100) / 20), x, y, true); } else { art.sprite(&app.atlas, cv, g.2, x, y); } if app.pb_bar && app.viewer_log.first().map_or(false, |r| r[3] as usize == slot) { cv.frame(x, y, TILE, TILE, rgb(255, 255, 255)); } }
     }
-    if let Some((r, c, t, cell)) = app.pb_cap.filter(|c| (0..ROWS).contains(&c.0) && (0..COLS).contains(&c.1) && app.explored[side][(c.1 * ROWS + c.0) as usize]) { if let Some((x, y)) = on(r, c) { if (20..=99).contains(&t) { app.atlas.tile(cv, t, x, y); } if !bursting || app.anim.map_or(true, |b| r != b.0 || !(b.1..=b.1 + 1).contains(&c)) { app.atlas.sprite(cv, cell, x, y); } } }
-    if let (Some(fs), Some((w, _)), true) = (app.won_fill, &app.panel_hold, app.filled() == 0.0) { let f = app.g.flags[1 - fs]; if let Some((x, y)) = on(f.0, f.1) { app.atlas.sprite(cv, app.fam(app.g.side_of(*w) as usize) + 3, x, y); } } // (he is off the board already)
-    if let Some(fs) = app.won_fill { for r in 0..(vr as f32 * app.filled()).ceil() as i32 { for c in 0..vc { app.atlas.sprite(cv, app.fam(fs) + 5, c * TILE, r * TILE); } } }
+    if let Some((r, c, t, cell)) = app.pb_cap.filter(|c| (0..ROWS).contains(&c.0) && (0..COLS).contains(&c.1) && app.explored[side][(c.1 * ROWS + c.0) as usize]) { if let Some((x, y)) = on(r, c) { if (20..=99).contains(&t) { art.tile(&app.atlas, cv, t, x, y); } if !bursting || app.anim.map_or(true, |b| r != b.0 || !(b.1..=b.1 + 1).contains(&c)) { art.sprite(&app.atlas, cv, cell, x, y); } } }
+    if let (Some(fs), Some((w, _)), true) = (app.won_fill, &app.panel_hold, app.filled() == 0.0) { let f = app.g.flags[1 - fs]; if let Some((x, y)) = on(f.0, f.1) { art.sprite(&app.atlas, cv, app.fam(app.g.side_of(*w) as usize) + 3, x, y); } } // (he is off the board already)
+    if let Some(fs) = app.won_fill { for r in 0..(vr as f32 * app.filled()).ceil() as i32 { for c in 0..vc { art.sprite(&app.atlas, cv, app.fam(fs) + 5, c * TILE, r * TILE); } } }
 }
 fn record_at(r: &[u8; 10]) -> (i32, i32) { (u16::from_le_bytes([r[6], r[7]]) as i32, u16::from_le_bytes([r[4], r[5]]) as i32) }
 /// The square a step's record starts from (a stance change: where he is).
@@ -2416,6 +2449,7 @@ fn stance_button(cv: &mut Canvas, bx: i32, by: i32, pressed: bool) {
 
 /// The original's 160 px side panel: minimap, person card, stance buttons, roster.
 fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
+    let mut icons = modern::Board::icons(app.opts.modern_graphics);
     let side = app.side();
     let (team_c, white, black) = (if app.is_red(side) { rgb(255, 0, 0) } else { rgb(0, 0, 255) }, rgb(255, 255, 255), rgb(0, 0, 0));
     let pink = rgb(215, 194, 194); let slate = rgb(69, 81, 89); let gold = rgb(170, 138, 0);
@@ -2475,7 +2509,7 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
     cv.rect(486, 222, 150, 1, white); cv.rect(485, 223, 151, 1, white); cv.rect(634, 152, 1, 72, white); cv.rect(635, 151, 1, 73, white);
     let p = match &app.panel_hold { Some((i, hp)) if *i == app.sel => hp, _ => &app.g.persons[app.sel] };
     app.atlas.gtext(cv, 494, 152, &app.name(app.sel), team_c);
-    app.atlas.sprite(cv, app.cell(app.sel), 488, 167);
+    icons.sprite(&app.atlas, cv, app.cell(app.sel), 488, 167);
     let full = ctf_rules::base_speed_rs(app.g.opts.shareware, p.attrs.movement) * app.g.opts.move_pct[app.g.side_of(app.sel) as usize] / 100;
     menu::tall_text(cv, 491, 191, &format!("{:>2}", p.mp), if p.mp < full { gold } else { black });
     let bars = [(p.attrs.agility, rgb(255, 0, 0), "A"), (p.attrs.movement, rgb(255, 255, 0), "M"), (p.attrs.stealth, rgb(130, 0, 0), "S"), (p.attrs.vision, rgb(255, 223, 190), "V")];
@@ -2493,8 +2527,8 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
             cv.rect(592, 168, 24, 24, black);
             // a person standing on another one (rules >= 3): the original shows the tile it recorded when it stepped there (person[13]), which is the other person's marker cell
             let other = if app.g.opts.rules >= 3 && app.g.persons[app.sel].status == Status::Free { (0..app.g.persons.len()).find(|&o| o != app.sel && app.g.persons[o].status == Status::Free && app.g.persons[o].row == p.row && app.g.persons[o].col == p.col) } else { None };
-            if (20..=99).contains(&app.g.tile(p.row, p.col)) { app.atlas.tile(cv, app.g.tile(p.row, p.col), 592, 168); }
-            if let Some(o) = other { app.atlas.sprite(cv, app.cell(o), 592, 168); }
+            if (20..=99).contains(&app.g.tile(p.row, p.col)) { icons.tile(&app.atlas, cv, app.g.tile(p.row, p.col), 592, 168); }
+            if let Some(o) = other { icons.sprite(&app.atlas, cv, app.cell(o), 592, 168); }
             cv.frame(592, 168, 24, 24, black);
             continue;
         }
@@ -2508,7 +2542,7 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
         let sel = p.stance as usize == [2, 1, 0, 3][k];
         stance_button(cv, x, 226, sel);
         let d = if sel { 1 } else { 0 };
-        app.atlas.sprite(cv, app.fam(side) + [2usize, 1, 0, 3][k], x + 3 + d, 226 + 3 + d);
+        icons.sprite(&app.atlas, cv, app.fam(side) + [2usize, 1, 0, 3][k], x + 3 + d, 226 + 3 + d);
     }
     // roster: a sunken box too; each person is a letter with four attribute bars, a sprite and the movement points
     cv.rect(485, 258, 150, 1, slate); cv.rect(485, 259, 149, 1, slate); cv.rect(634, 259, 1, 1, white); let rb = if app.six() { 375 } else { 430 }; cv.rect(485, 258, 2, rb - 258, slate); cv.rect(487, 260, 146, rb - 261, pink);
@@ -2521,12 +2555,12 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
         menu::tall_text(cv, x + 1, y, &app.letter(i), team_c);
         let a = q.attrs; let bh = |v: u8| [3, 7, 12][(v as usize).min(2)];
         for (j, (v, c)) in [(a.agility, rgb(255, 0, 0)), (a.movement, rgb(255, 255, 0)), (a.stealth, rgb(130, 0, 0)), (a.vision, rgb(255, 223, 190))].iter().enumerate() { cv.rect(x + 10 + j as i32 * 3, y + 12 - bh(*v), 3, bh(*v), *c); }
-        if q.status == Status::Free { app.atlas.sprite(cv, app.cell(i), x, y + 15); }
+        if q.status == Status::Free { icons.sprite(&app.atlas, cv, app.cell(i), x, y + 15); }
        
         // on the way home: the cheering cell, as the original's prison games have it (file 0x1AC70); its games without prison show the bars here, the
         // remake shows the cheering cell there too, by choice
         else if matches!(q.status, Status::Returning { .. }) && (app.g.opts.rules >= 2 || app.g.opts.prison) { let (sx, sy) = if app.is_red(side) { (288, 144) } else { (192, 120) }; app.atlas.blit_rect(cv, sx, sy, 24, 24, x, y + 15, app.atlas.pal[0]); }
-        else { app.atlas.sprite(cv, app.fam(side) + 4, x, y + 15); }
+        else { icons.sprite(&app.atlas, cv, app.fam(side) + 4, x, y + 15); }
         if i == app.sel { cv.frame(x, y + 15, 24, 24, white); }
         // large teams use short cards without the movement points (they are on the person card above)
         if present <= 18 { let mpv = if q.status == Status::Free { q.mp } else { 0 }; let fullq = ctf_rules::base_speed_rs(app.g.opts.shareware, q.attrs.movement) * app.g.opts.move_pct[app.g.side_of(i) as usize] / 100; menu::tall_text(cv, x + 3, y + 39, &format!("{:>2}", mpv), if app.g.opts.rules < 2 { if mpv < fullq { gold } else { black } } else if mpv == fullq { black } else if mpv == 0 { rgb(255, 223, 190) } else { gold }); }
@@ -2548,6 +2582,7 @@ fn draw_panel(app: &App, cv: &mut Canvas, _filter: Filter, _integer: bool) {
 
 /// The "movement position" box beside the selected person.
 fn draw_move_box(app: &App, cv: &mut Canvas) {
+    let mut icons = modern::Board::icons(app.opts.modern_graphics);
     if app.move_dlg && app.popup.is_none() {
         let (x, y) = app.move_box();
         let name = app.name(app.sel);
@@ -2561,7 +2596,7 @@ fn draw_move_box(app: &App, cv: &mut Canvas) {
             let sel = p.stance as usize == [2, 1, 0, 3][k];
             stance_button(cv, r.0, r.1, sel);
             let d = if sel { 1 } else { 0 };
-            app.atlas.sprite(cv, app.fam(app.side()) + [2usize, 1, 0, 3][k], r.0 + 3 + d, r.1 + 3 + d);
+            icons.sprite(&app.atlas, cv, app.fam(app.side()) + [2usize, 1, 0, 3][k], r.0 + 3 + d, r.1 + 3 + d);
         }
         online::button_ex(app, cv, next, &btn[0], 0, false, None); online::button_ex(app, cv, prev, &btn[1], 0, false, None);
     }
@@ -2838,7 +2873,7 @@ fn main() {
     let first = { let s = game.side as usize; (s * PER_SIDE..(s + 1) * PER_SIDE).find(|&i| game.persons[i].status == Status::Free).unwrap_or(s * PER_SIDE) };
     let (opts0, opts_err) = options::Opts::load_checked_in(dir);
     let save_name = if lower.ends_with(".md2") || lower.ends_with(".sv2") { std::path::Path::new(&map).file_stem().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default() } else { String::new() };
-    let mut app = App { view: (VIEW, VIEW), fp: (-1, -1), pic: (W as i32, H as i32), edge: (0, 0), glide: Default::default(), active: true, auto: false, route_now: None, route_key: Default::default(), tip_at: Default::default(), way: None, bumped: Default::default(), auto_seen: vec![], walk_since: std::time::Instant::now(), last_pick: None, picked: false, mapedit: None, cap_show: None, end_offered: false, gm_mouse: None, leaving: None, name_of: std::array::from_fn(|i| i as u8), eog_keep: None, update: None, upd: update::UpdNet::new(), save_name, g: game, explored, flag_seen, sel: first, scroll: (0, 0), msgs: vec![], mode: Mode::Pass,
+    let mut app = App { board_art: Default::default(), view: (VIEW, VIEW), fp: (-1, -1), pic: (W as i32, H as i32), edge: (0, 0), glide: Default::default(), active: true, auto: false, route_now: None, route_key: Default::default(), tip_at: Default::default(), way: None, bumped: Default::default(), auto_seen: vec![], walk_since: std::time::Instant::now(), last_pick: None, picked: false, mapedit: None, cap_show: None, end_offered: false, gm_mouse: None, leaving: None, name_of: std::array::from_fn(|i| i as u8), eog_keep: None, update: None, upd: update::UpdNet::new(), save_name, g: game, explored, flag_seen, sel: first, scroll: (0, 0), msgs: vec![], mode: Mode::Pass,
         fill_t: None, guide: None, guide_due: false, guide_then: None, ended: None, btn_tone: false, keep: None, mute: false, alerts: Default::default(), social: Default::default(), rng: Lcg(seed ^ 0x9e37), ai_seed: None, whistles: 0, whistle_at: None, ai_pref: 0, ai_step_ok: true, ai_forced_capture: false, ai_mp0: None, ai_mem2: Default::default(), ai_mem: Default::default(), confirm: None, folder_ask: None, file_dirs: [None, None, None], map_dir: None, popup: None, menu: None, menu_id: 1, bar_hold: None, alt: false, demo: None, sys: None, sys_info: sysmenu::Info::default(), sys_req: None, sys_drag: false, quit: false, picker: None, opts: opts0, opts_dlg: None, sound_dlg: None, vision_dlg: None, vision_pick: None, vision_cells: None, vision_on: false, settings_dlg: false, actions: vec![], start_snapshot: None, cheat: false, help: None, newgame: None, ng_prefs: None, pb_ask: 0, placing: None, scores_ui: None, scenario_idx: 0, after_pass: None, ai: None, ai_playback: false, gmap: false, ln: Default::default(), etext: exetext::Texts::load(&dir), popup_co: None, learn_queue: vec![], last_stance: (usize::MAX, 0), sound: None, anim: None, step_anim: None, pending_slide: None, flip_col: false, anim_pop: None, anim_rumble: 0, anim_frames: 40, hold: None, tmenu: None, title: if std::env::var_os("CTF_NOTITLE").is_some() || std::env::var_os("CTF_AITRACE").is_some() { None } else { load_title(&dir) }, last_seen: [vec![None; 50], vec![None; 50]], spotted: vec![], frame: 0, end_ask: false, letter_ask: false, move_dlg: false, gm_frame: None, gm_info: false, won_fill: None, flag_queue: vec![], after_more: vec![], panel_hold: None, held_scores: None, eog: 0, won_view: (0, 0), eog_stats: (0, 0, false), mpos: (-1, -1), mdown: false, mtile: std::cell::Cell::new((0, 0)), msg_at: std::cell::Cell::new((0, std::time::Instant::now())), palette: palette(), atlas, base, views, map_name, dir: dir.clone(), player_name: String::new(),
         facing: vec![true; 2 * PER_SIDE], log: vec![], pending: vec![], log_truth: None, started: vec![false; 2 * PER_SIDE], log_open: false, move_kind: 0, move_pending: None, warned: vec![false; 2 * PER_SIDE], pb_freed: false, pb_boxes: vec![], startup_boxes: vec![], boot_box: false, startup_up: false, pending_step: None, prisoner_done: false, callout_box: None, defer_end_turn: false, defer_run: false, defer_start: None, callout_since: std::time::Instant::now(), show_callouts: false, start_go: false,
         pb_btn: None, pb_bar: false, pb_last: None, pb_trail: vec![], pb_cap: None, pb_mark: 0, pb_focus: None,
@@ -3299,7 +3334,7 @@ fn main() {
             let crt = fit(&window, &settings, &mut app, &mut cv);
             draw(&app, &mut cv, settings.filter, settings.integer_scale);
             serve_shot(&app, &cv);
-            screen.show(&mut window, &crt, &cv, |w, h| sysmenu::part(w, h, app.opts.fullscreen, settings.res));
+            screen.show_game(&mut window, &crt, &cv, &app.board_art.borrow(), |w, h| sysmenu::part(w, h, app.opts.fullscreen, settings.res));
             continue;
         }
         // a press in a menu or box first shows on what it hits (row lit, button down), then acts
@@ -3315,7 +3350,7 @@ fn main() {
                 if hit { app.sfx(sound::Sfx::Click); app.btn_tone = true; } // all buttons sound here, once
                 if taps {
                 let t0 = std::time::Instant::now();
-                screen.show(&mut window, &crt, &cv, |w, h| sysmenu::part(w, h, app.opts.fullscreen, settings.res));
+                screen.show_game(&mut window, &crt, &cv, &app.board_art.borrow(), |w, h| sysmenu::part(w, h, app.opts.fullscreen, settings.res));
                 std::thread::sleep(std::time::Duration::from_millis(TAP_MS).saturating_sub(t0.elapsed()));
                 keys.extend(window.get_keys_pressed(KeyRepeat::No)); { let (active, down) = (window.is_active(), window.get_keys()); lost_keys(active, &down, &mut keys); }
                 LATCH.with(|l| l.set(Some(at)));
@@ -3385,7 +3420,7 @@ fn main() {
             if app.mapedit.is_some() {
                 let crt = fit(&window, &settings, &mut app, &mut cv);
                 draw(&app, &mut cv, settings.filter, settings.integer_scale);
-                screen.show(&mut window, &crt, &cv, |w, h| sysmenu::part(w, h, app.opts.fullscreen, settings.res));
+                screen.show_game(&mut window, &crt, &cv, &app.board_art.borrow(), |w, h| sysmenu::part(w, h, app.opts.fullscreen, settings.res));
                 continue;
             }
         }
@@ -3442,7 +3477,7 @@ fn main() {
             if let Some(e) = app.mapedit.as_mut() { e.set_modern(modern); e.left_was = mouse_was_down; e.right_was = right_was_down; e.eat = true; }
             let crt = fit(&window, &settings, &mut app, &mut cv);
             draw(&app, &mut cv, settings.filter, settings.integer_scale);
-            screen.show(&mut window, &crt, &cv, |w, h| sysmenu::part(w, h, app.opts.fullscreen, settings.res));
+            screen.show_game(&mut window, &crt, &cv, &app.board_art.borrow(), |w, h| sysmenu::part(w, h, app.opts.fullscreen, settings.res));
             continue;
         }
         let front = alerts::in_front(&mut window);
@@ -3458,7 +3493,7 @@ fn main() {
             let crt = fit(&window, &settings, &mut app, &mut cv);
             draw(&app, &mut cv, settings.filter, settings.integer_scale);
             serve_shot(&app, &cv);
-            screen.show(&mut window, &crt, &cv, |w, h| sysmenu::part(w, h, app.opts.fullscreen, settings.res));
+            screen.show_game(&mut window, &crt, &cv, &app.board_art.borrow(), |w, h| sysmenu::part(w, h, app.opts.fullscreen, settings.res));
             continue;
         }
         if app.banner_up() && held(&window, locked, MouseButton::Left) && !mouse_was_down {
@@ -3819,7 +3854,7 @@ fn main() {
         if app.hold.is_none() { app.way = None; }
         draw(&app, &mut cv, settings.filter, settings.integer_scale);
         serve_shot(&app, &cv);
-        screen.show(&mut window, &crt, &cv, |w, h| sysmenu::part(w, h, app.opts.fullscreen, settings.res));
+        screen.show_game(&mut window, &crt, &cv, &app.board_art.borrow(), |w, h| sysmenu::part(w, h, app.opts.fullscreen, settings.res));
         // work that waited for its callout box to be on screen
         if app.callout_box.is_some() && app.callout_since.elapsed() >= callout_min(app.callout_box.unwrap_or(0)) {
             if app.defer_end_turn { app.defer_end_turn = false; app.defer_run = true; app.end_turn(); app.callout_box = None; }

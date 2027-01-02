@@ -4,7 +4,7 @@ use super::*;
 type Rect = (i32, i32, i32, i32);
 const REST: std::time::Duration = std::time::Duration::from_millis(400);
 
-const MENU: [&str; 9] = [
+const MENU: [&str; 10] = [
     "Wide shows more of the field. Fill Window and Whole Number keep the original picture; Whole Number has the most even pixels.",
     "The size of the window, or of the picture in fullscreen. Native uses all the room your screen has.",
     "Makes the picture look like an old computer monitor.",
@@ -14,6 +14,7 @@ const MENU: [&str; 9] = [
     "Modern map and movement controls. Uses a more efficient movement system.",
     "How fast the field moves when the pointer is at the edge of the screen.",
     "Tells you when it is your turn in an online game: in the game, or on your desktop too.",
+    "Modern shows digitized players and terrain. Classic uses the original graphics.",
 ];
 /// Controls, while the Map Builder is open
 const BUILDER: &str = "Modern adds tool buttons, undo and drawing with the mouse to the Map Builder.";
